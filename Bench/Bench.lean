@@ -1,51 +1,148 @@
-import Example.Graph
+import Test.Graph
 
 /-!
 # Benchmark
 
-The same generic code runs on both stores: build a graph of `n` nodes in a ring with a few extra
-edges, walk every node's edge list, and bump labels along it.
+One workload, three ways:
+
+* `slotmap`: the slot map, used the way a user writes it;
+* `hashmap`: the same graph without this library, as `Std.HashMap Nat Record` plus an id counter,
+  which is the baseline to beat;
+* `model`: the slot map's model, which keeps the same words in hash maps of `Nat`.
+
+The workload builds a ring of `n` nodes with two edges each, walks every node's edge list writing
+as it goes, then reads every node and its neighbours.
 -/
 
 namespace Example
 open Bytestore
 
-variable {S : Type} [Store S Kind]
+/-! ## The slot map, written directly -/
 
-/-- Build a ring of `n` nodes, each with an edge to the next and to the node `n/2` away. -/
-def build (s₀ : S) (n : Nat) : Array Node × S := Id.run do
+def buildSM (s₀ : SlotMap Kind) (n : Nat) : Array Node × SlotMap Kind := Id.run do
   let mut s := s₀
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := addNode s (i.toUInt32)
+    let (p, s') := s.alloc Kind.node fun
+      | NodeF.label => i.toUInt32
+      | NodeF.firstEdge => .nil
     s := s'
     ns := ns.push p
   for i in [:n] do
-    let (_, s') := addEdge s ns[i]! ns[(i + 1) % n]!
-    s := s'
-    let (_, s'') := addEdge s' ns[i]! ns[(i + n / 2) % n]!
-    s := s''
+    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
+      let a := ns[i]!
+      let old := s.get a NodeF.firstEdge
+      let (e, s') := s.alloc Kind.edge fun
+        | EdgeF.src => a
+        | EdgeF.dst => b
+        | EdgeF.next => old
+      s := s'.set a NodeF.firstEdge (.of e)
   return (ns, s)
 
-/-- Read every node's label and the labels of its neighbours; returns a checksum. -/
-def sumAll (s : S) (ns : Array Node) : UInt64 := Id.run do
+def sumAllSM (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
-    acc := acc + (label s p).toUInt64
-    for q in neighbors s p 8 do
-      acc := acc + (label s q).toUInt64
+    acc := acc + (s.get p NodeF.label).toUInt64
+    let mut q := s.get p NodeF.firstEdge
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        acc := acc + (s.get (s.get e EdgeF.dst) NodeF.label).toUInt64
+        q := s.get e EdgeF.next
   return acc
 
-def bumpAll (s₀ : S) (ns : Array Node) : S := Id.run do
+def bumpAllSM (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run do
   let mut s := s₀
   for p in ns do
-    s := bumpLabels s p 8
+    let mut q := s.get p NodeF.firstEdge
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        let d := s.get e EdgeF.dst
+        let v : UInt32 := s.get d NodeF.label
+        s := s.set d NodeF.label (v + 1)
+        q := s.get e EdgeF.next
   return s
 
-def workload (s₀ : S) (n : Nat) : UInt64 :=
-  let (ns, s) := build s₀ n
-  let s := bumpAll s ns
-  sumAll s ns
+def workloadSM (n : Nat) : UInt64 :=
+  let (ns, s) := buildSM SlotMap.empty n
+  sumAllSM (bumpAllSM s ns) ns
+
+/-! ## The same graph without the library
+
+A node and an edge are records in a `Std.HashMap`, keyed by an id from a counter. This is what a
+user writes today, and what the slot map has to beat.
+-/
+
+structure NodeR where
+  label : UInt32
+  firstEdge : Nat
+  deriving Inhabited
+
+structure EdgeR where
+  src : Nat
+  dst : Nat
+  next : Nat
+  deriving Inhabited
+
+structure HGraph where
+  nodes : Std.HashMap Nat NodeR := {}
+  edges : Std.HashMap Nat EdgeR := {}
+  nextId : Nat := 1
+
+def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
+  let mut g : HGraph := {}
+  let mut ns : Array Nat := Array.emptyWithCapacity n
+  for i in [:n] do
+    let ⟨nodes, edges, id⟩ := g
+    g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
+    ns := ns.push id
+  for i in [:n] do
+    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
+      let a := ns[i]!
+      let ⟨nodes, edges, id⟩ := g
+      let old := (nodes.getD a default).firstEdge
+      let edges := edges.insert id ⟨a, b, old⟩
+      let nodes := nodes.modify a fun r => { r with firstEdge := id }
+      g := ⟨nodes, edges, id + 1⟩
+  return (ns, g)
+
+def sumAllHM (g : HGraph) (ns : Array Nat) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (g.nodes.getD p default).label.toUInt64
+    let mut q := (g.nodes.getD p default).firstEdge
+    for _ in [:8] do
+      if q == 0 then break
+      let e := g.edges.getD q default
+      acc := acc + (g.nodes.getD e.dst default).label.toUInt64
+      q := e.next
+  return acc
+
+def bumpAllHM (g₀ : HGraph) (ns : Array Nat) : HGraph := Id.run do
+  let mut g := g₀
+  for p in ns do
+    let mut q := (g.nodes.getD p default).firstEdge
+    for _ in [:8] do
+      if q == 0 then break
+      let ⟨nodes, edges, id⟩ := g
+      let e := edges.getD q default
+      let nodes := nodes.modify e.dst fun r => { r with label := r.label + 1 }
+      g := ⟨nodes, edges, id⟩
+      q := e.next
+  return g
+
+def workloadHM (n : Nat) : UInt64 :=
+  let (ns, g) := buildHM n
+  sumAllHM (bumpAllHM g ns) ns
+
+/-! ## The model -/
+
+def workloadModel (n : Nat) : UInt64 :=
+  let (ns, s) := buildG (Ops.empty : Model Kind) n
+  sumAllG (bumpAllG s ns) ns
 
 end Example
 
@@ -59,9 +156,8 @@ def timeIt (label : String) (f : Unit → UInt64) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let n := (args[0]?.bind (·.toNat?)).getD 100000
-  let which := args[1]?.getD "both"
+  let which := args[1]?.getD "all"
   IO.println s!"n = {n}"
-  if which == "byte" || which == "both" then
-    timeIt "byte" fun _ => workload (Store.empty : ByteStore Kind) n
-  if which == "hash" || which == "both" then
-    timeIt "hash" fun _ => workload (Store.empty : HashStore Kind) n
+  if which == "slotmap" || which == "all" then timeIt "slotmap" fun _ => workloadSM n
+  if which == "hashmap" || which == "all" then timeIt "hashmap" fun _ => workloadHM n
+  if which == "model" then timeIt "model" fun _ => workloadModel n

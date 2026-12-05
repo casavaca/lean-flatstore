@@ -1,18 +1,17 @@
-import Example.Graph
+import Test.Graph
 
 /-!
 # Differential test
 
-The same operation sequence runs on `ByteStore` and on `HashStore`, and the observations must
-agree. The sequence is generated from a seed and mixes allocation, writes, reads, frees and edge
-walks, so freed slots get reused under new generations.
+The same operation sequence runs on `SlotMap Kind`, which is the byte implementation at run time,
+and on `Model Kind`, which runs as the model is written. Every observation must agree.
+
+The sequence is generated from a seed and mixes allocation, writes, reads, frees and edge walks,
+so freed slots get reused under new generations.
 -/
 
 namespace Example
 open Bytestore
-
-abbrev BS := ByteStore Kind
-abbrev HS := HashStore Kind
 
 /-- What one run observes: everything the test compares. -/
 structure Obs where
@@ -30,13 +29,13 @@ structure Run (S : Type) where
 
 def nextRand (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
 
-variable {S : Type} [Store S Kind]
+variable {S : Type} [Ops S]
 
 /-- One step of the sequence.
 
-The record is destructured first, so that the store is held by a local and not by the record
-while it is written: otherwise every write copies it. Running the test with
-`LEAN_ABORT_ON_NONLINEAR=1` fails if that ever happens again.
+The record is destructured first, so that the store is held by a local and not by the record while
+it is written: otherwise every write copies it. Running the test with `LEAN_ABORT_ON_NONLINEAR=1`
+fails if that ever happens again.
 -/
 def step : Run S → UInt64 → Run S
   | ⟨s, nodes, freed, obs⟩, rnd =>
@@ -48,7 +47,7 @@ def step : Run S → UInt64 → Run S
       ⟨s, nodes.push p, freed, obs⟩
     | 3 | 4 | 5 =>
       -- Add an edge between two existing nodes.
-      if h : nodes.isEmpty then ⟨s, nodes, freed, obs⟩
+      if nodes.isEmpty then ⟨s, nodes, freed, obs⟩
       else
         let a := nodes[pick nodes.size]!
         let b := nodes[(pick nodes.size + 1) % nodes.size]!
@@ -80,10 +79,10 @@ def step : Run S → UInt64 → Run S
       else
         let i := pick nodes.size
         let a := nodes[i]!
-        let s := Store.free s a
+        let s := Ops.free s a
         let dead := freed.push a
         let sum := dead.foldl (fun acc q => label s q + acc) 0
-        let bits := dead.foldr (fun q acc => Store.alive s q :: acc) obs.aliveBits
+        let bits := dead.foldr (fun q acc => Ops.alive s q :: acc) obs.aliveBits
         ⟨s, nodes.eraseIdx! i, dead,
           { obs with deadReads := sum :: obs.deadReads, aliveBits := bits }⟩
 
@@ -96,16 +95,16 @@ where
 
 def main (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 20000
-  let ob := runSeq (Store.empty : BS) n
-  let oh := runSeq (Store.empty : HS) n
-  if ob == oh then
+  let ob := runSeq (Ops.empty : SlotMap Kind) n
+  let om := runSeq (Ops.empty : Model Kind) n
+  if ob == om then
     IO.println s!"ok: {n} steps, {ob.labels.length} label reads, {ob.neigh.length} walks, \
 {ob.deadReads.length} dead reads, {ob.aliveBits.length} alive bits agree"
     return 0
   else
     IO.eprintln "MISMATCH"
-    IO.eprintln s!"byte: {repr ob}"
-    IO.eprintln s!"hash: {repr oh}"
+    IO.eprintln s!"impl:  {repr ob}"
+    IO.eprintln s!"model: {repr om}"
     return 1
 
 end Example

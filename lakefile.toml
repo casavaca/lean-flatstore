@@ -1,5 +1,0 @@
-name = "bytestore"
-defaultTargets = ["Bytestore"]
-
-[[lean_lib]]
-name = "Bytestore"

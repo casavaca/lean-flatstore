@@ -29,11 +29,18 @@ class Schema (K : Type) where
   /-- What a dead pointer reads. -/
   dflt : {k : K} → (f : Field k) → Ty f
 
-/-- A pointer to an object of kind `k`: `slot * 2^20 + generation`. The pointer `⟨0⟩` (the
-default) is never live, since generations start at `1`. -/
+/-- A pointer to an object of kind `k`: `slot * 2^20 + generation`.
+
+A pointer from `alloc`, or read out of a field, has `raw < 2^64`, so the byte implementation keeps
+it in one word losslessly and needs no check when writing one. `Ptr.ofWord` builds such a pointer
+from a word; `Ptr.mk` takes any `Nat`, and a store that a larger one was written to is outside
+what `Refine.lean` covers. -/
 structure Ptr {K : Type} (k : K) where
   raw : Nat
   deriving BEq, Hashable, DecidableEq, Inhabited, Repr
+
+/-- The pointer with the given word. -/
+@[inline] def Ptr.ofWord {K : Type} {k : K} (w : UInt64) : Ptr k := ⟨w.toNat⟩
 
 instance {K : Type} {k : K} : Codec (Ptr k) where
   enc p := p.raw

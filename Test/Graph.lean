@@ -1,17 +1,20 @@
 import Bytestore
 
 /-!
-# A graph, written against the store interface
+# A graph, written against the slot map
 
-This is what a user writes: the kinds and fields, and code that runs on any `Store`. Nothing here
-mentions bytes or hash maps.
+This is what a user writes: the kinds and fields, and code that uses the operations of
+`SlotMap`. Nothing here mentions bytes.
 
 Nodes hold a label and the head of their edge list; edges hold their two endpoints and the next
 edge of the source's list.
+
+The code is generic over `Ops`, a class with the operations of `SlotMap`, so that the
+differential test can run the same code on the model. A user writes `SlotMap Kind` directly.
 -/
 
 namespace Example
-open Bytestore
+open Bytestore Bytestore.Schema
 
 inductive Kind | node | edge
   deriving DecidableEq, Repr
@@ -51,6 +54,7 @@ instance : Schema Kind where
   kindIdx | .node => 0 | .edge => 1
   kindIdx_lt k := by cases k <;> decide
   width := 3
+  width_lt := by decide
   index := kIndex
   index_lt {k} f := by cases k <;> cases f <;> decide
   index_inj {k f g} h := by cases k <;> cases f <;> cases g <;> simp_all [kIndex]
@@ -69,35 +73,59 @@ instance : Schema Kind where
     | .edge, .dst => ⟨0⟩
     | .edge, .next => .nil
 
-/-! ## Generic operations
+/-! ## The operations, as a class
 
-`Store.get` and `Store.set` are written out: `get` and `set` alone would clash with the names from
-`MonadState`.
+`SlotMap Kind` is the real thing; `Model Kind` is the same operations without the byte
+implementation, which is what the differential test compares against.
 -/
 
-variable {S : Type} [Store S Kind]
+class Ops (S : Type) where
+  empty : S
+  get : S → {k : Kind} → Ptr k → (f : KField k) → KTy f
+  set : S → {k : Kind} → Ptr k → (f : KField k) → KTy f → S
+  alive : S → {k : Kind} → Ptr k → Bool
+  alloc : S → (k : Kind) → ((f : KField k) → KTy f) → Ptr k × S
+  free : S → {k : Kind} → Ptr k → S
 
-/-! Typed accessors, so that callers see `UInt32` and `PtrN` rather than `Schema.Ty f`. -/
+instance : Ops (SlotMap Kind) where
+  empty := SlotMap.empty
+  get s {_} p f := s.get p f
+  set s {_} p f v := s.set p f v
+  alive s {_} p := s.alive p
+  alloc s k init := s.alloc k init
+  free s {_} p := s.free p
 
-@[inline] def label (s : S) (p : Node) : UInt32 := Store.get s p NodeF.label
-@[inline] def setLabel (s : S) (p : Node) (v : UInt32) : S := Store.set s p NodeF.label v
-@[inline] def firstEdge (s : S) (p : Node) : PtrN Kind.edge := Store.get s p NodeF.firstEdge
-@[inline] def dst (s : S) (e : Edge) : Node := Store.get s e EdgeF.dst
-@[inline] def nextEdge (s : S) (e : Edge) : PtrN Kind.edge := Store.get s e EdgeF.next
+instance : Ops (Model Kind) where
+  empty := Model.empty
+  get s {_} p f := s.get p f
+  set s {_} p f v := s.set p f v
+  alive s {_} p := s.alive p
+  alloc s k init := s.alloc k init
+  free s {_} p := s.free p
+
+variable {S : Type} [Ops S]
+
+/-! Typed accessors, so that callers see `UInt32` and `PtrN` rather than `KTy f`. -/
+
+@[inline] def label (s : S) (p : Node) : UInt32 := Ops.get s p NodeF.label
+@[inline] def setLabel (s : S) (p : Node) (v : UInt32) : S := Ops.set s p NodeF.label v
+@[inline] def firstEdge (s : S) (p : Node) : PtrN Kind.edge := Ops.get s p NodeF.firstEdge
+@[inline] def dst (s : S) (e : Edge) : Node := Ops.get s e EdgeF.dst
+@[inline] def nextEdge (s : S) (e : Edge) : PtrN Kind.edge := Ops.get s e EdgeF.next
 
 @[inline] def addNode (s : S) (label : UInt32) : Node × S :=
-  Store.alloc s Kind.node fun
+  Ops.alloc s Kind.node fun
     | NodeF.label => label
     | NodeF.firstEdge => .nil
 
 /-- Add an edge from `a` to `b`, pushing it on `a`'s edge list. -/
 @[inline] def addEdge (s : S) (a b : Node) : Edge × S :=
   let old := firstEdge s a
-  let (e, s) := Store.alloc s Kind.edge fun
+  let (e, s) := Ops.alloc s Kind.edge fun
     | EdgeF.src => a
     | EdgeF.dst => b
     | EdgeF.next => old
-  (e, Store.set s a NodeF.firstEdge (.of e))
+  (e, Ops.set s a NodeF.firstEdge (.of e))
 
 /-- The targets of `a`'s edges, nearest first. `fuel` bounds the walk. -/
 def neighbors (s : S) (a : Node) (fuel : Nat) : List Node :=
@@ -125,28 +153,60 @@ where
         let s' := setLabel s d (label s d + 1)
         go s' (nextEdge s' e) n
 
-/-! ## A proof against the laws
+/-! ## The workload, generic over `Ops`
 
-Nothing below mentions an implementation: it uses only `alloc_fresh`, `get_set_eq` and
-`get_set_ne`.
+The benchmark runs this on the model; it writes the same program against `SlotMap` directly.
 -/
 
-theorem firstEdge_addEdge (s : S) (a b : Node) (ha : Store.alive s a)
-    (hc : Store.canAlloc s = true) :
-    Store.get (addEdge s a b).2 a NodeF.firstEdge = PtrN.of (addEdge s a b).1 ∧
-    Store.get (addEdge s a b).2 (addEdge s a b).1 EdgeF.dst = b := by
-  simp only [addEdge]
-  obtain ⟨-, -, hinit, hframe⟩ := Store.alloc_fresh s Kind.edge
+/-- A ring of `n` nodes, each with an edge to the next and to the node `n/2` away. -/
+def buildG (s₀ : S) (n : Nat) : Array Node × S := Id.run do
+  let mut s := s₀
+  let mut ns : Array Node := Array.emptyWithCapacity n
+  for i in [:n] do
+    let (p, s') := addNode s i.toUInt32
+    s := s'
+    ns := ns.push p
+  for i in [:n] do
+    let (_, s') := addEdge s ns[i]! ns[(i + 1) % n]!
+    let (_, s'') := addEdge s' ns[i]! ns[(i + n / 2) % n]!
+    s := s''
+  return (ns, s)
+
+def sumAllG (s : S) (ns : Array Node) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (label s p).toUInt64
+    for q in neighbors s p 8 do
+      acc := acc + (label s q).toUInt64
+  return acc
+
+def bumpAllG (s₀ : S) (ns : Array Node) : S := Id.run do
+  let mut s := s₀
+  for p in ns do
+    s := bumpLabels s p 8
+  return s
+
+/-! ## A proof against the laws
+
+Nothing below mentions an implementation: it uses only `alloc_fresh`, `get_set_self` and
+`get_set_other`. The statement is about `SlotMap Kind`, the type a user works with.
+-/
+
+theorem firstEdge_addEdge (s : SlotMap Kind) (a b : Node) (ha : s.alive a) :
+    (addEdge s a b).2.get a NodeF.firstEdge = PtrN.of (addEdge s a b).1 ∧
+    (addEdge s a b).2.get (addEdge s a b).1 EdgeF.dst = b := by
+  simp only [addEdge, Ops.alloc, Ops.set, firstEdge, Ops.get]
+  obtain ⟨-, -, hinit, hframe⟩ := s.alloc_fresh Kind.edge
     (fun f => match f with
       | EdgeF.src => a
       | EdgeF.dst => b
-      | EdgeF.next => firstEdge s a) hc
+      | EdgeF.next => s.get a NodeF.firstEdge)
   refine ⟨?_, ?_⟩
   · -- Writing `a`'s field and reading it back: `a` is still alive after the allocation.
-    exact Store.get_set_eq _ a NodeF.firstEdge _
-      (by rw [(hframe (k' := Kind.node) a NodeF.firstEdge (Or.inl (by decide))).1]; exact ha)
+    exact SlotMap.get_set_self _ a NodeF.firstEdge _
+      ((hframe (k' := Kind.node) a NodeF.firstEdge (Or.inl (by decide))).1.trans ha)
   · -- The new edge's `dst` is a different location from the one we wrote.
-    rw [Store.get_set_ne (k := Kind.node) (k' := Kind.edge) _ a _ NodeF.firstEdge EdgeF.dst _
+    rw [SlotMap.get_set_other (k := Kind.node) (k' := Kind.edge) _ a _ NodeF.firstEdge EdgeF.dst _
       (by simp [loc])]
     exact hinit EdgeF.dst
 

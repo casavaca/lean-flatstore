@@ -30,11 +30,18 @@ def writeN (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
     (o+5) (v / 1099511627776).toUInt8).set! (o+6) (v / 281474976710656).toUInt8).set!
     (o+7) (v / 72057594037927936).toUInt8
 
-/-- `readN` at a `UInt64` offset. -/
+/-- `readN` at a `UInt64` offset. At run time this is one 64-bit load (`c/mem.c`). -/
+@[extern "bytestore_read64"]
 def read64 (b : @& ByteArray) (o : UInt64) : UInt64 := readN b o.toNat
 
-/-- `writeN` at a `UInt64` offset. -/
+/-- `writeN` at a `UInt64` offset. At run time this is one 64-bit store (`c/mem.c`). -/
+@[extern "bytestore_write64"]
 def write64 (b : ByteArray) (o : UInt64) (v : UInt64) : ByteArray := writeN b o.toNat v
+
+/-- The slot limit has been reached: the address space is exhausted, so this aborts the process
+the way Lean's own runtime does when an array capacity cannot be represented. -/
+@[never_extract, extern "bytestore_panic_out_of_memory"]
+opaque abortOutOfMemory {α : Type} [Inhabited α] (u : Unit) : α
 
 @[simp] theorem size_writeN (b : ByteArray) (o : Nat) (v : UInt64) :
     (writeN b o v).size = b.size := by

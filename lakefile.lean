@@ -1,0 +1,37 @@
+import Lake
+open Lake DSL System
+
+package bytestore
+
+/-- The library itself: the interface, the laws and the byte implementation. -/
+@[default_target]
+lean_lib Bytestore where
+  -- So that `#eval` and other interpreted code can call the functions of `c/mem.c`.
+  precompileModules := true
+
+/-- The differential test and the example schema it uses. -/
+lean_lib Test
+
+/-- The benchmarks. -/
+lean_lib Bench
+
+/-- `c/mem.c`: the 64-bit load and store, and the out-of-memory abort. -/
+target «mem.o» pkg : FilePath := do
+  let src ← inputTextFile <| pkg.dir / "c" / "mem.c"
+  let oFile := pkg.buildDir / "c" / "mem.o"
+  buildO oFile src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+
+extern_lib «bytestore-c» pkg := do
+  let o ← fetch <| pkg.target ``«mem.o»
+  buildStaticLib (pkg.staticLibDir / nameToStaticLib "bytestore-c") #[o]
+
+@[default_target]
+lean_exe difftest where
+  root := `Test.DiffTest
+
+@[default_target]
+lean_exe bench where
+  root := `Bench.Bench
+
+lean_exe micro where
+  root := `Bench.Micro
