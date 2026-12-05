@@ -701,8 +701,7 @@ data word, because no own word is a data word. -/
 theorem get_alloc_self (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) (f : Field k) :
     (s.alloc k init).2.get (s.alloc k init).1 f = init f := by
   obtain ⟨hnew, -, hget, -⟩ := s.m.alloc_fresh k init
-  simp only [alloc, get, Model.get, alive, Model.alive, aliveRaw_clearOwns]
-  simp only [alive, Model.alive, aliveRaw_clearOwns] at *
+  simp only [alloc, get, Model.get, Model.alive, aliveRaw_clearOwns]
   have halive : (s.m.alloc k init).2.aliveRaw (kindIdx k) (Model.gr (s.m.alloc k init).1) = true := by
     simpa [Model.alive] using hnew
   rw [ite_eq_left halive]
