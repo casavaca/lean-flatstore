@@ -1,0 +1,20 @@
+name = "bytestore"
+defaultTargets = ["Bytestore", "difftest", "bench"]
+
+[[lean_lib]]
+name = "Bytestore"
+
+[[lean_lib]]
+name = "Example"
+
+[[lean_exe]]
+name = "difftest"
+root = "Example.DiffTest"
+
+[[lean_exe]]
+name = "bench"
+root = "Example.Bench"
+
+[[lean_exe]]
+name = "micro"
+root = "Example.Micro"
