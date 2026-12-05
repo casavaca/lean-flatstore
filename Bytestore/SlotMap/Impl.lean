@@ -40,8 +40,9 @@ structure Impl (K : Type) [Schema K] where
 
 namespace Impl
 
-/-- `2^43 - 1`, the number of slots a store holds. A process has room for fewer than `2^43`, and
-one less keeps every free-list link (a slot number plus one) below `2^43`. -/
+/-- `2^43 - 1`, the number of slots a store holds. A process has room for fewer than `2^43` slots
+of a kind with at least one field — 16 bytes each in `2^47` bytes of address space — and one less
+keeps every free-list link, a slot number plus one, below `2^43`. -/
 def slotLimitU : UInt64 := 8796093022207
 
 /-- The last generation a slot is used under. -/

@@ -27,11 +27,22 @@ instance : Schema Kind where
   ...                 -- width, the field list, a codec and a default per field
 ```
 
-Then write code against the slot map:
+Then write code against the slot map. A field's type is `Ty f`, which a numeric literal or an
+operator cannot see through, so wrap the fields you use in accessors of the type you mean —
+`Test/Graph.lean` is written that way:
 
 ```lean
+@[inline] def label (s : SlotMap Kind) (p : Ptr Kind.node) : UInt32 := s.get p NodeF.label
+@[inline] def firstEdge (s : SlotMap Kind) (p : Ptr Kind.node) : PtrN Kind.edge :=
+  s.get p NodeF.firstEdge
+
+@[inline] def addNode (s : SlotMap Kind) (lbl : UInt32) : Ptr Kind.node × SlotMap Kind :=
+  s.alloc Kind.node fun
+    | NodeF.label => lbl
+    | NodeF.firstEdge => .nil
+
 def addEdge (s : SlotMap Kind) (a b : Ptr Kind.node) : Ptr Kind.edge × SlotMap Kind :=
-  let old := s.get a NodeF.firstEdge
+  let old := firstEdge s a
   let (e, s) := s.alloc Kind.edge fun
     | EdgeF.src => a
     | EdgeF.dst => b
@@ -39,17 +50,23 @@ def addEdge (s : SlotMap Kind) (a b : Ptr Kind.node) : Ptr Kind.edge × SlotMap 
   (e, s.set a NodeF.firstEdge (.of e))
 ```
 
-A `Ptr k` is a slot number and the slot's generation. `free` bumps the generation and retires the
-slot at its last one, so a pointer to a freed object reads as dead for good rather than as
-whatever lives in the slot later. A field is one word; `Codec α` says how a type fits in a word
-and proves the round trip. The library has codecs for `UInt8/16/32/64`, `Bool`, `Ptr k` and
-`PtrN k`, a pointer that may be absent.
+A `Ptr k` is a slot number and the slot's generation. `free` keeps the generation and the next
+`alloc` that reuses the slot raises it; a slot freed at its last generation is retired, so a
+pointer to a freed object reads as dead for good rather than as whatever lives in the slot later.
+
+A field is one word. `Codec α` says how a type fits in a word and proves the round trip, which
+makes it lossless: a type with more values than a word has no codec, so a field of such a type is
+rejected where the schema is written. The library has codecs for `UInt8/16/32/64` and `Bool`, and
+its own for `Ptr k` and `PtrN k`, a pointer that may be absent.
 
 Reading has two forms, as `Std.HashMap` has: `get` returns the field's default for a dead pointer,
 and `getA` takes a proof that the pointer is alive and skips the check:
 
 ```lean
-if h : s.alive p then s.getA p NodeF.label h else 0
+@[inline] def labelA (s : SlotMap Kind) (p : Ptr Kind.node) (h : s.alive p) : UInt32 :=
+  s.getA p NodeF.label h
+
+if h : s.alive p then labelA s p h else 0
 ```
 
 ## Ownership
@@ -93,7 +110,7 @@ point at one object, and reading through one is checked.
 
 ## The laws
 
-Fourteen laws for the slot map and ten more for ownership, no `sorry`, depending only on
+Fourteen laws for the slot map and twenty-eight for ownership, no `sorry`, depending only on
 `propext`, `Classical.choice` and `Quot.sound`:
 
 | Law | What it says |
@@ -118,7 +135,8 @@ Fourteen laws for the slot map and ten more for ownership, no `sorry`, depending
 | `alive_set`, `alive_put`, `alive_take`, `alive_free` | which objects are alive changes only at `free` and `alloc` |
 | `freed_*`, `not_alive_of_freed` | a freed pointer reads as dead for good, as in the plain slot map |
 
-They hold for every pointer, live or dead, and carry no invariant for the client to thread
+They hold for every pointer, live or dead — including one built by hand out of a `Nat` too large
+for a word, which every operation treats as dead — and carry no invariant for the client to thread
 through. `Test/Graph.lean` proves a client fact (`addEdge` puts the new edge at the head of the
 list) from the laws alone.
 
@@ -209,11 +227,13 @@ nested `for` loops.
   this version does not provide.
 - **One word per field.** Anything wider has to live in a side table. `Char` has no codec yet: it
   needs a proof about valid code points.
-- **A store holds fewer than `2^43` slots.** A slot takes at least 16 bytes and a process has
+- **A store holds fewer than `2^43` slots.** A slot with at least one field takes at least 16
+  bytes and a process has
   `2^47` bytes of address space, so reaching that bound means memory is exhausted; `alloc` then
   aborts the process, as Lean's runtime does for an array capacity it cannot represent.
-- **A slot is retired after `2^20` uses.** Its memory stays allocated and is not handed out again.
-  A program that allocates and frees in a tight loop retires one slot per million reuses of it.
+- **A slot is retired after `2^20 - 1` uses.** Its memory stays allocated and is not handed out
+  again. A program that allocates and frees in a tight loop retires one slot per million reuses
+  of it.
 - **`Refine.lean` covers `empty`, `alive`, `get` and `set`.** The same for `alloc` and `free`, and
   for every ownership operation, is not proved yet, so for those the differential test is the only
   check that the byte implementation computes what the model does.

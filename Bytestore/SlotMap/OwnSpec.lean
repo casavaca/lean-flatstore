@@ -15,13 +15,9 @@ What it buys is `LivePtr u k`: a pointer together with a proof that it is alive 
 field without checking either, because the invariant already says the result is alive. A weak
 pointer — an ordinary field of type `Ptr` or `PtrN` — is checked on use, as in the plain slot map.
 
-```lean
--- walking an own chain: no liveness check anywhere in the loop
-def total (u : OwnMap K) (x : LivePtr u .node) : UInt32 :=
-  match h : u.childN x .firstEdge with
-  | ⟨0⟩ => 0
-  | q => let e := u.live q h; u.getL e .weight + total u ...
-```
+Walking an own chain needs no liveness check anywhere in the loop: `childN` gives the own field's
+pointer, `raw ≠ 0` says the field is not empty, and `live` turns that into a `LivePtr` whose reads
+are unchecked. `oSumEdges` in `Test/OwnGraph.lean` is such a walk.
 -/
 
 namespace Bytestore

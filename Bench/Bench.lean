@@ -12,9 +12,9 @@ and freed, and is measured faster than it is. The first run of a process pays fo
 memory; later runs reuse it.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `hashmap`, `hand`,
-`model`, `direct`. `direct` is the slot map with the same tail-recursive traversal as `own`, so
-that the two differ only in the liveness checks. `own` is the slot map with the edge list owned, walked through `LivePtr` with no
-liveness check.
+`model`, `direct`. `own` is the slot map with the edge list owned, walked through `LivePtr` with
+no liveness check; `direct` is the plain slot map with the same tail-recursive traversal, so that
+the two differ only in the checks.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/

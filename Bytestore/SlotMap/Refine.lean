@@ -13,8 +13,13 @@ program, as long as the store stays below `2^43` slots — and reaching that bou
 space is exhausted, which `Impl.claim` turns into the same abort Lean's runtime raises for an
 array capacity it cannot represent.
 
-The relation is stated for the words, not for the free list: which free slot `alloc` picks is part
-of both sides, and `claim_rel` below carries it as a hypothesis on the lists.
+What is here: `empty` establishes `Rel`, `set` keeps it, and `alive` and `get` give the same
+answer on both sides, for every pointer. `alloc` and `free` are not covered, so `Rel` is
+established only for a store with no objects in it; the differential tests are what stands behind
+those two. `DESIGN.md` lists this under what the library trusts.
+
+The relation ties the byte side's free list, which is threaded through the dead headers, to the
+model's list of free slots, so that both sides hand out the same slot.
 -/
 
 namespace Bytestore

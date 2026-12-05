@@ -121,12 +121,14 @@ A slot whose generation has reached `2^20 - 1` is retired when it is freed: it d
 the free list and is never reused. A pointer therefore never matches a later object in its slot,
 which is what makes `freed_dead_forever` hold without a bound on the number of operations. A
 retired slot keeps its memory; a program that allocates and frees in a tight loop retires one slot
-per `2^20` reuses of it.
+per `2^20 - 1` uses of it, the generations `1` to `2^20 - 1`.
 
 ### Capacity
 
-A slot takes at least 16 bytes (one header word, at least one field word), and Linux gives a
-process `2^47` bytes of address space by default, so a process holds fewer than `2^43` slots.
+A slot of a kind with at least one field takes at least 16 bytes (the header word and the field
+word), and Linux gives a process `2^47` bytes of address space by default, so a process holds
+fewer than `2^43` such slots. A schema all of whose kinds have no fields at all would fit twice as
+many, and the limit then bounds the store before memory does.
 `alloc` aborts the process when the store would need slot `2^43 - 1`, one below that, so that
 every free-list link — a slot number plus one — stays below `2^43`. Reaching that limit means memory
 is already exhausted, so this abort is the same event as an out-of-memory abort, and it is handled
@@ -157,7 +159,8 @@ least 512 words and writes only the bytes of the step; the array's capacity, whi
 geometrically, leaves the rest of the memory untouched, so a program faults in only the memory it
 uses. Offsets are computed in `UInt64`.
 
-Every `implemented_by` wrapper is `@[inline]`, so `get` and `set` at a literal field compile to a
+Every `implemented_by` wrapper of an operation that takes a store is `@[inline]`, so `get` and
+`set` at a literal field compile to a
 read or write at a constant offset with the codec inlined. `alloc` writes the fields by walking the
 schema's field list, where the field is a variable, so it calls each codec through the schema's
 dictionary; it calls `enc`, whose `Nat` result is an unboxed scalar, rather than `encW`, whose
@@ -196,7 +199,11 @@ counted object: a structure all of whose fields are erased compiles to a scalar.
   result. Every `SlotMap K` is an implementation state at run time, because the constructor is
   private and the model is sealed (below).
 - The abort at `2^43` slots, which happens only when memory is exhausted.
-- `c/mem.c`, which CBMC checks for every input (see below).
+- `c/mem.c`, which CBMC checks against the Lean definitions for every input (see below).
+- That the byte implementation of `alloc` and `free` computes what the model does: `Refine.lean`
+  covers `empty`, `alive`, `get` and `set`, so the relation it establishes holds of a store with
+  no objects in it, and those two operations are checked by the differential tests only. The same
+  goes for `getA`, the one read that does not test liveness, and for every ownership operation.
 - That every `Ptr` *written into a field* has `raw < 2^64`. A pointer from `alloc`, or read back
   out of a field, satisfies this; `Ptr.ofWord` builds one from a word. `Ptr.mk` takes any `Nat`,
   and a store that a larger one was written to is outside what `Refine.lean` covers.

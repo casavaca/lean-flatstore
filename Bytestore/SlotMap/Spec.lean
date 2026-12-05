@@ -8,15 +8,20 @@ import Bytestore.Sealed
 `SlotMap K` is the type a user works with: it hands out a `Ptr k` when an object of kind `k` is
 allocated, and the pointer leads straight to the object's fields.
 
-This file is the whole user-facing interface. It is the model of `Model.lean` under another name,
-so the laws below hold with no capacity limit; `Impl.lean` replaces every operation at run time
-with one that keeps the words in byte arrays, and `Refine.lean` proves the two agree.
+This file is the whole user-facing interface. It holds the model of `Model.lean`, sealed, so the
+laws below hold with no capacity limit; `Impl.lean` replaces every operation at run time with one
+that keeps the words in byte arrays, and `Refine.lean` proves the two agree.
+
+A field's type is `Ty f`, so the value a user passes in or reads back goes through an accessor of
+the type they mean, as `Test/Graph.lean` writes them:
 
 ```lean
--- the user's side
-let (p, s) := s.alloc .node fun | .label => 7 | .next => .nil
-let s := s.set p .label 8
-if h : s.alive p then s.getA p .label h else 0
+@[inline] def label (s : SlotMap Kind) (p : Node) : UInt32 := s.get p NodeF.label
+@[inline] def addNode (s : SlotMap Kind) (lbl : UInt32) : Node × SlotMap Kind :=
+  s.alloc Kind.node fun | NodeF.label => lbl | NodeF.firstEdge => .nil
+
+let (p, s) := addNode SlotMap.empty 7
+let s := s.set p NodeF.label 8
 let s := s.free p
 ```
 -/
@@ -96,7 +101,7 @@ instance : Inhabited (SlotMap K) := ⟨empty⟩
     Ptr k × SlotMap K :=
   ((Model.alloc s.toModel k init).1, ofModel (Model.alloc s.toModel k init).2)
 
-unsafe def freeImpl (s : SlotMap K) {k : K} (p : Ptr k) : SlotMap K :=
+@[inline] unsafe def freeImpl (s : SlotMap K) {k : K} (p : Ptr k) : SlotMap K :=
   unsafeCast (Impl.free (unsafeCast s) p)
 
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
