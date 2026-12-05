@@ -4,5 +4,8 @@ import Bytestore.Mem
 import Bytestore.SlotMap.Schema
 import Bytestore.SlotMap.Model
 import Bytestore.SlotMap.Impl
+import Bytestore.SlotMap.OwnModel
+import Bytestore.SlotMap.OwnImpl
 import Bytestore.SlotMap.Spec
+import Bytestore.SlotMap.OwnSpec
 import Bytestore.SlotMap.Refine

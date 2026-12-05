@@ -423,6 +423,36 @@ theorem free_dead (m : Model K) {k : K} (p : Ptr k) :
     simp only [Bool.not_eq_true] at h
     refine ⟨by simpa [alive] using h, fun _ _ _ => ⟨rfl, rfl⟩⟩
 
+/-- `free p` leaves the liveness of every other pointer as it was. -/
+theorem alive_free_other (m : Model K) {k k' : K} (p : Ptr k) (q : Ptr k')
+    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) : (m.free p).alive q = m.alive q := by
+  unfold free
+  split
+  · rename_i h
+    simp only [alive]
+    by_cases hsl : slotOf q.raw = slotOf p.raw
+    · have before : m.aliveRaw (kindIdx k') q.raw = false := by
+        cases e : m.aliveRaw (kindIdx k') q.raw; · rfl
+        obtain ⟨e1, e2⟩ := alive_unique (kindIdx_lt k) (kindIdx_lt k') h e hsl.symm
+        rcases hne with hne | hne
+        · exact absurd e1.symm hne
+        · exact absurd e2.symm hne
+      rw [before]
+      cases e : (m.freeAt h).aliveRaw (kindIdx k') q.raw; · rfl
+      rw [aliveRaw_iff] at e
+      simp only [hdr_freeAt, hsl, NatMem.read_write, ite_true] at e
+      exact absurd e.2 (ne_mkHdr_of_even (deadHdr_even _) _ _)
+    · simp only [aliveRaw, hdr_freeAt, next_freeAt, NatMem.read_write, Ne.symm hsl, ite_false]
+  · rfl
+
+/-- `alloc` leaves the liveness of every pointer other than the new one as it was. -/
+theorem alive_alloc_other (m : Model K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (q : Ptr k')
+    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (m.alloc k init).1.raw) :
+    (m.alloc k init).2.alive q = m.alive q := by
+  obtain ⟨-, -, hframe, -⟩ := claim_spec m k
+  simp only [alloc, alive, aliveRaw_initFields]
+  exact hframe _ _ (kindIdx_lt k') hne
+
 /-! ## Freed pointers stay dead -/
 
 theorem not_alive_of_freed (m : Model K) {k : K} (p : Ptr k) (h : m.Freed p.raw) :
@@ -442,6 +472,9 @@ theorem freed_free_self (m : Model K) {k : K} (p : Ptr k) (h : m.alive p = true)
   simp only [free, h, dite_true, Freed, next_freeAt, hdr_freeAt, NatMem.read_write, ite_true,
     genH_deadHdr]
   exact ⟨hs, Or.inr ⟨trivial, deadHdr_even _⟩⟩
+
+theorem freed_setW (m : Model K) (o w : Nat) {r : Nat} (h : m.Freed r) :
+    (m.setW o w).Freed r := by simpa [Freed] using h
 
 theorem freed_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) {r : Nat}
     (h : m.Freed r) : (m.set p f v).Freed r := by

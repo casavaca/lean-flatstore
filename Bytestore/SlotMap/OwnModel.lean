@@ -1,0 +1,676 @@
+import Bytestore.SlotMap.Model
+
+/-!
+# Ownership: the model
+
+An `OwnSchema` adds *own fields* to a schema: pointer fields that own their target. Every object
+has at most one owner, so the own fields form trees, and an object is freed only when nothing owns
+it. The store keeps, for every slot, a back-pointer to the own field that owns the object in it:
+the word index of that field plus one, or `0` when the object has no owner.
+
+`Wf` is the invariant the ownership operations keep: every own field of a live object is empty or
+holds a live object of the field's target kind, and that object's back-pointer names the field.
+Because of it, a pointer read out of an own field of a live object needs no liveness check.
+
+Own fields are written only by `put` and `take`; `set` writes data fields. Weak pointers are
+ordinary data fields of type `Ptr` or `PtrN` and are checked on use, as in the plain slot map.
+-/
+
+namespace Bytestore
+open Schema
+
+class OwnSchema (K : Type) extends Schema K where
+  /-- Distinct kinds have distinct numbers, so a live header names one kind. -/
+  kindIdx_inj : ∀ {k k' : K}, kindIdx k = kindIdx k' → k = k'
+  /-- The own fields of each kind. -/
+  Own : K → Type
+  /-- The kind of object an own field holds. -/
+  target : {k : K} → Own k → K
+  /-- The word of the slot an own field lives in; disjoint from the data fields' words. -/
+  oindex : {k : K} → Own k → Nat
+  oindex_lt : ∀ {k : K} (o : Own k), oindex o < width
+  oindex_inj : ∀ {k : K} {o o' : Own k}, oindex o = oindex o' → o = o'
+  oindex_ne : ∀ {k : K} (f : Field k) (o : Own k), index f ≠ oindex o
+  /-- Every own field of a kind, so that `alloc` can empty them and `free` can release them. -/
+  owns : (k : K) → List (Own k)
+  mem_owns : ∀ {k : K} (o : Own k), o ∈ owns k
+
+open OwnSchema
+
+variable {K : Type} [OwnSchema K]
+
+structure OwnModel (K : Type) [OwnSchema K] where
+  m : Model K
+  /-- The back-pointer of each slot: the word index of the owning field plus one, or `0`. -/
+  par : NatMem
+
+namespace Model
+
+/-- The word of own field `o` of the object `x`. -/
+@[inline] def ownW (m : Model K) {k : K} (x : Ptr k) (o : Own k) : Nat :=
+  m.fld.read (off (K := K) x.raw (oindex o))
+
+@[simp] theorem alive_setW (m : Model K) (o w : Nat) {k : K} (p : Ptr k) :
+    (m.setW o w).alive p = m.alive p := by simp [alive]
+
+theorem aliveRaw_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) (kd r : Nat) :
+    (m.set p f v).aliveRaw kd r = m.aliveRaw kd r := by
+  unfold set; split <;> simp
+
+theorem fld_free (m : Model K) {k : K} (p : Ptr k) : (m.free p).fld = m.fld := by
+  unfold free; split <;> simp
+
+theorem hdr_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (m.set p f v).hdr = m.hdr := by unfold set; split <;> simp
+
+theorem next_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (m.set p f v).next = m.next := by unfold set; split <;> simp
+
+/-- A pointer alive after `free p` was alive before and is not `p`. -/
+theorem alive_of_alive_free (m : Model K) {k k' : K} (p : Ptr k) (x : Ptr k')
+    (h : (m.free p).alive x = true) :
+    m.alive x = true ∧ (kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw) := by
+  obtain ⟨hdead, hframe⟩ := m.free_dead p
+  have hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw := by
+    by_cases e1 : kindIdx k' = kindIdx k
+    · by_cases e2 : x.raw = p.raw
+      · exfalso
+        have : (m.free p).alive x = (m.free p).alive p := by simp [alive, e1, e2]
+        rw [this, hdead] at h; exact absurd h (by decide)
+      · exact Or.inr e2
+    · exact Or.inl e1
+  refine ⟨?_, hne⟩
+  rw [← m.alive_free_other p x hne]; exact h
+
+/-- A pointer alive before `claim` is not in the claimed slot. -/
+theorem slot_ne_claim (m : Model K) (k : K) {k' : K} (x : Ptr k') (hx : m.alive x = true) :
+    slotOf x.raw ≠ slotOf (m.claim k).1 := by
+  obtain ⟨hnew, hold, hframe, -⟩ := claim_spec m k
+  have hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ (m.claim k).1 := by
+    by_cases e1 : kindIdx k' = kindIdx k
+    · by_cases e2 : x.raw = (m.claim k).1
+      · exfalso; have := hold (kindIdx k); simp only [alive] at hx; rw [← e1, ← e2, hx] at this
+        exact absurd this (by decide)
+      · exact Or.inr e2
+    · exact Or.inl e1
+  intro hs
+  have hx' : (m.claim k).2.aliveRaw (kindIdx k') x.raw = true := by
+    rw [hframe _ _ (kindIdx_lt k') hne]; exact hx
+  obtain ⟨e1, e2⟩ := alive_unique (kindIdx_lt k') (kindIdx_lt k) hx' hnew hs
+  rcases hne with h | h
+  · exact h e1
+  · exact h e2
+
+/-- `alloc` writes only the new slot's words. -/
+theorem alloc_fld_other (m : Model K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (x : Ptr k')
+    (hx : m.alive x = true) {j : Nat} (hj : j < width K) :
+    (m.alloc k init).2.fld.read (off (K := K) x.raw j) = m.fld.read (off (K := K) x.raw j) := by
+  have hs := slot_ne_claim m k x hx
+  simp only [alloc]
+  rw [read_initFields_other, (claim_spec m k).2.2.2]
+  intro f _ e
+  exact hs (off_inj (K := K) (index_lt f) hj e).1.symm
+
+theorem alloc_alive_old (m : Model K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (x : Ptr k')
+    (hx : m.alive x = true) : (m.alloc k init).2.alive x = true := by
+  obtain ⟨-, hold, -, hframe⟩ := m.alloc_fresh k init
+  have hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ (m.alloc k init).1.raw := by
+    by_cases e1 : kindIdx k' = kindIdx k
+    · by_cases e2 : x.raw = (m.alloc k init).1.raw
+      · exfalso
+        have : m.alive (m.alloc k init).1 = m.alive x := by simp [alive, e1, e2]
+        rw [this, hx] at hold; exact absurd hold (by decide)
+      · exact Or.inr e2
+    · exact Or.inl e1
+  rw [m.alive_alloc_other k init x hne]; exact hx
+
+theorem alloc_raw (m : Model K) (k : K) (init : (f : Field k) → Ty f) :
+    (m.alloc k init).1.raw = (m.claim k).1 := rfl
+
+end Model
+
+namespace OwnModel
+
+/-! ## Operations -/
+
+def empty : OwnModel K := ⟨Model.empty, {}⟩
+
+@[inline] def alive (s : OwnModel K) {k : K} (p : Ptr k) : Bool := s.m.alive p
+@[inline] def get (s : OwnModel K) {k : K} (p : Ptr k) (f : Field k) : Ty f := s.m.get p f
+
+/-- Write a data field. -/
+@[inline] def set (s : OwnModel K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : OwnModel K :=
+  ⟨s.m.set p f v, s.par⟩
+
+/-- Empty the own fields `os` of the slot of `r`. -/
+def clearOwns (m : Model K) (r : Nat) {k : K} : List (Own k) → Model K
+  | [] => m
+  | o :: os => clearOwns (m.setW (Model.off (K := K) r (oindex o)) 0) r os
+
+/-- A new object with the given data fields, empty own fields and no owner. -/
+def alloc (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × OwnModel K :=
+  let pm := s.m.alloc k init
+  (pm.1, ⟨clearOwns pm.2 pm.1.raw (owns k), s.par.write (slotOf pm.1.raw) 0⟩)
+
+/-- The object in own field `o` of `x`; `nil` when the field is empty or `x` is dead. -/
+def child (s : OwnModel K) {k : K} (x : Ptr k) (o : Own k) : PtrN (target o) :=
+  if s.m.alive x then ⟨s.m.ownW x o⟩ else .nil
+
+/-- Whether some own field holds `p`. -/
+def owned (s : OwnModel K) {k : K} (p : Ptr k) : Bool := s.par.read (slotOf p.raw) != 0
+
+/-- Put `c` in the own field `o` of `n`. Does nothing unless both are alive, `c` has no owner, and
+the field is empty. -/
+def put (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) : OwnModel K :=
+  if s.m.alive n && s.m.alive c && s.par.read (slotOf c.raw) == 0 && s.m.ownW n o == 0 then
+    ⟨s.m.setW (Model.off (K := K) n.raw (oindex o)) c.raw,
+      s.par.write (slotOf c.raw) (Model.off (K := K) n.raw (oindex o) + 1)⟩
+  else s
+
+/-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
+def take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) : PtrN (target o) × OwnModel K :=
+  if s.m.alive n && s.m.ownW n o != 0 then
+    (⟨s.m.ownW n o⟩, ⟨s.m.setW (Model.off (K := K) n.raw (oindex o)) 0,
+      s.par.write (slotOf (s.m.ownW n o)) 0⟩)
+  else (.nil, s)
+
+/-- Clear the back-pointers of the objects held by the own fields `os` of the slot of `r`. -/
+def clearPar (m : Model K) (par : NatMem) (r : Nat) {k : K} : List (Own k) → NatMem
+  | [] => par
+  | o :: os =>
+    let w := m.fld.read (Model.off (K := K) r (oindex o))
+    clearPar m (if w = 0 then par else par.write (slotOf w) 0) r os
+
+/-- Free `p` if it is alive and has no owner; the objects its own fields hold stay alive and lose
+their owner. Does nothing to an owned object. -/
+def free (s : OwnModel K) {k : K} (p : Ptr k) : OwnModel K :=
+  if s.m.alive p && s.par.read (slotOf p.raw) == 0 then
+    ⟨s.m.free p, clearPar s.m s.par p.raw (owns k)⟩
+  else s
+
+/-- Free the object `q` names, if any. -/
+@[inline] def freeOpt (s : OwnModel K) {k : K} (q : PtrN k) : OwnModel K :=
+  match q.toOption with
+  | some c => s.free c
+  | none => s
+
+/-- Take the object out of own field `o` of `n` and free it. -/
+def freeAt (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) : OwnModel K :=
+  let r := s.take n o
+  r.2.freeOpt r.1
+
+/-- Allocate an object and put it in own field `o` of `n`. -/
+def allocInto (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k)
+    (init : (f : Field (target o)) → Ty f) : Ptr (target o) × OwnModel K :=
+  let r := s.alloc (target o) init
+  (r.1, r.2.put n o r.1)
+
+/-! ## The invariant -/
+
+/-- Every own field of a live object is empty or holds a live object of the field's target kind,
+whose back-pointer names the field. -/
+def Wf (s : OwnModel K) : Prop :=
+  ∀ {k : K} (x : Ptr k) (o : Own k), s.m.alive x = true →
+    s.m.ownW x o = 0 ∨
+    (s.m.aliveRaw (kindIdx (target o)) (s.m.ownW x o) = true ∧
+      s.par.read (slotOf (s.m.ownW x o)) = Model.off (K := K) x.raw (oindex o) + 1)
+
+/-! ## Lemmas about words -/
+
+/-- Two own words of live objects at the same index belong to the same object and the same
+field. -/
+theorem same_own {m : Model K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k} {o' : Own k'}
+    (hx : m.alive x = true) (hy : m.alive y = true)
+    (h : Model.off (K := K) x.raw (oindex o) = Model.off (K := K) y.raw (oindex o')) :
+    x.raw = y.raw ∧ kindIdx (target o) = kindIdx (target o') := by
+  obtain ⟨hs, hj⟩ := Model.off_inj (K := K) (oindex_lt o) (oindex_lt o') h
+  obtain ⟨hk, hr⟩ := Model.alive_unique (kindIdx_lt k) (kindIdx_lt k') hx hy hs
+  refine ⟨hr, ?_⟩
+  have := kindIdx_inj hk
+  subst this
+  rw [oindex_inj hj]
+
+/-- A data word and an own word of live objects are different words. -/
+theorem data_ne_own {m : Model K} {k k' : K} {p : Ptr k} {x : Ptr k'} (f : Field k) (o : Own k')
+    (hp : m.alive p = true) (hx : m.alive x = true) :
+    Model.off (K := K) p.raw (index f) ≠ Model.off (K := K) x.raw (oindex o) := by
+  intro h
+  obtain ⟨hs, hj⟩ := Model.off_inj (K := K) (index_lt f) (oindex_lt o) h
+  obtain ⟨hk, -⟩ := Model.alive_unique (kindIdx_lt k) (kindIdx_lt k') hp hx hs
+  have := kindIdx_inj hk
+  subst this
+  exact oindex_ne f o hj
+
+@[simp] theorem hdr_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) :
+    (clearOwns m r os).hdr = m.hdr := by
+  induction os generalizing m with
+  | nil => rfl
+  | cons o os ih => simp [clearOwns, ih]
+
+@[simp] theorem next_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) :
+    (clearOwns m r os).next = m.next := by
+  induction os generalizing m with
+  | nil => rfl
+  | cons o os ih => simp [clearOwns, ih]
+
+@[simp] theorem aliveRaw_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) (kd r' : Nat) :
+    (clearOwns m r os).aliveRaw kd r' = m.aliveRaw kd r' := by
+  simp [Model.aliveRaw]
+
+@[simp] theorem alive_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) {k' : K}
+    (p : Ptr k') : (clearOwns m r os).alive p = m.alive p := by
+  simp [Model.alive]
+
+theorem read_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) (i : Nat) :
+    (clearOwns m r os).fld.read i =
+      if os.any (fun o => Model.off (K := K) r (oindex o) == i) then 0 else m.fld.read i := by
+  induction os generalizing m with
+  | nil => simp [clearOwns]
+  | cons o os ih =>
+    simp only [clearOwns, ih, Model.fld_setW, NatMem.read_write, List.any_cons, Bool.or_eq_true,
+      beq_iff_eq]
+    by_cases h1 : Model.off (K := K) r (oindex o) = i <;> by_cases h2 : (os.any fun o => Model.off (K := K) r (oindex o) == i) = true <;> simp_all
+
+theorem read_clearPar_other (m : Model K) (par : NatMem) (r : Nat) {k : K} (os : List (Own k))
+    (i : Nat) (h : ∀ o ∈ os, m.fld.read (Model.off (K := K) r (oindex o)) = 0 ∨
+      slotOf (m.fld.read (Model.off (K := K) r (oindex o))) ≠ i) :
+    (clearPar m par r os).read i = par.read i := by
+  induction os generalizing par with
+  | nil => rfl
+  | cons o os ih =>
+    simp only [clearPar]
+    rw [ih _ (fun o' ho' => h o' (List.mem_cons_of_mem _ ho'))]
+    split
+    · rfl
+    · rename_i hw
+      rw [NatMem.read_write]
+      rcases h o List.mem_cons_self with h0 | hs
+      · exact absurd h0 hw
+      · rw [ite_eq_right hs]
+
+theorem read_clearPar_self (m : Model K) (par : NatMem) (r : Nat) {k : K} (os : List (Own k))
+    (o : Own k) (ho : o ∈ os) (hw : m.fld.read (Model.off (K := K) r (oindex o)) ≠ 0) :
+    (clearPar m par r os).read (slotOf (m.fld.read (Model.off (K := K) r (oindex o)))) = 0 := by
+  induction os generalizing par with
+  | nil => simp at ho
+  | cons o' os ih =>
+    simp only [clearPar]
+    by_cases hm : o ∈ os
+    · exact ih _ hm
+    · have : o' = o := by
+        rcases List.mem_cons.mp ho with e | e
+        · exact e.symm
+        · exact absurd e hm
+      subst this
+      -- Later fields may clear the same slot again; either way it reads `0`.
+      generalize hpar : (if m.fld.read (Model.off (K := K) r (oindex o')) = 0 then par
+        else par.write (slotOf (m.fld.read (Model.off (K := K) r (oindex o')))) 0) = par'
+      have h0 : par'.read (slotOf (m.fld.read (Model.off (K := K) r (oindex o')))) = 0 := by
+        rw [← hpar, ite_eq_right hw, NatMem.read_write, ite_eq_left rfl]
+      clear hpar ho hm ih
+      induction os generalizing par' with
+      | nil => exact h0
+      | cons o'' os ih2 =>
+        simp only [clearPar]
+        apply ih2
+        split
+        · exact h0
+        · rw [NatMem.read_write]; split <;> simp [h0]
+
+/-! ## Every operation keeps `Wf` -/
+
+theorem wf_empty : (empty : OwnModel K).Wf := by
+  intro k x o hx
+  simp [empty, Model.alive, Model.aliveRaw, Model.empty] at hx
+
+theorem wf_set {s : OwnModel K} (hs : s.Wf) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (s.set p f v).Wf := by
+  intro k' x o hx
+  simp only [set] at hx ⊢
+  rw [Model.alive_set] at hx
+  have key : (s.m.set p f v).ownW x o = s.m.ownW x o := by
+    unfold Model.set; split
+    · rename_i hp
+      simp only [Model.ownW, Model.fld_setW, NatMem.read_write]
+      rw [ite_eq_right (data_ne_own f o hp hx)]
+    · rfl
+  rw [key, Model.aliveRaw_set]
+  exact hs x o hx
+
+theorem wf_put {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o₀ : Own k) (c : Ptr (target o₀)) :
+    (s.put n o₀ c).Wf := by
+  unfold put
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨⟨⟨hn, hcA⟩, hpc⟩, hw0⟩ := hc
+    intro k' x o hx
+    simp only [Model.alive_setW] at hx
+    have hsx := hs x o hx
+    simp only [Model.ownW, Model.fld_setW, NatMem.read_write, Model.aliveRaw_setW] at hsx ⊢
+    by_cases he : Model.off (K := K) n.raw (oindex o₀) = Model.off (K := K) x.raw (oindex o)
+    · -- The written field.
+      rw [ite_eq_left he]
+      obtain ⟨-, hk⟩ := same_own hn hx he
+      refine Or.inr ⟨?_, ?_⟩
+      · rw [← hk]; exact hcA
+      · rw [ite_eq_left rfl, he]
+    · rw [ite_eq_right he]
+      rcases hsx with h0 | ⟨ha, hpar⟩
+      · exact Or.inl h0
+      · refine Or.inr ⟨ha, ?_⟩
+        rw [ite_eq_right]
+        · exact hpar
+        · -- `c` had no owner, so no live own field held it.
+          intro hsl
+          rw [← hsl, hpc] at hpar
+          exact absurd hpar (by omega)
+  · exact hs
+
+theorem wf_take {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o₀ : Own k) :
+    (s.take n o₀).2.Wf := by
+  unfold take
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+    obtain ⟨hn, hw0⟩ := hc
+    obtain ⟨hcA, hpc⟩ := (hs n o₀ hn).resolve_left hw0
+    intro k' x o hx
+    simp only [Model.alive_setW] at hx
+    have hsx := hs x o hx
+    simp only [Model.ownW, Model.fld_setW, NatMem.read_write, Model.aliveRaw_setW] at hsx hcA hpc ⊢
+    by_cases he : Model.off (K := K) n.raw (oindex o₀) = Model.off (K := K) x.raw (oindex o)
+    · rw [ite_eq_left he]; exact Or.inl rfl
+    · rw [ite_eq_right he]
+      rcases hsx with h0 | ⟨ha, hpar⟩
+      · exact Or.inl h0
+      · refine Or.inr ⟨ha, ?_⟩
+        rw [ite_eq_right]
+        · exact hpar
+        · -- Two owners of one object would have the same back-pointer.
+          intro hsl
+          obtain ⟨-, hr⟩ := Model.alive_unique (kindIdx_lt _) (kindIdx_lt _) hcA ha hsl
+          rw [hr, hpar] at hpc
+          exact he (by omega)
+  · exact hs
+
+theorem wf_free {s : OwnModel K} (hs : s.Wf) {k : K} (p : Ptr k) : (s.free p).Wf := by
+  unfold free
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    obtain ⟨hp, hpp⟩ := hc
+    intro k' x o hx
+    simp only at hx ⊢
+    obtain ⟨hxm, hxne⟩ := Model.alive_of_alive_free s.m p x hx
+    -- `x` is not `p`, and is not in `p`'s slot.
+    have hxslot : slotOf x.raw ≠ slotOf p.raw := by
+      intro hsl
+      obtain ⟨e1, e2⟩ := Model.alive_unique (kindIdx_lt k') (kindIdx_lt k) hxm hp hsl
+      rcases hxne with h | h
+      · exact h e1
+      · exact h e2
+    have hsx := hs x o hxm
+    simp only [Model.ownW, Model.fld_free] at hsx ⊢
+    rcases hsx with h0 | ⟨ha, hpar⟩
+    · exact Or.inl h0
+    · refine Or.inr ⟨?_, ?_⟩
+      · -- The held object is not `p`: `p` had no owner.
+        have hne : kindIdx (target o) ≠ kindIdx k ∨
+            s.m.fld.read (Model.off (K := K) x.raw (oindex o)) ≠ p.raw := by
+          by_cases e1 : kindIdx (target o) = kindIdx k
+          · refine Or.inr fun e2 => ?_
+            rw [e2] at hpar; rw [hpar] at hpp; exact absurd hpp (by omega)
+          · exact Or.inl e1
+        have := s.m.alive_free_other p
+          (⟨s.m.fld.read (Model.off (K := K) x.raw (oindex o))⟩ : Ptr (target o)) hne
+        simp only [Model.alive] at this
+        rw [this]; exact ha
+      · rw [read_clearPar_other]
+        · exact hpar
+        · intro o' _
+          by_cases hw : s.m.fld.read (Model.off (K := K) p.raw (oindex o')) = 0
+          · exact Or.inl hw
+          · refine Or.inr fun hsl => ?_
+            have hpo := (hs p o' hp).resolve_left hw
+            simp only [Model.ownW] at hpo
+            obtain ⟨hdA, hdpar⟩ := hpo
+            obtain ⟨-, hr⟩ := Model.alive_unique (kindIdx_lt _) (kindIdx_lt _) hdA ha hsl
+            rw [hr, hpar] at hdpar
+            obtain ⟨hsl', -⟩ := Model.off_inj (K := K) (r := x.raw) (r' := p.raw)
+              (oindex_lt o) (oindex_lt o') (by omega)
+            exact hxslot hsl'
+  · exact hs
+
+theorem wf_alloc {s : OwnModel K} (hs : s.Wf) (k : K) (init : (f : Field k) → Ty f) :
+    (s.alloc k init).2.Wf := by
+  intro k' x o hx
+  simp only [alloc, alive_clearOwns] at hx ⊢
+  have hnewA := (s.m.alloc_fresh k init).1
+  by_cases hnew : kindIdx k' = kindIdx k ∧ x.raw = (s.m.alloc k init).1.raw
+  · -- The new object: its own fields were just emptied.
+    obtain ⟨e1, e2⟩ := hnew
+    have := kindIdx_inj e1
+    subst this
+    refine Or.inl ?_
+    simp only [Model.ownW, read_clearOwns]
+    rw [ite_eq_left]
+    rw [List.any_eq_true]
+    exact ⟨o, mem_owns o, by rw [e2]; simp⟩
+  · -- An old object: nothing of it changed.
+    have hxm : s.m.alive x = true := by
+      have hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ (s.m.alloc k init).1.raw := by
+        by_cases e1 : kindIdx k' = kindIdx k
+        · exact Or.inr fun e2 => hnew ⟨e1, e2⟩
+        · exact Or.inl e1
+      rw [← s.m.alive_alloc_other k init x hne]; exact hx
+    have hxslot := Model.slot_ne_claim s.m k x hxm
+    have hword : (clearOwns (s.m.alloc k init).2 (s.m.alloc k init).1.raw (owns k)).ownW x o =
+        s.m.ownW x o := by
+      simp only [Model.ownW, read_clearOwns]
+      rw [ite_eq_right]
+      · exact Model.alloc_fld_other s.m k init x hxm (oindex_lt o)
+      · simp only [List.any_eq_true, beq_iff_eq, not_exists, not_and]
+        intro o' _ e
+        exact hxslot (Model.off_inj (K := K) (oindex_lt o') (oindex_lt o) e).1.symm
+    rw [hword]
+    rcases hs x o hxm with h0 | ⟨ha, hpar⟩
+    · exact Or.inl h0
+    · refine Or.inr ⟨?_, ?_⟩
+      · have := Model.alloc_alive_old s.m k init (⟨s.m.ownW x o⟩ : Ptr (target o)) ha
+        simpa [Model.alive] using this
+      · rw [NatMem.read_write, ite_eq_right]
+        · exact hpar
+        · intro hsl
+          exact Model.slot_ne_claim s.m k (⟨s.m.ownW x o⟩ : Ptr (target o)) ha hsl.symm
+
+theorem wf_allocInto {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o : Own k)
+    (init : (f : Field (target o)) → Ty f) : (s.allocInto n o init).2.Wf :=
+  wf_put (wf_alloc hs _ init) n o _
+
+theorem wf_freeOpt {s : OwnModel K} (hs : s.Wf) {k : K} (q : PtrN k) : (s.freeOpt q).Wf := by
+  unfold freeOpt
+  split
+  · exact wf_free hs _
+  · exact hs
+
+theorem wf_freeAt {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o : Own k) :
+    (s.freeAt n o).Wf := wf_freeOpt (wf_take hs n o) _
+
+/-! ## Liveness
+
+Every operation but `free` and `alloc` leaves liveness alone; `alloc` only adds to it. This is
+what lets a pointer known to be alive be carried across an operation.
+-/
+
+@[simp] theorem alive_set (s : OwnModel K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (x : Ptr k') : (s.set p f v).alive x = s.alive x := Model.alive_set s.m p f v x
+
+@[simp] theorem alive_put (s : OwnModel K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (x : Ptr k') : (s.put n o c).alive x = s.alive x := by
+  unfold put alive; split <;> simp
+
+@[simp] theorem alive_take (s : OwnModel K) {k k' : K} (n : Ptr k) (o : Own k) (x : Ptr k') :
+    (s.take n o).2.alive x = s.alive x := by
+  unfold take alive; split <;> simp
+
+theorem alive_alloc (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (x : Ptr k')
+    (hx : s.alive x = true) : (s.alloc k init).2.alive x = true := by
+  simp only [alloc, alive, alive_clearOwns]
+  exact Model.alloc_alive_old s.m k init x hx
+
+theorem alive_free (s : OwnModel K) {k k' : K} (p : Ptr k) (x : Ptr k')
+    (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw) : (s.free p).alive x = s.alive x := by
+  unfold free alive; split
+  · exact s.m.alive_free_other p x hne
+  · rfl
+
+theorem alive_freeOpt (s : OwnModel K) {k k' : K} (q : PtrN k) (x : Ptr k')
+    (hne : ∀ c : Ptr k, q.toOption = some c → kindIdx k' ≠ kindIdx k ∨ x.raw ≠ c.raw) :
+    (s.freeOpt q).alive x = s.alive x := by
+  unfold freeOpt
+  split
+  · rename_i c he; exact s.alive_free c x (hne c he)
+  · rfl
+
+/-! ## Reading an own field
+
+`child` of a live object is live: that is what `Wf` says, and it is why a pointer read out of an
+own field needs no liveness check.
+-/
+
+theorem alive_child {s : OwnModel K} (hs : s.Wf) {k : K} (x : Ptr k) (o : Own k)
+    (hx : s.alive x = true) {c : Ptr (target o)} (hc : (s.child x o).toOption = some c) :
+    s.alive c = true := by
+  simp only [child, alive] at hx hc ⊢
+  rw [ite_eq_left hx] at hc
+  rcases hs x o hx with h0 | ⟨ha, -⟩
+  · rw [h0] at hc; simp [PtrN.toOption] at hc
+  · have : c.raw = s.m.ownW x o := by
+      unfold PtrN.toOption at hc
+      split at hc
+      · simp at hc
+      · rw [Option.some_inj] at hc; exact congrArg Ptr.raw hc.symm
+    simp only [Model.alive, this]; exact ha
+
+theorem childA_eq_child (s : OwnModel K) {k : K} (x : Ptr k) (o : Own k) (h : s.alive x) :
+    (⟨s.m.ownW x o⟩ : PtrN (target o)) = s.child x o := by
+  simp only [child, alive] at h ⊢; rw [ite_eq_left h]
+
+/-! ## What the ownership operations do -/
+
+/-- `put` into an empty own field of a live object, with an unowned live object, is read back by
+`child`. -/
+theorem child_put (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (hn : s.alive n) (hc : s.alive c) (hco : s.owned c = false) (he : s.m.ownW n o = 0) :
+    (s.put n o c).child n o = PtrN.of c := by
+  have hpc : s.par.read (slotOf c.raw) = 0 := by
+    simpa [owned] using hco
+  simp only [put, alive] at hn hc ⊢
+  rw [ite_eq_left (by simp [hn, hc, hpc, he])]
+  simp only [child, Model.alive_setW, ite_eq_left hn, Model.ownW, Model.fld_setW,
+    NatMem.read_write, PtrN.of]
+  simp
+
+/-- `take` empties the field. -/
+theorem ownW_take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (hn : s.alive n) :
+    (s.take n o).2.m.ownW n o = 0 := by
+  simp only [alive] at hn
+  unfold take
+  split
+  · simp only [Model.ownW, Model.fld_setW, NatMem.read_write]; simp
+  · rename_i h
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, not_and, hn, true_implies,
+      Decidable.not_not] at h
+    exact h
+
+/-- `take` returns what the field held. -/
+theorem take_fst (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (hn : s.alive n)
+    (hw : s.m.ownW n o ≠ 0) : (s.take n o).1 = ⟨s.m.ownW n o⟩ := by
+  simp only [take, alive] at hn ⊢
+  rw [ite_eq_left (by simp [hn, hw])]
+
+/-- The object `take` returns has no owner, so `free` accepts it. -/
+theorem owned_take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (hn : s.alive n)
+    (hw : s.m.ownW n o ≠ 0) :
+    (s.take n o).2.owned (⟨s.m.ownW n o⟩ : Ptr (target o)) = false := by
+  simp only [alive] at hn
+  unfold take
+  rw [ite_eq_left (by simp [hn, hw])]
+  simp [owned, NatMem.read_write]
+
+/-- `free` of an unowned live object makes it dead. -/
+theorem free_dead (s : OwnModel K) {k : K} (p : Ptr k) (hp : s.alive p) (ho : s.owned p = false) :
+    (s.free p).alive p = false := by
+  have hpp : s.par.read (slotOf p.raw) = 0 := by simpa [owned] using ho
+  simp only [free, alive] at hp ⊢
+  rw [ite_eq_left (by simp [hp, hpp])]
+  exact (s.m.free_dead p).1
+
+/-- `free` of an owned object changes nothing. -/
+theorem free_owned (s : OwnModel K) {k : K} (p : Ptr k) (ho : s.owned p = true) :
+    s.free p = s := by
+  have : ¬ (s.par.read (slotOf p.raw) = 0) := by simpa [owned] using ho
+  unfold free
+  rw [ite_eq_right (by simp [this])]
+
+/-- A new object is alive, has no owner, has the given data fields and empty own fields. -/
+theorem alloc_fresh (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) :
+    (s.alloc k init).2.alive (s.alloc k init).1 ∧
+    (s.alloc k init).2.owned (s.alloc k init).1 = false ∧
+    (∀ o : Own k, (s.alloc k init).2.m.ownW (s.alloc k init).1 o = 0) := by
+  obtain ⟨hnew, -, -, -⟩ := s.m.alloc_fresh k init
+  refine ⟨by simpa [alloc, alive] using hnew, ?_, ?_⟩
+  · simp only [alloc, owned, NatMem.read_write]
+    simp
+  · intro o
+    simp only [alloc, Model.ownW, read_clearOwns]
+    rw [ite_eq_left (by rw [List.any_eq_true]; exact ⟨o, mem_owns o, by simp⟩)]
+
+/-! ## Freed pointers stay dead
+
+`Model.Freed` survives every ownership operation, so a pointer that has been freed reads as dead
+however many operations later, exactly as in the plain slot map.
+-/
+
+def Freed (s : OwnModel K) {k : K} (p : Ptr k) : Prop := s.m.Freed p.raw
+
+theorem not_alive_of_freed (s : OwnModel K) {k : K} (p : Ptr k) (h : s.Freed p) :
+    s.alive p = false := s.m.not_alive_of_freed p h
+
+theorem freed_free_self (s : OwnModel K) {k : K} (p : Ptr k) (hp : s.alive p)
+    (ho : s.owned p = false) : (s.free p).Freed p := by
+  have hpp : s.par.read (slotOf p.raw) = 0 := by simpa [owned] using ho
+  simp only [free, alive, Freed] at hp ⊢
+  rw [ite_eq_left (by simp [hp, hpp])]
+  exact s.m.freed_free_self p hp
+
+theorem freed_set (s : OwnModel K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k') (v : Ty f)
+    (h : s.Freed p) : (s.set q f v).Freed p := s.m.freed_set q f v h
+
+theorem freed_put (s : OwnModel K) {k k' : K} (p : Ptr k) (n : Ptr k') (o : Own k')
+    (c : Ptr (target o)) (h : s.Freed p) : (s.put n o c).Freed p := by
+  unfold put Freed; split
+  · exact s.m.freed_setW _ _ h
+  · exact h
+
+theorem freed_take (s : OwnModel K) {k k' : K} (p : Ptr k) (n : Ptr k') (o : Own k')
+    (h : s.Freed p) : (s.take n o).2.Freed p := by
+  unfold take Freed; split
+  · exact s.m.freed_setW _ _ h
+  · exact h
+
+theorem freed_free (s : OwnModel K) {k k' : K} (p : Ptr k) (q : Ptr k') (h : s.Freed p) :
+    (s.free q).Freed p := by
+  unfold free Freed; split
+  · exact s.m.freed_free q h
+  · exact h
+
+theorem freed_alloc (s : OwnModel K) {k : K} (p : Ptr k) (k' : K)
+    (init : (f : Field k') → Ty f) (h : s.Freed p) : (s.alloc k' init).2.Freed p := by
+  simp only [alloc, Freed, Model.Freed, hdr_clearOwns, next_clearOwns]
+  exact s.m.freed_alloc k' init h
+
+end OwnModel
+
+end Bytestore
