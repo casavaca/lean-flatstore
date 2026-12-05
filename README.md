@@ -77,9 +77,14 @@ list) from the laws alone.
 ```
 lake build
 ./.lake/build/bin/difftest 20000     # the implementation and the model on one operation sequence
-./.lake/build/bin/bench 1000000      # the slot map against Std.HashMap
-./.lake/build/bin/micro hand 1000000 # the same workload written by hand on byte arrays
+./.lake/build/bin/bench slotmap 100000 6   # one variant, six runs, timed per phase
 ```
+
+`bench VARIANT N REPS` runs one variant in its own process: `slotmap`, `hand` (the same workload
+written by hand on the same byte arrays), `hashmap` (`Std.HashMap` records with an id counter),
+`model`, and `hot-slotmap`, `hot-hand`, `hot-hashmap`, `words`. Run each variant in a separate
+process: one that runs after another in the same process reuses memory the first one mapped and
+is measured faster than it is.
 
 Run them with `LEAN_ABORT_ON_NONLINEAR=1`: the byte arrays are marked with
 `ByteArray.markLinear`, so a write that copies one instead of updating it in place aborts rather
@@ -95,31 +100,37 @@ cbmc --bounds-check --pointer-check --conversion-check --unsigned-overflow-check
 
 and `c/verify/santest.c` runs them over the offsets around the array bounds under UBSan and ASan.
 
-## Numbers (16 cores, Lean v4.37.0-rc1, minimum of five runs)
+## Numbers (Ryzen 7 3700X, Lean v4.37.0-rc1, one core)
 
-The ring workload builds `n` nodes with two edges each, walks every edge list writing as it goes,
-then reads every node and its neighbours. The hot workload allocates `n` nodes and then does
-`10 * n` reads and writes at pseudorandom nodes, which fits in cache.
+The ring workload builds `n` nodes with two edges each (`build`), walks every edge list writing as
+it goes (`bump`), then reads every node and its neighbours (`sum`). The hot workload allocates `n`
+nodes and then does `10 * n` reads and writes at pseudorandom nodes. *First run* is the median of
+eight fresh processes: the memory comes fresh from the kernel, and its cost moves with how much
+free memory the kernel has, so compare numbers from one batch only. *Later runs* is the minimum of
+runs 2–6 in one process. All numbers in ms, from one batch.
 
-| workload | slot map | by hand on byte arrays | `Std.HashMap` |
+| ring | slot map | by hand | `Std.HashMap` |
 |---|---|---|---|
-| ring, n = 100 000 | 141 ms | 60 ms | 32 ms |
-| ring, n = 1 000 000 | 1434 ms | 692 ms | 542 ms |
-| hot, n = 100 000 | 98 ms | 56 ms | 76 ms |
+| n = 10⁵, first run | 59 | 37 | 53 |
+| n = 10⁵, later runs | 37 (build 23, bump 6.1, sum 7.8) | 21 (8.6, 5.4, 6.9) | 32 (15.9, 5.6, 10.2) |
+| n = 10⁶, first run | 619 | 471 | 691 |
+| n = 10⁶, later runs | 378 (build 229, bump 65, sum 81) | 216 (93, 53, 69) | 404 (196, 58, 146) |
 
-**The slot map is slower than `Std.HashMap` on both workloads, and the generic layer is why.**
-Written by hand on the same two byte arrays, with the same slot layout but no schema and no codec,
-the hot workload beats `Std.HashMap` by 1.4× — and the slot map is 1.75× slower than that hand
-version. The gap is per-access indirection: `Schema.codec f` is a dictionary lookup and
-`(codec f).encW`/`.decW` a closure call, neither of which the specializer folds away, because
-`alloc` writes the fields by walking the schema's field list, where the field is not a literal.
+| hot, n = 10⁵ | slot map | by hand | `Std.HashMap` |
+|---|---|---|---|
+| first run | 55 | 59 | 90 |
+| later runs | 47 | 47 | 71 |
 
-On the ring workload even the hand-written version loses to `Std.HashMap`, because that workload
-chases pointers through three million objects: the hash map does one lookup per record where the
-byte layout does one access per field, and both miss cache.
-
-A 64-bit word read and write with no slots at all (`micro words`) is 11 ns per pair, so the memory
-layer is not the cost.
+- **The byte layout is faster than `Std.HashMap` in every phase**, written by hand. Following
+  pointers through a million objects (`sum`, n = 10⁶) takes 69 ms against 146.
+- **The slot map beats `Std.HashMap` on the hot workload and at n = 10⁶, and is behind at n = 10⁵.**
+  Its whole gap to the hand version is in `build`, plus the liveness check: `get` and `set` read
+  the slot's header word to check the pointer, which the hand version skips. With that check
+  removed (an experiment, not a valid implementation) `bump` and `sum` at n = 10⁵ take 3.4 and
+  5.0 ms, faster than by hand.
+- **`build` pays for `alloc` walking the schema's field list**, calling each codec through the
+  schema's dictionary. An experiment that writes the field words at literal offsets, as a
+  schema-specific `alloc` would, takes the slot map's `build` from 28 to 18 ms at n = 10⁵.
 
 ## Limitations
 
@@ -156,6 +167,7 @@ Bytestore/SlotMap/Impl.lean    the byte implementation
 Bytestore/SlotMap/Refine.lean  the implementation agrees with the model
 Test/Graph.lean              a graph schema, a client proof, and the workload
 Test/DiffTest.lean           the differential test
-Bench/Bench.lean             the slot map against Std.HashMap
-Bench/Micro.lean             the same workload by hand, and words with no slots
+Bench/Workload.lean          the workloads on the slot map, on Std.HashMap and on the model
+Bench/Hand.lean              the same workloads by hand on two byte arrays, and words with no slots
+Bench/Bench.lean             the driver: one variant per process, timed per phase
 ```

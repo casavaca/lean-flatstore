@@ -5,8 +5,9 @@ import Bytestore.SlotMap.Schema
 # The byte implementation
 
 `Impl K` keeps the same words as the model, but in two byte arrays: one header word per slot, and
-`width` field words per slot. Both grow by doubling. Slot numbers, generations and offsets are
-`UInt64`, so a field access is a shift and an add rather than `Nat` arithmetic.
+`width` field words per slot. Both grow through `growW`, which writes only the words it adds.
+Slot numbers, generations and offsets are `UInt64`, so a field access is a shift and an add rather
+than `Nat` arithmetic.
 
 `alloc` aborts the process when the store would need slot `2^43`: a slot takes at least 16 bytes,
 and a process has `2^47` bytes of address space, so that point is only reached when memory is
@@ -102,16 +103,24 @@ def empty : Impl K := ⟨.empty, .empty, 0, []⟩
         let g := genHU (rdW hdr next) + 1
         (mkRawU next g, ⟨wrW hdr next (mkHdrU (kindIdx k) g), fld, next + 1, []⟩)
 
-@[specialize] def initFields (s : Impl K) (r : UInt64) {k : K} (init : (f : Field k) → Ty f) :
-    List (Field k) → Impl K
-  | [] => s
+/-- Write the initial field words of the slot of `r` into the field array.
+
+It works on the array rather than on the record, so that the record is not rebuilt once per
+field. The field here is a loop variable, so its codec is called through the schema's dictionary;
+it calls `enc`, whose `Nat` result is an unboxed scalar below `2^63`, rather than `encW`, whose
+`UInt64` result would be allocated on the heap for every field. The two agree below `2^64`
+(`Codec.encW_eq`). -/
+@[specialize] def initFields (fld : ByteArray) (r : UInt64) {k : K} (init : (f : Field k) → Ty f) :
+    List (Field k) → ByteArray
+  | [] => fld
   | f :: fs =>
-    (s.setW (offU (K := K) r (index f).toUInt64)
-      ((codec f).encW (init f))).initFields r init fs
+    initFields (wrW fld (offU (K := K) r (index f).toUInt64) ((codec f).enc (init f)).toUInt64)
+      r init fs
 
 @[inline] def alloc (s : Impl K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Impl K :=
-  let (r, s) := s.claim k
-  (⟨r.toNat⟩, s.initFields r init (fields k))
+  match s.claim k with
+  | (r, ⟨hdr, fld, next, freeList⟩) =>
+    (⟨r.toNat⟩, ⟨hdr, initFields (K := K) fld r init (fields k), next, freeList⟩)
 
 /-- Mark the slot dead; return it to the free list unless this was its last generation. -/
 @[inline] def freeAt (s : Impl K) (r : UInt64) : Impl K :=

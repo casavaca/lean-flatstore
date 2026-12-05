@@ -135,9 +135,10 @@ theorem getElem!_zeros (n i : Nat) : (zeros n)[i]! = 0 := by
         · exact half i
       · exact half i
 
-/-- Appending zero bytes does not change any byte, counting bytes past the end as `0`. -/
-theorem getElem!_append_zeros (b : ByteArray) (k i : Nat) : (b ++ zeros k)[i]! = b[i]! := by
-  have hs := size_zeros k
+/-- Appending bytes that all read as `0` does not change any byte, counting bytes past the end as
+`0`. -/
+theorem getElem!_append_of_zero (b z : ByteArray) (hz : ∀ j : Nat, z[j]! = 0) (i : Nat) :
+    (b ++ z)[i]! = b[i]! := by
   rw [getElem!_eq, getElem!_eq]
   by_cases h1 : i < b.size
   · rw [dite_eq_left (by simp [ByteArray.size_append]; omega), dite_eq_left h1,
@@ -146,10 +147,55 @@ theorem getElem!_append_zeros (b : ByteArray) (k i : Nat) : (b ++ zeros k)[i]! =
     split
     · rename_i h2
       rw [ByteArray.getElem_append_right (by omega)]
-      have := getElem!_zeros k (i - b.size)
+      have := hz (i - b.size)
       rw [getElem!_eq, dite_eq_left (by simp [ByteArray.size_append] at h2; omega)] at this
       exact this
     · rfl
+
+theorem getElem!_append_zeros (b : ByteArray) (k i : Nat) : (b ++ zeros k)[i]! = b[i]! :=
+  getElem!_append_of_zero b _ (getElem!_zeros k) i
+
+/-- 4096 zero bytes, built once and shared by every growth. -/
+def zeroPage : ByteArray := zeros 4096
+
+/-- `b` followed by `k` zero bytes. Up to a page, the zeros are copied out of `zeroPage` into `b`
+itself: `copySlice` with `exact := false` grows the capacity geometrically and writes only the
+`k` new bytes, so the unused capacity is never touched. -/
+@[inline] def extendZeros (b : ByteArray) (k : Nat) : ByteArray :=
+  if k ≤ 4096 then zeroPage.copySlice 0 b b.size k false else b ++ zeros k
+
+theorem extendZeros_eq (b : ByteArray) (k : Nat) :
+    ∃ z : ByteArray, extendZeros b k = b ++ z ∧ z.size = k ∧ ∀ j : Nat, z[j]! = 0 := by
+  unfold extendZeros
+  split
+  · rename_i hk
+    have hp : zeroPage.size = 4096 := size_zeros 4096
+    refine ⟨zeroPage.extract 0 k, ?_, ?_, ?_⟩
+    · have h3 : b.extract (b.size + min k (zeroPage.data.size - 0)) b.data.size =
+          ByteArray.empty := ByteArray.extract_eq_empty_iff.mpr (by simp)
+      rw [ByteArray.copySlice_eq_append, h3, ByteArray.append_empty, Nat.zero_add,
+        ByteArray.extract_zero_size]
+    · simp [hp]; omega
+    · intro j
+      rw [getElem!_eq]
+      split
+      · rename_i hj
+        simp only [ByteArray.size_extract, hp] at hj
+        rw [ByteArray.getElem_extract]
+        simp only [Nat.zero_add]
+        have := getElem!_zeros 4096 j
+        rw [getElem!_eq, dite_eq_left (by rw [size_zeros]; omega)] at this
+        exact this
+      · rfl
+  · exact ⟨zeros k, rfl, size_zeros k, getElem!_zeros k⟩
+
+theorem size_extendZeros (b : ByteArray) (k : Nat) : (extendZeros b k).size = b.size + k := by
+  obtain ⟨z, hz, hs, -⟩ := extendZeros_eq b k
+  rw [hz, ByteArray.size_append, hs]
+
+theorem getElem!_extendZeros (b : ByteArray) (k i : Nat) : (extendZeros b k)[i]! = b[i]! := by
+  obtain ⟨z, hz, -, h0⟩ := extendZeros_eq b k
+  rw [hz]; exact getElem!_append_of_zero b z h0 i
 
 /-! ## Words
 
@@ -163,12 +209,16 @@ Word `i` occupies bytes `[8i, 8i+8)`. Indices are `UInt64`; every index used is 
 @[inline] def rdW (b : @& ByteArray) (i : UInt64) : UInt64 := read64 b (i * 8)
 @[inline] def wrW (b : ByteArray) (i : UInt64) (w : UInt64) : ByteArray := write64 b (i * 8) w
 
-/-- Grow to at least `n` words, doubling so that growing one slot at a time is amortized constant.
+/-- Grow to at least `n` words, in steps of at least 512 words (one `zeroPage`). Only the bytes of
+the step are written; `extendZeros` leaves the geometric growth to the array's capacity, which the
+runtime keeps and does not touch. Writing the whole doubled size at once would make the first run
+of a program fault in about twice the memory it uses.
+
 The array is marked linear, so that a write that would copy it aborts under
 `LEAN_ABORT_ON_NONLINEAR=1` instead of silently costing a copy. -/
 def growW (b : ByteArray) (n : Nat) : ByteArray :=
   if n ≤ capW b then b
-  else (b ++ zeros (8 * max n (2 * capW b) - b.size)).markLinear
+  else (extendZeros b (8 * max n (capW b + 512) - b.size)).markLinear
 
 theorem toNat_mul8 {i : UInt64} (h : i.toNat < 2 ^ 61) : (i * 8).toNat = i.toNat * 8 := by
   u64_omega
@@ -208,17 +258,17 @@ theorem rdW_wrW (b : ByteArray) {i j : UInt64} (w : UInt64) (hb : b.size % 8 = 0
 @[simp] theorem rdW_growW (b : ByteArray) (n : Nat) (j : UInt64) : rdW (growW b n) j = rdW b j := by
   unfold growW; split
   · rfl
-  · simp only [rdW, read64, readN, ByteArray.markLinear_eq, getElem!_append_zeros]
+  · simp only [rdW, read64, readN, ByteArray.markLinear_eq, getElem!_extendZeros]
 
 theorem capW_growW (b : ByteArray) (n : Nat) : n ≤ capW (growW b n) := by
   unfold growW; split
   · assumption
-  · simp only [capW, ByteArray.markLinear_eq, ByteArray.size_append, size_zeros]; omega
+  · simp only [capW, ByteArray.markLinear_eq, size_extendZeros]; omega
 
 theorem capW_le_growW (b : ByteArray) (n : Nat) : capW b ≤ capW (growW b n) := by
   unfold growW; split
   · exact Nat.le_refl _
-  · simp only [capW, ByteArray.markLinear_eq, ByteArray.size_append, size_zeros]; omega
+  · simp only [capW, ByteArray.markLinear_eq, size_extendZeros]; omega
 
 /-! ## Unbounded words, for the model -/
 

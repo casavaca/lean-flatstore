@@ -122,9 +122,16 @@ for each slot its header and field words as `Nat`. The laws are proved on the mo
 ### Implementation
 
 The implementation keeps two `ByteArray`s, one header word per slot and `width` field words per
-slot, where `width` is the largest number of fields of any kind. Both grow by doubling. Offsets are
-computed in `UInt64` and `USize`. Codecs are resolved at compile time, so a field access does not
-go through a dictionary or a closure.
+slot, where `width` is the largest number of fields of any kind. An array grows in steps of at
+least 512 words and writes only the bytes of the step; the array's capacity, which the runtime grows
+geometrically, leaves the rest of the memory untouched, so a program faults in only the memory it
+uses. Offsets are computed in `UInt64`.
+
+Every `implemented_by` wrapper is `@[inline]`, so `get` and `set` at a literal field compile to a
+read or write at a constant offset with the codec inlined. `alloc` writes the fields by walking the
+schema's field list, where the field is a variable, so it calls each codec through the schema's
+dictionary; it calls `enc`, whose `Nat` result is an unboxed scalar, rather than `encW`, whose
+`UInt64` result would be allocated on the heap.
 
 ### Linking the implementation to the model
 
@@ -176,9 +183,11 @@ byte-by-byte definition. The functions have no loops, so the check covers every 
 
 ## Benchmarks
 
-Each benchmark runs the same program three ways: on the byte implementation, on the model, and as
-the code a user would write without this library, `Std.HashMap Id Record` with a counter for ids.
-The third is the baseline to beat.
+Each benchmark runs the same program on the slot map, on the model, written by hand on the same
+two byte arrays without schema or codec (the ceiling), and as the code a user would write without
+this library, `Std.HashMap Id Record` with a counter for ids (the baseline to beat). Each variant
+runs in its own process and is reported per phase, for the first run of the process (memory fresh
+from the kernel) and for later runs (memory reused).
 
 ## Later structures
 
