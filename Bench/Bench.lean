@@ -11,7 +11,7 @@ that runs after another one in the same process starts with memory the first one
 and freed, and is measured faster than it is. The first run of a process pays for mapping fresh
 memory; later runs reuse it.
 
-Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `hashmap`, `hand`,
+Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `gen`, `own`, `hashmap`, `hand`,
 `model`, `direct`. `own` is the slot map with the edge list owned, walked through `LivePtr` with
 no liveness check; `direct` is the plain slot map with the same tail-recursive traversal, so that
 the two differ only in the checks.
@@ -55,6 +55,10 @@ readings around the call. -/
   pure (sumAllG s ns)
 
 /-- Drops its arguments, so that freeing them is timed as its own phase. -/
+@[noinline] def runBuildGen (n : Nat) : IO (Array Node × Store) := pure (buildGen n)
+@[noinline] def runBumpGen (s : Store) (ns : Array Node) : IO Store := pure (bumpGen s ns)
+@[noinline] def runSumGen (s : @& Store) (ns : @& Array Node) : IO UInt64 := pure (sumGen s ns)
+
 @[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
 
 @[noinline] def runOne (f : Nat → UInt64) (n : Nat) : IO UInt64 := pure (f n)
@@ -83,6 +87,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let s ← runBumpDirect s ns
     let t2 ← IO.monoNanosNow
     let r ← runSumDirect s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGen s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGen s ns
     let t3 ← IO.monoNanosNow
     release s ns
     let t4 ← IO.monoNanosNow
