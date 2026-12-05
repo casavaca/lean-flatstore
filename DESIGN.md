@@ -42,8 +42,12 @@ computes for as long as the capacity limit is not reached.
 ### Schema
 
 A user describes the objects with a `Schema`: a type `K` of kinds, for each kind its fields, and
-for each field its type and a `WordCodec`. A codec encodes a value as a word and decodes it back,
-with a proof that decoding an encoded value returns it. Every field takes one word.
+for each field its type and a `Codec`. A codec encodes a value as a word and decodes it back, with
+a proof that decoding an encoded value returns it. Every field takes one word.
+
+`Schema` also asks for a number per kind, written into every object's header, and for the proof
+that distinct kinds get distinct numbers. Without that proof a `Ptr k` can be alive on an object
+of another kind, and its fields are then read with the wrong codecs.
 
 ### Pointers
 

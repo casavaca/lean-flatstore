@@ -20,8 +20,6 @@ namespace Bytestore
 open Schema
 
 class OwnSchema (K : Type) extends Schema K where
-  /-- Distinct kinds have distinct numbers, so a live header names one kind. -/
-  kindIdx_inj : ∀ {k k' : K}, kindIdx k = kindIdx k' → k = k'
   /-- The own fields of each kind. -/
   Own : K → Type
   /-- The kind of object an own field holds. -/

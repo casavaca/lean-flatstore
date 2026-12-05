@@ -53,6 +53,7 @@ instance : Schema Kind where
   Ty := KTy
   kindIdx | .node => 0 | .edge => 1
   kindIdx_lt k := by cases k <;> decide
+  kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
   width := 3
   width_lt := by decide
   index := kIndex

@@ -12,9 +12,11 @@ namespace Bytestore
 class Schema (K : Type) where
   Field : K → Type
   Ty : {k : K} → Field k → Type
-  /-- A number for each kind, distinct for distinct kinds. -/
+  /-- A number for each kind, written into the header of every object of that kind. Distinct
+  kinds get distinct numbers, which is what makes a `Ptr k` dead on an object of another kind. -/
   kindIdx : K → Nat
   kindIdx_lt : ∀ k, kindIdx k < 2 ^ 31
+  kindIdx_inj : ∀ {k k' : K}, kindIdx k = kindIdx k' → k = k'
   /-- The number of words in a slot: every kind's fields fit in it. -/
   width : Nat
   width_lt : width < 2 ^ 16
