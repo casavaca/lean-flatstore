@@ -88,6 +88,24 @@ inductive Chain (hdr : ByteArray) (c : Nat) : UInt64 → List Nat → Prop
   | cons {i : UInt64} {rest : List Nat} (hi : i.toNat < 2 ^ 43 - 1) :
       Chain hdr c (linkOfU (rdW hdr i)) rest → Chain hdr c (i + 1) ((i.toNat * 32 + c) :: rest)
 
+/-- Writing a header word that is not on the free list leaves the list as it was. The slots on the
+list are exactly those in `l`, so the hypothesis is about `l`. -/
+theorem Chain.write_other {hdr : ByteArray} {c : Nat} {hd : UInt64} {l : List Nat}
+    (h : Chain hdr c hd l) (i : UInt64) (w : UInt64) (hw : hdr.size % 8 = 0)
+    (hi : i.toNat < 2 ^ 43) (hnot : i.toNat * 32 + c ∉ l) : Chain (wrW hdr i w) c hd l := by
+  induction h with
+  | nil => exact .nil
+  | @cons j rest hj hch ih =>
+    have hne : i ≠ j := by
+      intro e
+      exact hnot (by rw [e]; exact List.mem_cons_self)
+    have hread : rdW (wrW hdr i w) j = rdW hdr j := by
+      rw [rdW_wrW _ _ hw (by omega) (by omega)]
+      exact ite_eq_right (fun e => hne e.1)
+    refine .cons hj ?_
+    rw [hread]
+    exact ih (fun hm => hnot (List.mem_cons_of_mem _ hm))
+
 /-- The table of class `c` holds the model's words for the slots of that class. -/
 structure RelTab (m : Model K) (t : Table) (c : Nat) (w : Nat) : Prop where
   next : t.next.toNat = m.next.read c
@@ -482,5 +500,185 @@ theorem set_rel {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f 
       · rw [Impl.hdr_setW]; exact Rt.hdr_cap
       · rw [Impl.fld_setW, capW_wrWs]; exact Rt.fld_cap
       · rw [Impl.hdr_setW, Impl.freeHead_setW]; exact Rt.chain
+
+
+/-! ## Freeing
+
+`free` writes one header word and pushes its slot on the class's free list. The slot was live, so
+it is not on the list already, which is what keeps the chain: `Chain.write_other` says writing a
+word that is not on the list leaves the list alone, and `linkOfU_deadHdrU` says the new head's
+dead header links to the old one.
+-/
+
+/-- The slot of a live object is on no class's free list: a slot on a list is dead. -/
+theorem slot_not_free {m : Model K} {k : K} (p : Ptr k) (h : m.alive p) (c : Nat) :
+    slotOf (Model.gr p) ∉ m.freeL.get c := by
+  intro hm
+  have hdead := (m.inv.free_ok c _ hm).2.2.1
+  have hlive := (Model.aliveRaw_iff.mp h).2
+  rw [hlive, mkHdr_odd] at hdead
+  exact absurd hdead (by decide)
+
+theorem free_rel {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k)
+    (hsize : cls k < s.tabs.size) : Rel (m.free p) (s.free p) := by
+  have halive : s.alive p = m.alive p := alive_eq R p
+  have hck := cls_lt k
+  unfold Impl.free Model.free
+  rw [halive]
+  unfold Model.alive
+  by_cases hal : m.aliveRaw (kindIdx k) (Model.gr p) = true
+  case neg =>
+    rw [dite_eq_right hal]
+    rw [ite_eq_right hal]
+    exact R
+  case pos =>
+    rw [dite_eq_left hal, ite_eq_left hal]
+    -- Where the freed slot is, on each side.
+    have hp : p.raw < 2 ^ 63 := by
+      rcases Nat.lt_or_ge p.raw (2 ^ 63) with h | h
+      · exact h
+      · rw [dead_of_large R p (by omega)] at hal
+        exact absurd hal (by decide)
+    have hraw : (p.raw.toUInt64).toNat = p.raw := Impl.toNat_toUInt64 p (Impl.fitsW_of_lt p hp)
+    have hslotU : (Impl.slotU p.raw.toUInt64).toNat = slotOf p.raw := by
+      rw [toNat_slotU, hraw]
+    have hgsl : slotOf (Model.gr p) = slotOf p.raw * 32 + cls k := slotOf_graw _ _
+    have hgen : genOf (Model.gr p) = genOf p.raw := genOf_graw _ _
+    have hgenU : (Impl.genU p.raw.toUInt64).toNat = genOf p.raw := by rw [toNat_genU, hraw]
+    have hslt : slotOf p.raw < 2 ^ 43 := slotOf_lt hp
+    refine ⟨fun k' => ?_⟩
+    have Rt := R.tabs k'
+    by_cases hcc : cls k' = cls k
+    case neg =>
+      -- Another class: its table and its free list are untouched.
+      have hck' := cls_lt k'
+      have hclsne : cls k' ≠ cls k := hcc
+      rw [tab_modifyTab_other s (cls k) (cls k') (fun e => hcc e.symm) _]
+      refine ⟨Rt.next, Rt.limit, Rt.width_lt, ?_, ?_, ?_, Rt.hdr_whole, Rt.fld_whole,
+        Rt.hdr_cap, Rt.fld_cap, ?_⟩
+      · intro i hi hodd
+        rw [Rt.hdr_live i hi]
+        · simp only [Model.hdr_freeAt, NatMem.read_write] at hodd ⊢
+          rw [ite_eq_right (by rw [hgsl]; omega)]
+        · simp only [Model.hdr_freeAt, NatMem.read_write] at hodd
+          rwa [ite_eq_right (by rw [hgsl]; omega)] at hodd
+      · intro i hi heven
+        refine Rt.hdr_dead i hi ?_
+        simp only [Model.hdr_freeAt, NatMem.read_write] at heven
+        rwa [ite_eq_right (by rw [hgsl]; omega)] at heven
+      · intro i j hi hj
+        rw [Rt.fld i j hi hj, Model.fld_freeAt]
+      · simp only [Model.freeL_freeAt, hgsl]
+        rw [show (slotOf p.raw * 32 + cls k) % 32 = cls k from by omega]
+        split
+        · rw [ListMem.get_set, ite_eq_right (fun e => hcc e.symm)]
+          exact Rt.chain
+        · exact Rt.chain
+    case pos =>
+      -- The freed class. The header of the slot changes, and the list gains it.
+      have hw : slotWidth k' = slotWidth k := slotWidth_cls hcc
+      rw [hcc, hw] at Rt ⊢
+      rw [tab_modifyTab_self s (cls k) hsize _]
+      have hnotmem : slotOf (Model.gr p) ∉ m.freeL.get (cls k) :=
+        slot_not_free p hal (cls k)
+      have hgenlt : (Impl.genU p.raw.toUInt64 < Impl.maxGenU) = (genOf p.raw < maxGen) := by
+        simp only [UInt64.lt_iff_toNat_lt, hgenU, Impl.maxGenU, maxGen]
+        rfl
+      -- Each side writes the dead header of the same slot; the byte side's carries the link.
+      -- What the model's header reads after the free, at any slot of this class.
+      have hread : ∀ i : UInt64, (m.freeAt hal).hdr.read (i.toNat * 32 + cls k) =
+          if i.toNat = slotOf p.raw then deadHdr (genOf p.raw)
+          else m.hdr.read (i.toNat * 32 + cls k) := by
+        intro i
+        rw [Model.hdr_freeAt, NatMem.read_write, hgsl, hgen]
+        by_cases he : i.toNat = slotOf p.raw
+        · rw [ite_eq_left (by rw [he]), ite_eq_left he]
+        · rw [ite_eq_right (by omega), ite_eq_right he]
+      -- A live header after the free is not the freed slot's.
+      have hhdr : ∀ i : UInt64, (m.freeAt hal).hdr.read (i.toNat * 32 + cls k) % 2 = 1 →
+          i.toNat ≠ slotOf p.raw := by
+        intro i hodd he
+        rw [hread i, ite_eq_left he, deadHdr_even] at hodd
+        exact absurd hodd (by decide)
+      -- The freed slot is in use, so it is inside the header array, and the old free-list head
+      -- is a slot number plus one, so it is below the limit.
+      have hslot : slotOf p.raw < m.next.read (cls k) := by
+        have h1 := (Model.aliveRaw_iff.mp hal).1
+        rw [hgsl, show (slotOf p.raw * 32 + cls k) / 32 = slotOf p.raw from by omega,
+          show (slotOf p.raw * 32 + cls k) % 32 = cls k from by omega] at h1
+        exact h1
+      have hcap : slotOf p.raw < capW (s.tab (cls k)).hdr := by
+        have := Rt.hdr_cap; omega
+      have hheadlt : ∀ (hdr : ByteArray) (c : Nat) (hd : UInt64) (l : List Nat),
+          Chain hdr c hd l → hd.toNat < 2 ^ 43 := by
+        intro hdr c hd l hch
+        cases hch with
+        | nil => simp
+        | cons hj _ =>
+          rename_i j _ _
+          have he : (j + 1).toNat = j.toNat + 1 := by u64_omega
+          omega
+      have hheadlt' : ((s.tab (cls k)).freeHead).toNat < 2 ^ 43 :=
+        hheadlt _ _ _ _ Rt.chain
+      refine ⟨by simp only [Impl.freeAt]; split <;> exact Rt.next, Rt.limit, Rt.width_lt,
+        ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · -- A live header, so a slot other than the freed one: untouched on both sides.
+        intro i hi hodd
+        have hne : i.toNat ≠ slotOf p.raw := hhdr i hodd
+        rw [hread i, ite_eq_right hne] at hodd ⊢
+        simp only [Impl.freeAt]
+        split <;>
+          (rw [rdW_wrW _ _ Rt.hdr_whole (by rw [hslotU]; omega) (by omega),
+            ite_eq_right (fun e => hne (by rw [← hslotU, e.1]))]
+           exact Rt.hdr_live i hi hodd)
+      · -- A dead header: the freed slot's is even on the byte side too.
+        intro i hi heven
+        rw [hread i] at heven
+        by_cases hsame : i.toNat = slotOf p.raw
+        · have hiu : i = Impl.slotU p.raw.toUInt64 := by
+            apply UInt64.toNat_inj.mp; rw [hslotU, hsame]
+          simp only [Impl.freeAt, hiu]
+          split
+          · rw [rdW_wrW _ _ Rt.hdr_whole (by rw [hslotU]; omega) (by rw [hslotU]; omega),
+              ite_eq_left ⟨rfl, by rw [hslotU]; exact hcap⟩]
+            exact deadHdrU_link_even (by rw [hgenU]; exact genOf_lt _) hheadlt'
+          · rw [rdW_wrW _ _ Rt.hdr_whole (by rw [hslotU]; omega) (by rw [hslotU]; omega),
+              ite_eq_left ⟨rfl, by rw [hslotU]; exact hcap⟩]
+            rw [toNat_deadHdrU (by rw [hgenU]; exact genOf_lt _)]
+            exact deadHdr_even _
+        · rw [ite_eq_right hsame] at heven
+          simp only [Impl.freeAt]
+          split <;>
+            (rw [rdW_wrW _ _ Rt.hdr_whole (by rw [hslotU]; omega) (by omega),
+              ite_eq_right (fun e => hsame (by rw [← hslotU, e.1]))]
+             exact Rt.hdr_dead i hi heven)
+      · intro i j hi hj
+        simp only [Impl.freeAt, Model.fld_freeAt]
+        split <;> exact Rt.fld i j hi hj
+      · simp only [Impl.freeAt]; split <;> (rw [size_wrW]; exact Rt.hdr_whole)
+      · simp only [Impl.freeAt]; split <;> exact Rt.fld_whole
+      · simp only [Impl.freeAt, Model.next_freeAt]
+        split <;> (rw [capW_wrW]; exact Rt.hdr_cap)
+      · simp only [Impl.freeAt, Model.next_freeAt]; split <;> exact Rt.fld_cap
+      · -- The free list: the freed slot goes on the front, or the slot is retired.
+        simp only [Impl.freeAt, Model.freeL_freeAt, hgsl, hgen,
+          show (slotOf p.raw * 32 + cls k) % 32 = cls k from by omega]
+        by_cases hlt : Impl.genU p.raw.toUInt64 < Impl.maxGenU
+        case pos =>
+          rw [ite_eq_left hlt, ite_eq_left (show genOf p.raw < maxGen by rw [← hgenlt]; exact hlt),
+            ListMem.get_set, ite_eq_left rfl]
+          rw [show slotOf p.raw = (Impl.slotU p.raw.toUInt64).toNat from hslotU.symm]
+          refine Chain.cons (i := Impl.slotU p.raw.toUInt64)
+            (by rw [hslotU]; have := Rt.limit; omega) ?_
+          rw [rdW_wrW _ _ Rt.hdr_whole (by rw [hslotU]; omega) (by rw [hslotU]; omega),
+            ite_eq_left ⟨rfl, by rw [hslotU]; exact hcap⟩,
+            linkOfU_deadHdrU (by rw [hgenU]; exact genOf_lt _) hheadlt']
+          exact Rt.chain.write_other _ _ Rt.hdr_whole (by rw [hslotU]; omega)
+            (by rw [hslotU, ← hgsl]; exact hnotmem)
+        case neg =>
+          rw [ite_eq_right hlt,
+            ite_eq_right (show ¬ genOf p.raw < maxGen by rw [← hgenlt]; exact hlt)]
+          exact Rt.chain.write_other _ _ Rt.hdr_whole (by rw [hslotU]; omega)
+            (by rw [hslotU, ← hgsl]; exact hnotmem)
 
 end Bytestore

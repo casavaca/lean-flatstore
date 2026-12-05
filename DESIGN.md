@@ -259,8 +259,13 @@ constructor of `SlotMap K` is private, so at run time every `SlotMap K` is an im
 `Refine.lean` proves that the implementation computes what the model computes, whenever every
 table holds fewer than `2^43` slots. It relates each class's table to the model's slots of that
 class; `window` is the lemma that turns one side's range of words into the other's, since the two
-sides use different strides. It covers `empty`, `alive`, `get` and `set`; `alloc` and `free` are
-not covered (see **What is trusted**).
+sides use different strides. It covers `empty`, `alive`, `get`, `set` and `free`; `alloc` is not
+covered (see **What is trusted**).
+
+`free` is where the free list enters the proof: the freed slot was live, so it is on no class's
+list, and `Chain.write_other` says that writing a word that is not on the list leaves the list
+alone, while `linkOfU_deadHdrU` says the new head's dead header links to the old one. A slot at its
+last generation is retired, and then the list does not change at all.
 
 ### Sealing the model
 
@@ -287,10 +292,11 @@ counted object: a structure all of whose fields are erased compiles to a scalar.
   pointer before the first abort, so only a pointer built by hand with `Ptr.mk` reaches the
   second. Either way the program stops; it never reads back a different value from the logic's.
 - `c/mem.c`, which CBMC checks against the Lean definitions for every input (see below).
-- That the byte implementation of `alloc` and `free` computes what the model does: `Refine.lean`
-  covers `empty`, `alive`, `get` and `set`, so the relation it establishes holds of a store with
-  no objects in it, and those two operations are checked by the differential tests only. The same
-  goes for `getA`, the one read that does not test liveness, and for every ownership operation.
+- That the byte implementation of `alloc` computes what the model does: `Refine.lean` covers
+  `empty`, `alive`, `get`, `set` and `free`, so the relation it establishes holds of every store
+  reached without an `alloc`, and `alloc` is checked by the differential tests only. The same goes
+  for `getA`, the one read that does not test liveness, for every ownership operation, and for the
+  stores `slot_schema` generates.
 
 A pointer *passed to* an operation needs no assumption either. `Ptr.mk` is public, so `raw` can
 exceed a word; `alive` tests `Impl.fitsW` before anything else, so such a pointer is dead, and

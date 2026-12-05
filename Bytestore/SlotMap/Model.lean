@@ -611,6 +611,10 @@ theorem alloc_fresh (m : Model K) (k : K) (init : (f : Field k) → Ty f) :
     (m.freeAt h).fld = m.fld := by cases m; rfl
 @[simp] theorem next_freeAt (m : Model K) {kd r : Nat} (h : m.aliveRaw kd r = true) :
     (m.freeAt h).next = m.next := by cases m; rfl
+@[simp] theorem freeL_freeAt (m : Model K) {kd r : Nat} (h : m.aliveRaw kd r = true) :
+    (m.freeAt h).freeL =
+      if genOf r < maxGen then m.freeL.set (slotOf r % 32) (slotOf r :: m.freeL.get (slotOf r % 32))
+      else m.freeL := by cases m; rfl
 
 /-- The frame part of `free`: every object other than the freed one keeps its liveness. -/
 theorem aliveRaw_free_other (m : Model K) {k k' : K} (p : Ptr k) (q : Ptr k')

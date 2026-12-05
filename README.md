@@ -243,7 +243,7 @@ generic `SlotMap`/`OwnMap` over the same schema written by hand.
 - **A slot is retired after `2^20 - 1` uses.** Its memory stays allocated and is not handed out
   again. A program that allocates and frees in a tight loop retires one slot per million reuses
   of it.
-- **`Refine.lean` covers `empty`, `alive`, `get` and `set`.** The same for `alloc` and `free`, for
+- **`Refine.lean` covers `empty`, `alive`, `get`, `set` and `free`.** The same for `alloc`, for
   every ownership operation, and for the stores `slot_schema` generates, is not proved, so for
   those the differential tests are the only check that the byte side computes what the model does:
   `difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff` and `owngendiff`.
