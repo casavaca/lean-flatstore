@@ -1,5 +1,5 @@
 /*
- * 64-bit loads and stores on a Lean `ByteArray`, and the out-of-memory abort.
+ * 64-bit loads and stores on a Lean `ByteArray`, and the two aborts.
  *
  * Both functions follow the rules in DESIGN.md:
  *
@@ -63,4 +63,12 @@ LEAN_EXPORT lean_object * bytestore_panic_out_of_memory(lean_object * def_val, l
     (void)def_val;
     (void)unit;
     lean_internal_panic_out_of_memory();
+}
+
+/* A pointer whose `raw` does not fit in 63 bits is being written into a field. `alloc` never
+ * returns one before the slot limit aborts, so only a pointer built by hand gets here, and the
+ * word could not hold it. Aborts rather than store a truncated value. */
+LEAN_EXPORT uint64_t bytestore_panic_pointer_range(b_lean_obj_arg raw) {
+    (void)raw;
+    lean_internal_panic("bytestore: a pointer written into a field does not fit in 63 bits");
 }

@@ -80,6 +80,19 @@ structure Ptr {K : Type} (k : K) where
   raw : Nat
   deriving BEq, Hashable, DecidableEq, Inhabited, Repr
 
+/-- Aborts the process: a pointer whose `raw` does not fit in 63 bits is being written into a
+field (`c/mem.c`). -/
+@[never_extract, extern "bytestore_panic_pointer_range"]
+opaque panicPointerRange (raw : @& Nat) : UInt64
+
+@[inline] def ptrWordImpl (n : Nat) : UInt64 :=
+  if n ≤ 9223372036854775807 then n.toUInt64 else panicPointerRange n
+
+/-- The word a pointer is stored as. In the logic it is `n.toUInt64`; at run time an `n` that does
+not fit in 63 bits aborts instead of being truncated, so a field never reads back a different
+pointer from the one written. `alloc` returns no such pointer before the slot limit aborts. -/
+@[implemented_by ptrWordImpl] def ptrWord (n : Nat) : UInt64 := n.toUInt64
+
 /-- The pointer with the given word. -/
 @[inline] def Ptr.ofWord {K : Type} {k : K} (w : UInt64) : Ptr k := ⟨w.toNat⟩
 
@@ -87,11 +100,11 @@ instance {K : Type} {k : K} : FieldCodec (Ptr k) where
   enc p := p.raw
   dec n := ⟨n⟩
   dec_enc _ := rfl
-  encW p := p.raw.toUInt64
+  encW p := ptrWord p.raw
   decW w := ⟨w.toNat⟩
   wide := true
   enc_lt h := nomatch h
-  encW_eq p h := by simp [Nat.mod_eq_of_lt h]
+  encW_eq p h := by simp [ptrWord, Nat.mod_eq_of_lt h]
   decW_eq _ := rfl
 
 /-- A pointer field that can be absent. `nil` is `0`, which is never a live pointer. -/
@@ -118,11 +131,11 @@ instance {K : Type} {k : K} : FieldCodec (PtrN k) where
   enc q := q.raw
   dec n := ⟨n⟩
   dec_enc _ := rfl
-  encW q := q.raw.toUInt64
+  encW q := ptrWord q.raw
   decW w := ⟨w.toNat⟩
   wide := true
   enc_lt h := nomatch h
-  encW_eq q h := by simp [Nat.mod_eq_of_lt h]
+  encW_eq q h := by simp [ptrWord, Nat.mod_eq_of_lt h]
   decW_eq _ := rfl
 
 open Schema

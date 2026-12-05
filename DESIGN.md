@@ -198,15 +198,15 @@ counted object: a structure all of whose fields are erased compiles to a scalar.
 - The `implemented_by` wrappers: each casts its arguments, calls the implementation and casts the
   result. Every `SlotMap K` is an implementation state at run time, because the constructor is
   private and the model is sealed (below).
-- The abort at `2^43` slots, which happens only when memory is exhausted.
+- The two aborts: at `2^43` slots, which happens only when memory is exhausted, and on writing a
+  pointer whose `raw` does not fit in 63 bits into a field (`ptrWord`). `alloc` returns no such
+  pointer before the first abort, so only a pointer built by hand with `Ptr.mk` reaches the
+  second. Either way the program stops; it never reads back a different value from the logic's.
 - `c/mem.c`, which CBMC checks against the Lean definitions for every input (see below).
 - That the byte implementation of `alloc` and `free` computes what the model does: `Refine.lean`
   covers `empty`, `alive`, `get` and `set`, so the relation it establishes holds of a store with
   no objects in it, and those two operations are checked by the differential tests only. The same
   goes for `getA`, the one read that does not test liveness, and for every ownership operation.
-- That every `Ptr` *written into a field* has `raw < 2^64`. A pointer from `alloc`, or read back
-  out of a field, satisfies this; `Ptr.ofWord` builds one from a word. `Ptr.mk` takes any `Nat`,
-  and a store that a larger one was written to is outside what `Refine.lean` covers.
 
 A pointer *passed to* an operation needs no such assumption. `Ptr.mk` is public, so `raw` can
 exceed a word; `Impl.rawU` turns such a pointer into the word `0`, which is never a live pointer,

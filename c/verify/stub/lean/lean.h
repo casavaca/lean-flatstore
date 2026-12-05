@@ -34,5 +34,6 @@ static inline size_t lean_sarray_size(sarray *a) { return a->size; }
 static inline uint8_t *lean_sarray_cptr(sarray *a) { return a->data; }
 static inline sarray *lean_sarray_ensure_exclusive(sarray *a) { return a; }
 __attribute__((noreturn)) static inline void lean_internal_panic_out_of_memory(void) { abort(); }
+__attribute__((noreturn)) static inline void lean_internal_panic(char const *msg) { (void)msg; abort(); }
 
 #endif

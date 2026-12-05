@@ -144,19 +144,24 @@ free list carries the link to the rest of the list in its dead header. -/
       let g := genHU (rdW hdr next) + 1
       (mkRawU next g, ⟨wrW hdr next (mkHdrU (kindIdx k) g), fld, next + 1, 0⟩)
 
+/-- The word of a field's `Nat` encoding: `ptrWord` for a pointer field, so that a pointer too
+wide for a word aborts rather than being truncated. -/
+@[inline] def word {k : K} (f : Field k) (n : Nat) : UInt64 :=
+  if (codec f).wide then ptrWord n else n.toUInt64
+
 /-- Write the initial field words of the slot of `r` into the field array.
 
 It works on the array rather than on the record, so that the record is not rebuilt once per
 field. It encodes with `enc`, the model's encoding, and converts: for a field whose codec comes
 from a user `Codec`, `enc` is the word's `toNat` and the two cancel, so no `Nat` is built. Going
 through `encW` instead would box the word, because the codec is reached through the schema's
-dictionary. The two encodings agree below `2^64` (`FieldCodec.encW_eq`); a pointer wider than
-that is what `DESIGN.md` lists as trusted. -/
+dictionary. The two encodings agree below `2^64` (`FieldCodec.encW_eq`), and `word` aborts on a
+pointer at or above `2^63`. -/
 @[specialize] def initFields (fld : ByteArray) (r : UInt64) {k : K} (init : (f : Field k) → Ty f) :
     List (Field k) → ByteArray
   | [] => fld
   | f :: fs =>
-    initFields (wrW fld (offU (K := K) r (index f).toUInt64) ((codec f).enc (init f)).toUInt64)
+    initFields (wrW fld (offU (K := K) r (index f).toUInt64) (word f ((codec f).enc (init f))))
       r init fs
 
 @[inline] def alloc (s : Impl K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Impl K :=
