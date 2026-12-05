@@ -1,5 +1,5 @@
 import Test.Graph
-import Test.Gen
+import Test.Macro
 
 /-!
 # Benchmark
@@ -263,55 +263,60 @@ def bumpDirect (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run 
 
 /-! ## The generated store
 
-The same ring workload on `Example.Store`, the store the schema macro generates: one pair of byte
+The same ring workload on the store `slot_schema` generates (`Test/Macro.lean`): one pair of byte
 arrays per class as record fields, `get` and `set` per field at literal offsets, `alloc` per kind.
 The loop shape is the one `direct` uses, so the two are comparable.
 -/
 
-def buildGen (n : Nat) : Array Node × Store := Id.run do
-  let mut s : Store := Store.empty
-  let mut ns : Array Node := Array.emptyWithCapacity n
+open Macro in
+def buildGen (n : Nat) : Array (Ptr GKind.node) × GKind.Store := Id.run do
+  let mut s := GKind.Store.empty
+  let mut ns : Array (Ptr GKind.node) := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := s.newNode i.toUInt32 .nil
+    let (p, s') := GKind.node.new s i.toUInt32 .nil
     s := s'
     ns := ns.push p
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
       let a := ns[i]!
-      let old := s.firstEdge a
-      let (e, s') := s.newEdge a b old
-      s := s'.setFirstEdge a (.of e)
+      let old := GKind.node.firstEdge s a
+      let (e, s') := GKind.edge.new s a b old
+      s := GKind.node.setFirstEdge s' a (.of e)
   return (ns, s)
 
-def genSumEdges (s : Store) (e : Edge) : Nat → UInt64 → UInt64
+open Macro in
+def genSumEdges (s : GKind.Store) (e : Ptr GKind.edge) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | fuel + 1, acc =>
-    let d := s.dst e
-    let q := s.nextEdge e
-    let acc := acc + (s.label d).toUInt64
+    let d := GKind.edge.dst s e
+    let q := GKind.edge.next s e
+    let acc := acc + (GKind.node.label s d).toUInt64
     if q.raw = 0 then acc else genSumEdges s ⟨q.raw⟩ fuel acc
 
-def sumGen (s : Store) (ns : Array Node) : UInt64 := Id.run do
+open Macro in
+def sumGen (s : GKind.Store) (ns : Array (Ptr GKind.node)) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
-    acc := acc + (s.label p).toUInt64
-    let q := s.firstEdge p
+    acc := acc + (GKind.node.label s p).toUInt64
+    let q := GKind.node.firstEdge s p
     if q.raw = 0 then pure () else acc := acc + genSumEdges s ⟨q.raw⟩ 8 0
   return acc
 
-def genBumpEdges (s : Store) (e : Edge) : Nat → Store
+open Macro in
+def genBumpEdges (s : GKind.Store) (e : Ptr GKind.edge) : Nat → GKind.Store
   | 0 => s
   | fuel + 1 =>
-    let d := s.dst e
-    let q := s.nextEdge e
-    let v := s.label d
-    let s := s.setLabel d (v + 1)
+    let d := GKind.edge.dst s e
+    let q := GKind.edge.next s e
+    let v := GKind.node.label s d
+    let s := GKind.node.setLabel s d (v + 1)
     if q.raw = 0 then s else genBumpEdges s ⟨q.raw⟩ fuel
 
-def bumpGen (s₀ : Store) (ns : Array Node) : Store := Id.run do
+open Macro in
+def bumpGen (s₀ : GKind.Store) (ns : Array (Ptr GKind.node)) : GKind.Store := Id.run do
   let mut s := s₀
   for p in ns do
-    let q := s.firstEdge p
+    let q := GKind.node.firstEdge s p
     if q.raw = 0 then pure () else s := genBumpEdges s ⟨q.raw⟩ 8
   return s
 

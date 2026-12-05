@@ -61,3 +61,8 @@ lean_exe lincheck where
 @[default_target]
 lean_exe widebench where
   root := `Bench.Wide
+
+/-- The store `slot_schema` generates, against the model. -/
+@[default_target]
+lean_exe gendiff where
+  root := `Test.GenDiff

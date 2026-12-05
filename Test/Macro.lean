@@ -23,28 +23,23 @@ example : slotWidth GKind.node = 2 ∧ slotWidth GKind.edge = 3 := by decide
 example : index (k := GKind.node) GKind.NodeField.firstEdge = 1 ∧
     index (k := GKind.edge) GKind.EdgeField.next = 2 := by decide
 
-/-- What a user writes with it. The accessors have the types the fields were declared with. -/
-def ring3 : SlotMap GKind :=
-  let (a, s) := GKind.node.new SlotMap.empty 1 .nil
-  let (b, s) := GKind.node.new s 2 .nil
-  let (e, s) := GKind.edge.new s a b .nil
-  GKind.node.setFirstEdge s a (.of e)
-
-/-- What a user reads back out of it. -/
+/-- What a user writes with it: the store, the typed `new`, the typed accessors. -/
 def ring3Label : UInt32 :=
-  let (a, s) := GKind.node.new SlotMap.empty 1 .nil
+  let (a, s) := GKind.node.new GKind.Store.empty 1 .nil
   let (b, s) := GKind.node.new s 2 .nil
   let (e, s) := GKind.edge.new s a b .nil
   let s := GKind.node.setFirstEdge s a (.of e)
-  GKind.node.label s b
+  GKind.node.label s (GKind.edge.dst s e)
 
 example : ring3Label = 2 := by native_decide
 
-/-- The laws hold of the generated accessors, because they are the laws of `SlotMap`: this is
-`get_set_self`, with the accessors unfolded. -/
-theorem label_setLabel (s : SlotMap GKind) (p : Ptr GKind.node) (v : UInt32)
-    (h : s.alive p) : GKind.node.label (GKind.node.setLabel s p v) p = v := by
-  simp only [GKind.node.label, GKind.node.setLabel]
-  exact SlotMap.get_set_self s p GKind.NodeField.label v h
+/-- The laws come with the store: these two are generated, and they are the model's lemmas. -/
+example (s : GKind.Store) (p : GKind.Node) (v : UInt32) (h : GKind.node.alive s p) :
+    GKind.node.label (GKind.node.setLabel s p v) p = v :=
+  GKind.node.label_set_self s p v h
+
+example (s : GKind.Store) (p : GKind.Node) :
+    GKind.node.alive (GKind.node.free s p) p = false :=
+  GKind.node.free_dead s p
 
 end Macro

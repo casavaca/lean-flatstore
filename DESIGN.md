@@ -9,6 +9,38 @@ The first structure is a **slot map**: the store hands out a key when an object 
 the key leads directly to the object's slot. Later structures (a hash table with user keys, a
 B-tree) reuse the same memory and encoding layers.
 
+## Writing a schema
+
+A schema is written with `slot_schema`, which generates it:
+
+```lean
+slot_schema GKind where
+  | node => label : UInt32, firstEdge : PtrN GKind.edge
+  | edge => src : Ptr GKind.node, dst : Ptr GKind.node, next : PtrN GKind.edge
+```
+
+That gives the kinds, a field type per kind, the `Schema` instance with every proof, a pointer
+type per kind (`GKind.Node`), and for each kind a store with the typed operations and their laws:
+
+```lean
+let (a, s) := GKind.node.new GKind.Store.empty 1 .nil
+let (e, s) := GKind.edge.new s a a .nil
+let s := GKind.node.setFirstEdge s a (.of e)
+GKind.node.label s (GKind.edge.dst s e)
+```
+
+The widths and the offsets are worked out where the schema is written, by synthesizing each field
+type's `FieldCodec` and reducing its `words`, so a field access is a load at a literal offset and
+`alloc` writes its fields at literal offsets with no walk over the field list. A field type with no
+`Codec` is reported there, naming the type.
+
+**The generated store is the fast one**, and the one to use. Its byte arrays are record fields,
+one pair per size class, so an access is a projection the compiler borrows; the generic `SlotMap`
+holds them in an `Array`, where every access is an owned reference and so pays a reference-count
+increment and decrement. On the ring workload the generated store runs in 21.7 ms at n = 10⁵ and
+217 ms at 10⁶, against 32.3 and 314 for the best generic path. `SlotMap` remains for a schema
+written by hand, and for the ownership layer, which the macro does not generate yet.
+
 ## Layout
 
 ```
@@ -18,6 +50,10 @@ bytestore/
 │   └── verify/                CBMC harnesses for mem.c
 ├── Bytestore.lean
 ├── Bytestore/
+│   ├── Schema/
+│   │   ├── Macro.lean         what a field's width is, and how a slot is laid out
+│   │   ├── Syntax.lean        the `slot_schema` command
+│   │   └── Runtime.lean       what a generated store calls: the liveness test, claim, free
 │   ├── Mem.lean               word memory over ByteArray; the logical read64/write64
 │   ├── Codec.lean             encoding field values as words
 │   ├── Bits.lean              arithmetic lemmas
@@ -343,6 +379,10 @@ the bounds, including `UINT64_MAX` — with gcc and clang, at `-O0` and `-O3`, u
   implementation; every observation (`get`, `alive`, returned pointers) must agree. `difftest`
   covers the plain slot map, `owndiff` the ownership operations, including the owner bits and
   reads through pointers freed earlier.
+- **The generated store**: `gendiff` runs random allocations, writes, reads and frees on the store
+  `slot_schema` generates and on the model, through pointers of both kinds including dead ones,
+  and compares a hash of every step. This is what stands behind the `implemented_by` wrappers the
+  macro emits.
 - **Shapes**: `shapetest` runs kinds of different sizes with fields of one, two and four words,
   and reads every object through a pointer of each kind, against the model.
 - **Fuzzing the ownership operations**: `ownfuzz` runs them on arbitrary pointers out of

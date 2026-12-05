@@ -55,9 +55,12 @@ readings around the call. -/
   pure (sumAllG s ns)
 
 /-- Drops its arguments, so that freeing them is timed as its own phase. -/
-@[noinline] def runBuildGen (n : Nat) : IO (Array Node × Store) := pure (buildGen n)
-@[noinline] def runBumpGen (s : Store) (ns : Array Node) : IO Store := pure (bumpGen s ns)
-@[noinline] def runSumGen (s : @& Store) (ns : @& Array Node) : IO UInt64 := pure (sumGen s ns)
+@[noinline] def runBuildGen (n : Nat) : IO (Array (Ptr Macro.GKind.node) × Macro.GKind.Store) :=
+  pure (buildGen n)
+@[noinline] def runBumpGen (s : Macro.GKind.Store) (ns : Array (Ptr Macro.GKind.node)) :
+    IO Macro.GKind.Store := pure (bumpGen s ns)
+@[noinline] def runSumGen (s : @& Macro.GKind.Store) (ns : @& Array (Ptr Macro.GKind.node)) :
+    IO UInt64 := pure (sumGen s ns)
 
 @[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
 
