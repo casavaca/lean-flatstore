@@ -1,5 +1,6 @@
 import Lean
 import Bytestore.SlotMap.Spec
+import Bytestore.SlotMap.OwnSpec
 import Bytestore.Schema.Runtime
 
 /-!
@@ -44,11 +45,23 @@ structure FieldSpec where
   index : Nat
   deriving Inhabited
 
+/-- An own field as written: its name and the kind it holds. An own field is one word, a pointer
+to an object of that kind, and it owns what it holds. -/
+structure OwnSpec where
+  name : Name
+  /-- The name of the kind the field holds, as written. -/
+  target : Name
+  /-- The word of the slot it takes, after the data fields. -/
+  index : Nat
+  deriving Inhabited
+
 /-- A kind as written. -/
 structure KindSpec where
   name : Name
   fields : Array FieldSpec
-  /-- The number of words the fields take. -/
+  /-- The own fields, laid out after the data fields. -/
+  owns : Array OwnSpec := #[]
+  /-- The number of words the data and own fields take together. -/
   size : Nat
   deriving Inhabited
 
@@ -83,10 +96,15 @@ def classesOf (specs : Array KindSpec) : Array Nat × Array Nat :=
     if acc.contains c then acc else acc.push c
   (classes, sizes.map fun n => (classes.idxOf? (classOf n)).getD 0)
 
-/-- Lay the fields of a kind out in a slot, in the order written. -/
-def layout (specs : Array (Name × Expr × Nat)) : Array FieldSpec × Nat :=
+/-- Lay the fields of a kind out in a slot: the data fields in the order written, then the own
+fields, one word each. Own fields come last so that `oindex_ne` — no own word is a data word — is
+a comparison of literals. -/
+def layout (specs : Array (Name × Expr × Nat)) (ownSpecs : Array (Name × Name)) :
+    Array FieldSpec × Array OwnSpec × Nat :=
   let (fields, size) := specs.foldl (init := (#[], 0)) fun (acc, at_) (name, type, words) =>
     (acc.push { name, type, words, index := at_ }, at_ + words)
-  (fields, size)
+  let (owns, size) := ownSpecs.foldl (init := (#[], size)) fun (acc, at_) (name, target) =>
+    (acc.push { name, target, index := at_ }, at_ + 1)
+  (fields, owns, size)
 
 end Bytestore.Macro

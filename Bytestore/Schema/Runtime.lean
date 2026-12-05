@@ -64,4 +64,27 @@ Every argument but `r` is a literal in the generated code, so this is a shift an
 @[inline] def offIn (w idx : Nat) (r : UInt64) (i : Nat) : UInt64 :=
   Impl.slotU r * w.toUInt64 + (idx + i).toUInt64
 
+/-- One class's components in an owning store: the four of `Cls`, and one back-pointer word per
+slot — the word index of the own field that owns the object in it, plus one, or `0`. -/
+structure OCls where
+  hdr : ByteArray
+  fld : ByteArray
+  par : ByteArray
+  next : UInt64
+  head : UInt64
+  deriving Inhabited
+
+/-- Take a slot in an owning store: the slot, then the back-pointer word cleared. The own fields
+themselves are cleared by the generated code, which knows their offsets. -/
+@[inline] def oclaimIn (c : OCls) (kd : Nat) (w : Nat) : UInt64 × OCls :=
+  match c with
+  | ⟨hdr, fld, par, next, head⟩ =>
+    match claimIn ⟨hdr, fld, next, head⟩ kd w with
+    | (r, ⟨hdr, fld, next, head⟩) =>
+      let i := Impl.slotU r
+      ⟨r, ⟨hdr, fld, wrW (growW par (i.toNat + 1)) i 0, next, head⟩⟩
+
+/-- Whether the object at `r` has an owner. -/
+@[inline] def ownedIn (par : ByteArray) (r : UInt64) : Bool := rdW par (Impl.slotU r) != 0
+
 end Bytestore.Runtime

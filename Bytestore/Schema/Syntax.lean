@@ -20,8 +20,9 @@ accessors (which need the widths, and so the field types' codecs).
 namespace Bytestore
 open Lean Meta Elab Command Term Bytestore.Macro
 
-/-- One field: `label : UInt32`. -/
-syntax slotField := ident " : " term
+/-- One field: `label : UInt32`, or `own firstEdge : edge` for a field that owns what it holds.
+An own field is one word, a pointer to an object of the kind named after the colon. -/
+syntax slotField := (&"own ")? ident " : " term
 
 /-- One kind: `| node => label : UInt32, firstEdge : PtrN Kind.edge`. -/
 syntax slotKind := "| " ident " => " sepBy(slotField, ", ")
@@ -29,6 +30,10 @@ syntax slotKind := "| " ident " => " sepBy(slotField, ", ")
 /-- A schema: the kinds and their fields. -/
 syntax (name := slotSchema) "slot_schema " ident " where " withPosition((ppLine colGe slotKind)*) :
   command
+
+/-- The own-field type of a kind: `Kind.node` becomes `Kind.NodeOwn`. -/
+private def ownTypeName (schema kind : Name) : Name :=
+  Name.str schema ((kind.getString!.capitalize) ++ "Own")
 
 /-- The field type of a kind: `Kind.node` becomes `Kind.NodeField`. -/
 private def fieldTypeName (schema kind : Name) : Name :=
@@ -100,6 +105,42 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
       `(term| $(mkIdent (ft.getId ++ f.name)):ident)
     fieldsArms := fieldsArms.push (← `(Lean.Parser.Term.matchAltExpr|
       | $kindPat:ident => [$elems,*]))
+  let hasOwn := specs.any (!·.owns.isEmpty)
+  let ownId := mkIdent (schema ++ `Own)
+  let tgtId := mkIdent (schema ++ `target)
+  let oidxId := mkIdent (schema ++ `oindex)
+  let ownsId := mkIdent (schema ++ `ownsOf)
+  if hasOwn then
+    elabCommand (← `(command|
+      instance : OwnSchema $schemaId where
+        Field := $fieldId
+        Ty := $tyId
+        kindIdx := fun k => match k with $kindIdxArms:matchAlt*
+        kindIdx_lt k := by cases k <;> decide
+        kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
+        cls := fun k => match k with $clsArms:matchAlt*
+        cls_lt k := by cases k <;> decide
+        slotWidth := fun k => match k with $widthArms:matchAlt*
+        slotWidth_lt k := by cases k <;> decide
+        slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
+        codec {k} f := by cases k <;> cases f <;> exact inferInstance
+        index := $idxId
+        index_fit {k} f := by cases k <;> cases f <;> decide
+        index_inj {k f g} h := by cases k <;> cases f <;> cases g <;> simp_all [$idxId:ident]
+        index_disj {k f g} h := by
+          cases k <;> cases f <;> cases g <;> first | exact absurd rfl h | decide
+        fields := fun k => match k with $fieldsArms:matchAlt*
+        mem_fields {k} f := by cases k <;> cases f <;> simp
+        dflt {k} f := by cases k <;> cases f <;> exact default
+        Own := $ownId
+        target := $tgtId
+        oindex := $oidxId
+        oindex_lt {k} o := by cases k <;> cases o <;> decide
+        oindex_inj {k o o'} h := by cases k <;> cases o <;> cases o' <;> simp_all [$oidxId:ident]
+        oindex_ne {k} f o := by cases k <;> cases f <;> cases o <;> decide
+        owns := $ownsId
+        mem_owns {k} o := by cases k <;> cases o <;> simp))
+    return
   elabCommand (← `(command|
     instance : Schema $schemaId where
       Field := $fieldId
@@ -126,6 +167,384 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
 private def clsLocalNames (j : Nat) : Name × Name × Name × Name :=
   (Name.mkSimple s!"h{j}", Name.mkSimple s!"f{j}", Name.mkSimple s!"n{j}",
     Name.mkSimple s!"d{j}")
+
+
+/-- The `OwnSchema` instance, when the schema declares own fields: the own-field type of each
+kind, the kind each field holds, the word it lives in, and the proofs. A kind with no own fields
+gets `Empty`, so every kind has the instance and `owns` is `[]` for those. -/
+private def elabOwnSchema (schemaId : Ident) (specs : Array KindSpec) : CommandElabM Unit := do
+  let schema := schemaId.getId
+  let ownId := mkIdent (schema ++ `Own)
+  -- `Own`: the own-field type of each kind, or `Empty`.
+  let mut ownArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for spec in specs do
+    let kindPat := mkIdent (schema ++ spec.name)
+    if spec.owns.isEmpty then
+      ownArms := ownArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => Empty))
+    else
+      let oid := mkIdent (ownTypeName schema spec.name)
+      ownArms := ownArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => $oid))
+  elabCommand (← `(command|
+    abbrev $ownId : $schemaId → Type := fun k => match k with $ownArms:matchAlt*))
+  -- `target` and `oindex`: one arm per own field, and a vacuous arm for a kind with none.
+  let mut tgtArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut oidxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for spec in specs do
+    let kindPat := mkIdent (schema ++ spec.name)
+    if spec.owns.isEmpty then
+      tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
+        | $kindPat:ident, o => nomatch o))
+      oidxArms := oidxArms.push (← `(Lean.Parser.Term.matchAltExpr|
+        | $kindPat:ident, o => nomatch o))
+    else
+      let oid := ownTypeName schema spec.name
+      for o in spec.owns do
+        let ownPat := mkIdent (oid ++ o.name)
+        let tgt := mkIdent (schema ++ o.target)
+        let idx := Syntax.mkNumLit (toString o.index)
+        tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
+          | $kindPat:ident, $ownPat:ident => $tgt))
+        oidxArms := oidxArms.push (← `(Lean.Parser.Term.matchAltExpr|
+          | $kindPat:ident, $ownPat:ident => $idx))
+  let tgtId := mkIdent (schema ++ `target)
+  let oidxId := mkIdent (schema ++ `oindex)
+  elabCommand (← `(command|
+    abbrev $tgtId : {k : $schemaId} → $ownId k → $schemaId := fun {k} o => match k, o with
+      $tgtArms:matchAlt*))
+  elabCommand (← `(command|
+    abbrev $oidxId : {k : $schemaId} → $ownId k → Nat := fun {k} o => match k, o with
+      $oidxArms:matchAlt*))
+  -- The own-field list of each kind.
+  let mut ownsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for spec in specs do
+    let kindPat := mkIdent (schema ++ spec.name)
+    let oid := ownTypeName schema spec.name
+    let elems ← spec.owns.mapM fun o => `(term| $(mkIdent (oid ++ o.name)):ident)
+    ownsArms := ownsArms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $kindPat:ident => [$elems,*]))
+  let ownsId := mkIdent (schema ++ `ownsOf)
+  elabCommand (← `(command|
+    abbrev $ownsId : (k : $schemaId) → List ($ownId k) := fun k => match k with
+      $ownsArms:matchAlt*))
+
+
+/-- The names of a class group's five fields in an owning representation. -/
+private def oclsFieldNames (j : Nat) : Name × Name × Name × Name × Name :=
+  (Name.mkSimple s!"ohdr{j}", Name.mkSimple s!"ofld{j}", Name.mkSimple s!"opar{j}",
+    Name.mkSimple s!"onext{j}", Name.mkSimple s!"ohead{j}")
+
+private def oclsLocalNames (j : Nat) : Name × Name × Name × Name × Name :=
+  (Name.mkSimple s!"oh{j}", Name.mkSimple s!"of{j}", Name.mkSimple s!"op{j}",
+    Name.mkSimple s!"on{j}", Name.mkSimple s!"od{j}")
+
+/-- The owning store: a representation with five fields per class — the two arrays, the
+back-pointer array, and the two numbers — and the typed operations.
+
+The logic is `OwnMap`: the store holds one, so every law and `LivePtr` is `OwnMap`'s, and only the
+run-time side is generated. The wrappers `unsafeCast` the store to the representation, as the
+plain store's do. -/
+private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
+    (specs : Array KindSpec) : CommandElabM Unit := do
+  let schema := schemaId.getId
+  if specs.all (·.owns.isEmpty) then return
+  let (classes, kindCls) := classesOf specs
+  let repId := mkIdent (schema ++ `ORep)
+  let storeId := mkIdent (schema ++ `OStore)
+  let mut repFields : Array (TSyntax ``Lean.Parser.Command.structSimpleBinder) := #[]
+  for j in [:classes.size] do
+    let (h, f, pr, n, hd) := oclsFieldNames j
+    for nm in [h, f, pr] do
+      repFields := repFields.push (← `(Lean.Parser.Command.structSimpleBinder|
+        $(mkIdent nm):ident : ByteArray))
+    for nm in [n, hd] do
+      repFields := repFields.push (← `(Lean.Parser.Command.structSimpleBinder|
+        $(mkIdent nm):ident : UInt64))
+  elabCommand (← `(command|
+    structure $repId where $repFields:structSimpleBinder* deriving Inhabited))
+  elabCommand (← `(command|
+    structure $storeId where
+      private mk ::
+      private u : OwnMap $schemaId))
+  -- `empty`.
+  let mut emptyArgs : Array Term := #[]
+  for _ in [:classes.size] do
+    for _ in [0,1,2] do emptyArgs := emptyArgs.push (← `(term| ByteArray.empty))
+    for _ in [0,1] do emptyArgs := emptyArgs.push (← `(term| 0))
+  let emptyImplId := mkIdent (storeId.getId ++ `emptyImpl)
+  let emptyId := mkIdent (storeId.getId ++ `empty)
+  elabCommand (← `(command|
+    private unsafe def $emptyImplId : $storeId :=
+      unsafeCast (show $repId from ⟨$emptyArgs,*⟩)))
+  elabCommand (← `(command|
+    @[implemented_by $emptyImplId] def $emptyId : $storeId := ⟨OwnMap.empty⟩))
+  elabCommand (← `(command| instance : Inhabited $storeId := ⟨$emptyId⟩))
+  for ((spec, ft), i) in (specs.zip fieldTypeIds).toList.zipIdx do
+    let ns := kindNamespace schema spec.name
+    let kindId := mkIdent (schema ++ spec.name)
+    let ptrId := mkIdent (ptrTypeName schema spec.name)
+    let j := kindCls[i]!
+    let (hN, fN, pN, nN, _) := oclsFieldNames j
+    let hId := mkIdent hN; let fId := mkIdent fN; let pId := mkIdent pN; let nId := mkIdent nN
+    let kd := Syntax.mkNumLit (toString i)
+    let w := Syntax.mkNumLit (toString (classWidth (classOf spec.size)))
+    -- The pattern that takes an owning representation apart, and the names it binds.
+    let mut pat : Array Term := #[]
+    for j' in [:classes.size] do
+      let (hL, fL, pL, nL, dL) := oclsLocalNames j'
+      for nm in [hL, fL, pL, nL, dL] do pat := pat.push (← `(term| $(mkIdent nm):ident))
+    let (hL, fL, pL, nL, dL) := oclsLocalNames j
+    -- `alive`, `owned`.
+    let aliveImplId := mkIdent (ns ++ `oaliveImpl)
+    let aliveId := mkIdent (ns ++ `oalive)
+    elabCommand (← `(command|
+      @[inline] private unsafe def $aliveImplId (s : $storeId) (p : $ptrId) : Bool :=
+        let r : $repId := unsafeCast s
+        Impl.fitsW p && Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64))
+    elabCommand (← `(command|
+      @[implemented_by $aliveImplId] def $aliveId (s : $storeId) (p : $ptrId) : Bool :=
+        s.u.alive p))
+    let ownedImplId := mkIdent (ns ++ `oownedImpl)
+    let ownedId := mkIdent (ns ++ `oowned)
+    elabCommand (← `(command|
+      @[inline] private unsafe def $ownedImplId (s : $storeId) (p : $ptrId) : Bool :=
+        let r : $repId := unsafeCast s
+        Impl.fitsW p && Runtime.ownedIn r.$pId:ident p.raw.toUInt64))
+    elabCommand (← `(command|
+      @[implemented_by $ownedImplId] def $ownedId (s : $storeId) (p : $ptrId) : Bool :=
+        s.u.owned p))
+    -- The data fields.
+    for f in spec.fields do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let fieldPat := mkIdent (ft.getId ++ f.name)
+      let idx := Syntax.mkNumLit (toString f.index)
+      let words := Syntax.mkNumLit (toString f.words)
+      let getImplId := mkIdent (ns ++ Name.mkSimple ("o" ++ f.name.getString! ++ "Impl"))
+      let getId := mkIdent (ns ++ Name.mkSimple ("o" ++ f.name.getString!))
+      elabCommand (← `(command|
+        @[inline] private unsafe def $getImplId (s : $storeId) (p : $ptrId) : $tyStx :=
+          let r : $repId := unsafeCast s
+          if Impl.fitsW p && Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64 then
+            FieldCodec.decW (α := $tyStx)
+              (fun i => rdW r.$fId:ident (Runtime.offIn $w $idx p.raw.toUInt64 i.val))
+          else default))
+      elabCommand (← `(command|
+        @[implemented_by $getImplId] def $getId (s : $storeId) (p : $ptrId) : $tyStx :=
+          s.u.get p $fieldPat))
+      let setImplId := mkIdent (ns ++ Name.mkSimple ("oset" ++ f.name.getString!.capitalize ++ "Impl"))
+      let setId := mkIdent (ns ++ Name.mkSimple ("oset" ++ f.name.getString!.capitalize))
+      let mut setArgs : Array Term := #[]
+      for j' in [:classes.size] do
+        let (hL', fL', pL', nL', dL') := oclsLocalNames j'
+        setArgs := setArgs.push (← `(term| $(mkIdent hL'):ident))
+        if j' = j then
+          setArgs := setArgs.push (← `(term|
+            wrWs $(mkIdent fL'):ident (Runtime.offIn $w $idx p.raw.toUInt64 0) $words
+              (FieldCodec.encW (α := $tyStx) v)))
+        else
+          setArgs := setArgs.push (← `(term| $(mkIdent fL'):ident))
+        setArgs := setArgs.push (← `(term| $(mkIdent pL'):ident))
+        setArgs := setArgs.push (← `(term| $(mkIdent nL'):ident))
+        setArgs := setArgs.push (← `(term| $(mkIdent dL'):ident))
+      elabCommand (← `(command|
+        @[inline] private unsafe def $setImplId (s : $storeId) (p : $ptrId) (v : $tyStx) :
+            $storeId :=
+          let r : $repId := unsafeCast s
+          if Impl.fitsW p && Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64 then
+            match r with
+            | ⟨$pat,*⟩ => unsafeCast (show $repId from ⟨$setArgs,*⟩)
+          else s))
+      elabCommand (← `(command|
+        @[implemented_by $setImplId] def $setId (s : $storeId) (p : $ptrId) (v : $tyStx) :
+            $storeId := ⟨s.u.set p $fieldPat v⟩))
+    -- The own fields: the child, and putting and taking.
+    let oid := ownTypeName schema spec.name
+    for o in spec.owns do
+      let ownPat := mkIdent (oid ++ o.name)
+      let tgtPtrId := mkIdent (ptrTypeName schema o.target)
+      let oidx := Syntax.mkNumLit (toString o.index)
+      let childImplId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "Impl"))
+      let childId := mkIdent (ns ++ o.name)
+      elabCommand (← `(command|
+        @[inline] private unsafe def $childImplId (s : $storeId) (p : $ptrId) :
+            PtrN $(mkIdent (schema ++ o.target)) :=
+          let r : $repId := unsafeCast s
+          if Impl.fitsW p && Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64 then
+            ⟨(rdW r.$fId:ident (Runtime.offIn $w $oidx p.raw.toUInt64 0)).toNat⟩
+          else PtrN.nil))
+      elabCommand (← `(command|
+        @[implemented_by $childImplId] def $childId (s : $storeId) (p : $ptrId) :
+            PtrN $(mkIdent (schema ++ o.target)) := s.u.child p $ownPat))
+      -- `put`: the own word and the child's back-pointer.
+      let putImplId := mkIdent (ns ++ Name.mkSimple ("put" ++ o.name.getString!.capitalize ++ "Impl"))
+      let putId := mkIdent (ns ++ Name.mkSimple ("put" ++ o.name.getString!.capitalize))
+      let tj := kindCls[(specs.findIdx? (·.name == o.target)).getD 0]!
+      let (thN, _, tpN, tnN, _) := oclsFieldNames tj
+      let mut putArgs : Array Term := #[]
+      for j' in [:classes.size] do
+        let (hL', fL', pL', nL', dL') := oclsLocalNames j'
+        putArgs := putArgs.push (← `(term| $(mkIdent hL'):ident))
+        if j' = j then
+          putArgs := putArgs.push (← `(term|
+            wrW $(mkIdent fL'):ident (Runtime.offIn $w $oidx p.raw.toUInt64 0) c.raw.toUInt64))
+        else
+          putArgs := putArgs.push (← `(term| $(mkIdent fL'):ident))
+        if j' = tj then
+          putArgs := putArgs.push (← `(term|
+            wrW $(mkIdent pL'):ident (Impl.slotU c.raw.toUInt64)
+              (Runtime.offIn $w $oidx p.raw.toUInt64 0 + 1)))
+        else
+          putArgs := putArgs.push (← `(term| $(mkIdent pL'):ident))
+        putArgs := putArgs.push (← `(term| $(mkIdent nL'):ident))
+        putArgs := putArgs.push (← `(term| $(mkIdent dL'):ident))
+      elabCommand (← `(command|
+        @[inline] private unsafe def $putImplId (s : $storeId) (p : $ptrId) (c : $tgtPtrId) :
+            $storeId :=
+          let r : $repId := unsafeCast s
+          if Impl.fitsW p && Impl.fitsW c &&
+              Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64 &&
+              Runtime.aliveIn r.$(mkIdent thN):ident r.$(mkIdent tnN):ident
+                $(Syntax.mkNumLit (toString ((specs.findIdx? (·.name == o.target)).getD 0)))
+                c.raw.toUInt64 &&
+              !Runtime.ownedIn r.$(mkIdent tpN):ident c.raw.toUInt64 &&
+              rdW r.$fId:ident (Runtime.offIn $w $oidx p.raw.toUInt64 0) == 0 then
+            match r with
+            | ⟨$pat,*⟩ => unsafeCast (show $repId from ⟨$putArgs,*⟩)
+          else s))
+      elabCommand (← `(command|
+        @[implemented_by $putImplId] def $putId (s : $storeId) (p : $ptrId) (c : $tgtPtrId) :
+            $storeId := ⟨s.u.put p $ownPat c⟩))
+      -- `take`: empty the own word and clear the child's back-pointer.
+      let takeImplId := mkIdent (ns ++ Name.mkSimple ("take" ++ o.name.getString!.capitalize ++ "Impl"))
+      let takeId := mkIdent (ns ++ Name.mkSimple ("take" ++ o.name.getString!.capitalize))
+      let mut takeArgs : Array Term := #[]
+      for j' in [:classes.size] do
+        let (hL', fL', pL', nL', dL') := oclsLocalNames j'
+        takeArgs := takeArgs.push (← `(term| $(mkIdent hL'):ident))
+        if j' = j then
+          takeArgs := takeArgs.push (← `(term|
+            wrW $(mkIdent fL'):ident (Runtime.offIn $w $oidx p.raw.toUInt64 0) 0))
+        else
+          takeArgs := takeArgs.push (← `(term| $(mkIdent fL'):ident))
+        if j' = tj then
+          takeArgs := takeArgs.push (← `(term| wrW $(mkIdent pL'):ident (Impl.slotU cw) 0))
+        else
+          takeArgs := takeArgs.push (← `(term| $(mkIdent pL'):ident))
+        takeArgs := takeArgs.push (← `(term| $(mkIdent nL'):ident))
+        takeArgs := takeArgs.push (← `(term| $(mkIdent dL'):ident))
+      elabCommand (← `(command|
+        @[inline] private unsafe def $takeImplId (s : $storeId) (p : $ptrId) :
+            PtrN $(mkIdent (schema ++ o.target)) × $storeId :=
+          let r : $repId := unsafeCast s
+          let cw := rdW r.$fId:ident (Runtime.offIn $w $oidx p.raw.toUInt64 0)
+          if Impl.fitsW p && Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64 &&
+              cw != 0 then
+            (⟨cw.toNat⟩,
+              match r with
+              | ⟨$pat,*⟩ => unsafeCast (show $repId from ⟨$takeArgs,*⟩))
+          else (PtrN.nil, s)))
+      elabCommand (← `(command|
+        @[implemented_by $takeImplId] def $takeId (s : $storeId) (p : $ptrId) :
+            PtrN $(mkIdent (schema ++ o.target)) × $storeId :=
+          match s.u.take p $ownPat with
+          | (q, u) => (q, ⟨u⟩)))
+    -- `new`: the slot, the data fields at literal offsets, the own fields empty.
+    let newImplId := mkIdent (ns ++ `onewImpl)
+    let newId := mkIdent (ns ++ `onew)
+    let binders ← spec.fields.mapM fun f => do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      `(Lean.Parser.Term.funBinder| ($(mkIdent f.name):ident : $tyStx))
+    let mut writes : Array (Term → CommandElabM Term) := #[]
+    for f in spec.fields do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let idx := Syntax.mkNumLit (toString f.index)
+      let words := Syntax.mkNumLit (toString f.words)
+      let nameId := mkIdent f.name
+      writes := writes.push fun body => `(term|
+        let fld := wrWs fld (Runtime.offIn $w $idx q 0) $words
+          (FieldCodec.encW (α := $tyStx) $nameId:ident)
+        $body)
+    for o in spec.owns do
+      let oidx := Syntax.mkNumLit (toString o.index)
+      writes := writes.push fun body => `(term|
+        let fld := wrW fld (Runtime.offIn $w $oidx q 0) 0
+        $body)
+    let mut newArgs : Array Term := #[]
+    for j' in [:classes.size] do
+      let (hL', fL', pL', nL', dL') := oclsLocalNames j'
+      if j' = j then
+        newArgs := newArgs.push (← `(term| hdr))
+        newArgs := newArgs.push (← `(term| fld))
+        newArgs := newArgs.push (← `(term| par))
+        newArgs := newArgs.push (← `(term| next))
+        newArgs := newArgs.push (← `(term| head))
+      else
+        for nm in [hL', fL', pL', nL', dL'] do
+          newArgs := newArgs.push (← `(term| $(mkIdent nm):ident))
+    let mut newBody ← `(term|
+      ((⟨q.toNat⟩ : $ptrId), (unsafeCast (show $repId from ⟨$newArgs,*⟩) : $storeId)))
+    for wr in writes.reverse do
+      newBody ← wr newBody
+    let initArms ← spec.fields.mapM fun f =>
+      `(Lean.Parser.Term.matchAltExpr|
+        | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident)
+    elabCommand (← `(command|
+      @[inline] private unsafe def $newImplId := fun (s : $storeId) $binders* =>
+        match (unsafeCast s : $repId) with
+        | ⟨$pat,*⟩ =>
+          match Runtime.oclaimIn ⟨$(mkIdent hL):ident, $(mkIdent fL):ident, $(mkIdent pL):ident,
+              $(mkIdent nL):ident, $(mkIdent dL):ident⟩ $kd $w with
+          | (q, ⟨hdr, fld, par, next, head⟩) => $newBody))
+    elabCommand (← `(command|
+      @[implemented_by $newImplId] def $newId := fun (s : $storeId) $binders* =>
+        match s.u.alloc $kindId (fun f => match f with $initArms:matchAlt*) with
+        | (p, u) => ((p : $ptrId), (⟨u⟩ : $storeId))))
+    -- `free`: only an unowned object, and the objects its own fields held lose their owner.
+    let freeImplId := mkIdent (ns ++ `ofreeImpl)
+    let freeId := mkIdent (ns ++ `ofree)
+    let mut clears : Array (Term → CommandElabM Term) := #[]
+    for o in spec.owns do
+      let oidx := Syntax.mkNumLit (toString o.index)
+      let tj := kindCls[(specs.findIdx? (·.name == o.target)).getD 0]!
+      let (_, _, tpL, _, _) := oclsLocalNames tj
+      clears := clears.push fun body => `(term|
+        let cw := rdW fld (Runtime.offIn $w $oidx p.raw.toUInt64 0)
+        let $(mkIdent tpL):ident :=
+          if cw == 0 then $(mkIdent tpL):ident
+          else wrW $(mkIdent tpL):ident (Impl.slotU cw) 0
+        $body)
+    let mut freeArgs : Array Term := #[]
+    for j' in [:classes.size] do
+      let (hL', fL', pL', nL', dL') := oclsLocalNames j'
+      if j' = j then
+        freeArgs := freeArgs.push (← `(term| hdr))
+        freeArgs := freeArgs.push (← `(term| fld))
+      else
+        freeArgs := freeArgs.push (← `(term| $(mkIdent hL'):ident))
+        freeArgs := freeArgs.push (← `(term| $(mkIdent fL'):ident))
+      freeArgs := freeArgs.push (← `(term| $(mkIdent pL'):ident))
+      if j' = j then
+        freeArgs := freeArgs.push (← `(term| next))
+        freeArgs := freeArgs.push (← `(term| head))
+      else
+        freeArgs := freeArgs.push (← `(term| $(mkIdent nL'):ident))
+        freeArgs := freeArgs.push (← `(term| $(mkIdent dL'):ident))
+    let mut freeBody ← `(term| unsafeCast (show $repId from ⟨$freeArgs,*⟩))
+    for cl in clears.reverse do
+      freeBody ← cl freeBody
+    elabCommand (← `(command|
+      @[inline] private unsafe def $freeImplId (s : $storeId) (p : $ptrId) : $storeId :=
+        let r : $repId := unsafeCast s
+        if Impl.fitsW p && Runtime.aliveIn r.$hId:ident r.$nId:ident $kd p.raw.toUInt64 &&
+            !Runtime.ownedIn r.$pId:ident p.raw.toUInt64 then
+          match r with
+          | ⟨$pat,*⟩ =>
+            match Runtime.freeIn ⟨$(mkIdent hL):ident, $(mkIdent fL):ident, $(mkIdent nL):ident,
+                $(mkIdent dL):ident⟩ p.raw.toUInt64 with
+            | ⟨hdr, fld, next, head⟩ => $freeBody
+        else s))
+    elabCommand (← `(command|
+      @[implemented_by $freeImplId] def $freeId (s : $storeId) (p : $ptrId) : $storeId :=
+        ⟨s.u.free p⟩))
 
 /-- The names of a class group's four fields in the representation. -/
 private def clsFieldNames (j : Nat) : Name × Name × Name × Name :=
@@ -423,12 +842,25 @@ elab_rules : command
         let ftName := fieldTypeName schema kindId.getId
         let ftId := mkIdent ftName
         fieldTypeIds := fieldTypeIds.push ftId
-        let fctors ← flds.getElems.mapM fun f =>
+        let mut fctors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
+        let mut octors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
+        for f in flds.getElems do
           match f with
-          | `(Bytestore.slotField| $name:ident : $_:term) => `(Lean.Parser.Command.ctor| | $name:ident)
+          | `(Bytestore.slotField| own $name:ident : $_:term) =>
+            octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
+          | `(Bytestore.slotField| $name:ident : $_:term) =>
+            fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
           | _ => throwUnsupportedSyntax
+        if fctors.isEmpty then
+          withRef kindId <| throwError "the kind `{kindId.getId}` has no data fields; a kind needs \
+            at least one field whose value is stored, so that its slot holds a word"
         elabCommand (← `(command|
           inductive $ftId where $fctors:ctor* deriving DecidableEq, Repr))
+        -- The own fields of the kind, when it has any.
+        if !octors.isEmpty then
+          elabCommand (← `(command|
+            inductive $(mkIdent (ownTypeName schema kindId.getId)) where $octors:ctor*
+              deriving DecidableEq, Repr))
       | _ => throwUnsupportedSyntax
     -- Pass 3: the widths, then the instance and the accessors.
     let mut kindSpecs : Array KindSpec := #[]
@@ -436,8 +868,14 @@ elab_rules : command
       match k with
       | `(Bytestore.slotKind| | $kindId:ident => $flds:slotField,*) =>
         let mut raw : Array (Name × Expr × Nat) := #[]
+        let mut rawOwns : Array (Name × Name) := #[]
         for f in flds.getElems do
           match f with
+          | `(Bytestore.slotField| own $name:ident : $tgt:term) =>
+            match tgt with
+            | `(term| $t:ident) => rawOwns := rawOwns.push (name.getId, t.getId)
+            | _ => withRef tgt <| throwError "an own field holds a kind, written without a type: \
+                `own {name.getId} : <kind>`"
           | `(Bytestore.slotField| $name:ident : $ty:term) =>
             let (fname, words, type) ← liftTermElabM do
               let type ← elabType ty
@@ -446,10 +884,12 @@ elab_rules : command
               pure (name.getId, words, type)
             raw := raw.push (fname, type, words)
           | _ => throwUnsupportedSyntax
-        let (fields, size) := layout raw
-        kindSpecs := kindSpecs.push { name := kindId.getId, fields, size }
+        let (fields, owns, size) := layout raw rawOwns
+        kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, size }
       | _ => throwUnsupportedSyntax
+    if kindSpecs.any (!·.owns.isEmpty) then elabOwnSchema schemaId kindSpecs
     elabSchemaInstance schemaId kindIdents fieldTypeIds kindSpecs
     elabStore schemaId fieldTypeIds kindSpecs
+    elabOwnStore schemaId fieldTypeIds kindSpecs
 
 end Bytestore

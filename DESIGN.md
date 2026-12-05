@@ -34,6 +34,21 @@ type's `FieldCodec` and reducing its `words`, so a field access is a load at a l
 `alloc` writes its fields at literal offsets with no walk over the field list. A field type with no
 `Codec` is reported there, naming the type.
 
+Own fields are declared in the same place, and then the command generates the `OwnSchema`
+instance and an owning store beside the plain one:
+
+```lean
+slot_schema OKind where
+  | node => label : UInt32, own firstEdge : edge
+  | edge => src : Ptr OKind.node, dst : Ptr OKind.node, own next : edge
+```
+
+That gives `OKind.OStore`, with `OKind.node.onew`, `OKind.node.putFirstEdge`,
+`OKind.node.takeFirstEdge`, `OKind.node.firstEdge`, `OKind.node.oowned`, `OKind.node.ofree` and
+the data-field accessors. Its representation keeps the back-pointer array per class beside the
+header and field arrays. In the logic it is an `OwnMap`, so every law and every `LivePtr` is
+`OwnMap`'s, unfolded through one definition.
+
 **The generated store is the fast one**, and the one to use. Its byte arrays are record fields,
 one pair per size class, so an access is a projection the compiler borrows; the generic `SlotMap`
 holds them in an `Array`, where every access is an owned reference and so pays a reference-count
@@ -379,6 +394,10 @@ the bounds, including `UINT64_MAX` — with gcc and clang, at `-O0` and `-O3`, u
   implementation; every observation (`get`, `alive`, returned pointers) must agree. `difftest`
   covers the plain slot map, `owndiff` the ownership operations, including the owner bits and
   reads through pointers freed earlier.
+- **The generated owning store**: `owngendiff` runs allocations, writes, puts, takes and frees on
+  the owning store `slot_schema` generates and on `OwnMap`, on arbitrary pointers including dead
+  ones, owned ones and pointers of the wrong kind, comparing a hash of every step. `OwnMap` is
+  checked against the model by `owndiff`, so agreement carries through.
 - **The generated store**: `gendiff` runs random allocations, writes, reads and frees on the store
   `slot_schema` generates and on the model, through pointers of both kinds including dead ones,
   and compares a hash of every step. This is what stands behind the `implemented_by` wrappers the

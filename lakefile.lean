@@ -66,3 +66,8 @@ lean_exe widebench where
 @[default_target]
 lean_exe gendiff where
   root := `Test.GenDiff
+
+/-- The owning store `slot_schema` generates, against `OwnMap`. -/
+@[default_target]
+lean_exe owngendiff where
+  root := `Test.OwnGenDiff
