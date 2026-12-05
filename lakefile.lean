@@ -40,3 +40,7 @@ lean_exe owndiff where
 /-- Times `alloc` on `UInt64` fields, with values below and at or above `2^63`. -/
 lean_exe encbench where
   root := `Bench.EncBench
+
+@[default_target]
+lean_exe ownfuzz where
+  root := `Test.OwnFuzz

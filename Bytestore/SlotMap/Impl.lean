@@ -73,12 +73,14 @@ number and comparing against it calls into GMP. -/
 @[inline] def rawU {k : K} (p : Ptr k) : UInt64 :=
   if p.raw ≤ 9223372036854775807 then p.raw.toUInt64 else 0
 
+omit [Schema K] in
 @[simp] theorem toNat_rawU {k : K} (p : Ptr k) (h : p.raw < 2 ^ 63) : (rawU p).toNat = p.raw := by
-  rw [rawU, if_pos (show p.raw ≤ 9223372036854775807 by omega)]
+  rw [rawU, ite_eq_left (show p.raw ≤ 9223372036854775807 by omega)]
   simpa using Nat.mod_eq_of_lt (show p.raw < 2 ^ 64 by omega)
 
+omit [Schema K] in
 theorem rawU_eq_zero {k : K} (p : Ptr k) (h : ¬ p.raw < 2 ^ 63) : rawU p = 0 := by
-  rw [rawU, if_neg (show ¬ p.raw ≤ 9223372036854775807 by omega)]
+  rw [rawU, ite_eq_right (show ¬ p.raw ≤ 9223372036854775807 by omega)]
 
 @[inline] def aliveRawU (s : Impl K) (kd : Nat) (r : UInt64) : Bool :=
   slotU r < s.next && rdW s.hdr (slotU r) == mkHdrU kd (genU r)

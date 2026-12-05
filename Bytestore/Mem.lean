@@ -92,7 +92,7 @@ theorem getElem!_writeN (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat) (h : o 
       if o + 5 = j then (v / 1099511627776).toUInt8 else if o + 4 = j then (v / 4294967296).toUInt8 else
       if o + 3 = j then (v / 16777216).toUInt8 else if o + 2 = j then (v / 65536).toUInt8 else
       if o + 1 = j then (v / 256).toUInt8 else if o = j then v.toUInt8 else b[j]! := by
-  simp only [writeN, if_pos h, writeBytes]
+  simp only [writeN, ite_eq_left h, writeBytes]
   repeat rw [ByteArray.getElem!_set! _ _ _ _ (by first | omega | (simp only [ByteArray.size_set!]; omega))]
 
 theorem readN_writeN_self (b : ByteArray) (o : Nat) (v : UInt64) (h : o + 8 ≤ b.size) :

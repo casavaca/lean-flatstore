@@ -303,6 +303,11 @@ the bounds, including `UINT64_MAX` — with gcc and clang, at `-O0` and `-O3`, u
   implementation; every observation (`get`, `alive`, returned pointers) must agree. `difftest`
   covers the plain slot map, `owndiff` the ownership operations, including the owner bits and
   reads through pointers freed earlier.
+- **Fuzzing the ownership operations**: `ownfuzz` runs them on arbitrary pointers out of
+  everything ever allocated, dead ones included, so it covers putting an object that already has
+  an owner, putting into a field that is not empty, self-ownership, cycles of owners, freeing an
+  owned object and taking from an empty field. It compares the whole sequence of per-step hashes
+  of what the two sides answer.
 - **No copies**: the store is marked with `markLinear` and the tests run with
   `LEAN_ABORT_ON_NONLINEAR=1`, so a write that would copy the store aborts the test.
 - **C**: `c/verify/run.sh` (above).
