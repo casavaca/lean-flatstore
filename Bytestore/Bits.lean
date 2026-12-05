@@ -81,6 +81,32 @@ theorem toNat_mkHdrU {kd : Nat} {g : UInt64} (hk : kd < 2 ^ 31) (hg : g.toNat < 
   have : kd % 2 ^ 64 = kd := Nat.mod_eq_of_lt (by omega)
   u64_omega
 
+/-- A free-list link `l < 2^43` in the spare bits of a dead header: the low 31 bits go to bits 1
+to 31 (where a live header keeps the kind), the high 12 bits to bits 52 to 63. Bit 0 stays `0`
+and bits 32 to 51 keep the generation. -/
+@[inline] def linkBitsU (l : UInt64) : UInt64 := l % 2147483648 * 2 + l / 2147483648 * 4503599627370496
+/-- The link kept in a dead header. -/
+@[inline] def linkOfU (h : UInt64) : UInt64 := h / 2 % 2147483648 + h / 4503599627370496 * 2147483648
+
+theorem toNat_deadLink {g l : UInt64} (hg : g.toNat < 1048576) (hl : l.toNat < 2 ^ 43) :
+    (deadHdrU g + linkBitsU l).toNat =
+      g.toNat * 4294967296 + l.toNat % 2147483648 * 2 + l.toNat / 2147483648 * 4503599627370496 := by
+  unfold deadHdrU linkBitsU; u64_omega
+
+theorem linkOfU_deadHdrU {g l : UInt64} (hg : g.toNat < 1048576) (hl : l.toNat < 2 ^ 43) :
+    linkOfU (deadHdrU g + linkBitsU l) = l := by
+  have h := toNat_deadLink hg hl
+  generalize deadHdrU g + linkBitsU l = x at h ⊢
+  unfold linkOfU
+  apply UInt64.toNat_inj.mp
+  simp only [UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod,
+    UInt64.toNat_ofNat, Nat.reducePow, Nat.reduceMod, h]
+  omega
+
+theorem deadHdrU_link_even {g l : UInt64} (hg : g.toNat < 1048576) (hl : l.toNat < 2 ^ 43) :
+    (deadHdrU g + linkBitsU l).toNat % 2 = 0 := by
+  rw [toNat_deadLink hg hl]; omega
+
 theorem toNat_deadHdrU {g : UInt64} (hg : g.toNat < 1048576) :
     (deadHdrU g).toNat = deadHdr g.toNat := by
   unfold deadHdrU deadHdr; u64_omega

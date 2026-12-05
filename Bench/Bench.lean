@@ -11,7 +11,8 @@ and freed, and is measured faster than it is. The first run of a process pays fo
 memory; later runs reuse it.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `hashmap`, `hand`, `model`.
-Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Memory layer alone: `words`.
+Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
+`churn-slotmap`. Memory layer alone: `words`.
 -/
 
 open Example Bytestore
@@ -98,6 +99,7 @@ def single (variant : String) : Option (Nat → UInt64) :=
   | "hot-slotmap" => some hotSM
   | "hot-hashmap" => some hotHM
   | "hot-hand" => some handHot
+  | "churn-slotmap" => some churnSM
   | "words" => some wordsOnly
   | _ => none
 

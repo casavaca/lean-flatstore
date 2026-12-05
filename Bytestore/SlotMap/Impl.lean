@@ -9,9 +9,13 @@ import Bytestore.SlotMap.Schema
 Slot numbers, generations and offsets are `UInt64`, so a field access is a shift and an add rather
 than `Nat` arithmetic.
 
-`alloc` aborts the process when the store would need slot `2^43`: a slot takes at least 16 bytes,
-and a process has `2^47` bytes of address space, so that point is only reached when memory is
-exhausted anyway. Lean's own runtime aborts the same way when an array capacity cannot be
+Freed slots form a list threaded through their dead headers: the store keeps the head, and each
+dead header keeps the link to the next slot in the bits a live header uses for the kind. Freeing
+and reusing a slot therefore allocates nothing.
+
+`alloc` aborts the process when the store would need slot `2^43 - 1`: a slot takes at least 16
+bytes, and a process has `2^47` bytes of address space, so that point is only reached when memory
+is exhausted anyway. Lean's own runtime aborts the same way when an array capacity cannot be
 represented.
 
 Every operation takes its argument apart before writing, so the record does not hold a reference
@@ -28,13 +32,17 @@ structure Impl (K : Type) [Schema K] where
   fld : ByteArray
   /-- The first slot never used. -/
   next : UInt64
-  freeList : List UInt64
+  /-- One more than the first slot of the free list, or `0` when the list is empty. Each slot on
+  the list keeps the link to the next one in its dead header (`linkBitsU`), so freeing and
+  reusing a slot allocates nothing. -/
+  freeHead : UInt64
   deriving Inhabited
 
 namespace Impl
 
-/-- `2^43`, the number of slots a process can hold. -/
-def slotLimitU : UInt64 := 8796093022208
+/-- `2^43 - 1`, the number of slots a store holds. A process has room for fewer than `2^43`, and
+one less keeps every free-list link (a slot number plus one) below `2^43`. -/
+def slotLimitU : UInt64 := 8796093022207
 
 /-- The last generation a slot is used under. -/
 def maxGenU : UInt64 := 1048575
@@ -51,13 +59,13 @@ an unsigned division by a power of two, and `omega` can prove the lemmas `Refine
 @[inline] def slotU (r : UInt64) : UInt64 := r / 1048576
 @[inline] def genU (r : UInt64) : UInt64 := r % 1048576
 @[inline] def mkRawU (s g : UInt64) : UInt64 := s * 1048576 + g
-/-- The generation in a header word. -/
-@[inline] def genHU (h : UInt64) : UInt64 := h / 4294967296
+/-- The generation in a header word: bits 32 to 51. -/
+@[inline] def genHU (h : UInt64) : UInt64 := h / 4294967296 % 1048576
 
 @[inline] def aliveRawU (s : Impl K) (kd : Nat) (r : UInt64) : Bool :=
   slotU r < s.next && rdW s.hdr (slotU r) == mkHdrU kd (genU r)
 
-def empty : Impl K := ⟨.empty, .empty, 0, []⟩
+def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
 
 @[inline] def alive (s : Impl K) {k : K} (p : Ptr k) : Bool :=
   s.aliveRawU (kindIdx k) p.raw.toUInt64
@@ -73,7 +81,7 @@ def empty : Impl K := ⟨.empty, .empty, 0, []⟩
 /-- Write the word at field index `o`. The record is taken apart first. -/
 @[inline] def setW (s : Impl K) (o w : UInt64) : Impl K :=
   match s with
-  | ⟨hdr, fld, next, freeList⟩ => ⟨hdr, wrW fld o w, next, freeList⟩
+  | ⟨hdr, fld, next, head⟩ => ⟨hdr, wrW fld o w, next, head⟩
 
 @[inline] def set (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Impl K :=
   if s.aliveRawU (kindIdx k) p.raw.toUInt64 then
@@ -84,24 +92,25 @@ def empty : Impl K := ⟨.empty, .empty, 0, []⟩
 @[simp] theorem fld_setW (s : Impl K) (o w : UInt64) : (s.setW o w).fld = wrW s.fld o w := by
   cases s; rfl
 @[simp] theorem next_setW (s : Impl K) (o w : UInt64) : (s.setW o w).next = s.next := by cases s; rfl
-@[simp] theorem freeList_setW (s : Impl K) (o w : UInt64) :
-    (s.setW o w).freeList = s.freeList := by cases s; rfl
+@[simp] theorem freeHead_setW (s : Impl K) (o w : UInt64) :
+    (s.setW o w).freeHead = s.freeHead := by cases s; rfl
 
-/-- Take a slot, mark it live under a new generation, and return its pointer. -/
+/-- Take a slot, mark it live under a new generation, and return its pointer. A slot from the
+free list carries the link to the rest of the list in its dead header. -/
 @[inline] def claim (s : Impl K) (k : K) : UInt64 × Impl K :=
   match s with
-  | ⟨hdr, fld, next, freeList⟩ =>
-    match freeList with
-    | i :: rest =>
-      let g := genHU (rdW hdr i) + 1
-      (mkRawU i g, ⟨wrW hdr i (mkHdrU (kindIdx k) g), fld, next, rest⟩)
-    | [] =>
-      if next ≥ slotLimitU then abortOutOfMemory ()
-      else
-        let hdr := growW hdr (next.toNat + 1)
-        let fld := growW fld ((next.toNat + 1) * width K)
-        let g := genHU (rdW hdr next) + 1
-        (mkRawU next g, ⟨wrW hdr next (mkHdrU (kindIdx k) g), fld, next + 1, []⟩)
+  | ⟨hdr, fld, next, head⟩ =>
+    if head != 0 then
+      let i := head - 1
+      let h := rdW hdr i
+      let g := genHU h + 1
+      (mkRawU i g, ⟨wrW hdr i (mkHdrU (kindIdx k) g), fld, next, linkOfU h⟩)
+    else if next ≥ slotLimitU then abortOutOfMemory ()
+    else
+      let hdr := growW hdr (next.toNat + 1)
+      let fld := growW fld ((next.toNat + 1) * width K)
+      let g := genHU (rdW hdr next) + 1
+      (mkRawU next g, ⟨wrW hdr next (mkHdrU (kindIdx k) g), fld, next + 1, 0⟩)
 
 /-- Write the initial field words of the slot of `r` into the field array.
 
@@ -119,15 +128,17 @@ it calls `enc`, whose `Nat` result is an unboxed scalar below `2^63`, rather tha
 
 @[inline] def alloc (s : Impl K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Impl K :=
   match s.claim k with
-  | (r, ⟨hdr, fld, next, freeList⟩) =>
-    (⟨r.toNat⟩, ⟨hdr, initFields (K := K) fld r init (fields k), next, freeList⟩)
+  | (r, ⟨hdr, fld, next, head⟩) =>
+    (⟨r.toNat⟩, ⟨hdr, initFields (K := K) fld r init (fields k), next, head⟩)
 
-/-- Mark the slot dead; return it to the free list unless this was its last generation. -/
+/-- Mark the slot dead and push it on the free list, linking the old head into its header;
+a slot at its last generation is retired instead and stays off the list. -/
 @[inline] def freeAt (s : Impl K) (r : UInt64) : Impl K :=
   match s with
-  | ⟨hdr, fld, next, freeList⟩ =>
-    ⟨wrW hdr (slotU r) (deadHdrU (genU r)), fld, next,
-      if genU r < maxGenU then slotU r :: freeList else freeList⟩
+  | ⟨hdr, fld, next, head⟩ =>
+    if genU r < maxGenU then
+      ⟨wrW hdr (slotU r) (deadHdrU (genU r) + linkBitsU head), fld, next, slotU r + 1⟩
+    else ⟨wrW hdr (slotU r) (deadHdrU (genU r)), fld, next, head⟩
 
 @[inline] def free (s : Impl K) {k : K} (p : Ptr k) : Impl K :=
   if s.aliveRawU (kindIdx k) p.raw.toUInt64 then s.freeAt p.raw.toUInt64 else s

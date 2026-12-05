@@ -166,6 +166,35 @@ def hotSM (n : Nat) : UInt64 := Id.run do
     acc := acc + v.toUInt64
   return acc
 
+/-- Free and allocate in batches: `n` nodes, then rounds that free a block of 64 nodes at a
+pseudorandom position and allocate 64 new ones in their place, `4 * n` frees in all. -/
+def churnSM (n : Nat) : UInt64 := Id.run do
+  let mut s : SlotMap Kind := SlotMap.empty
+  let mut ns : Array Node := Array.emptyWithCapacity n
+  for i in [:n] do
+    let (p, s') := s.alloc Kind.node fun
+      | NodeF.label => i.toUInt32
+      | NodeF.firstEdge => .nil
+    s := s'
+    ns := ns.push p
+  let blocks := n / 64
+  let mut r : UInt64 := 1
+  let mut acc : UInt64 := 0
+  for _ in [:4 * blocks] do
+    r := mix r
+    let base := (r >>> 33).toNat % blocks * 64
+    for t in [:64] do
+      let p := ns[base + t]!
+      acc := acc + (s.get p NodeF.label).toUInt64
+      s := s.free p
+    for t in [:64] do
+      let (q, s') := s.alloc Kind.node fun
+        | NodeF.label => (base + t).toUInt32
+        | NodeF.firstEdge => .nil
+      s := s'
+      ns := ns.set! (base + t) q
+  return acc
+
 def hotHM (n : Nat) : UInt64 := Id.run do
   let mut g : HGraph := {}
   let mut ns : Array Nat := Array.emptyWithCapacity n

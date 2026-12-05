@@ -172,6 +172,8 @@ def Freed (m : Model K) (r : Nat) : Prop :=
 @[simp] theorem next_setW (m : Model K) (o w : Nat) : (m.setW o w).next = m.next := by cases m; rfl
 @[simp] theorem fld_setW (m : Model K) (o w : Nat) : (m.setW o w).fld = m.fld.write o w := by
   cases m; rfl
+@[simp] theorem freeList_setW (m : Model K) (o w : Nat) : (m.setW o w).freeList = m.freeList := by
+  cases m; rfl
 
 @[simp] theorem aliveRaw_setW (m : Model K) (o w kd r : Nat) :
     (m.setW o w).aliveRaw kd r = m.aliveRaw kd r := by simp [aliveRaw]
