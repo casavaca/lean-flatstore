@@ -48,20 +48,20 @@ unsafe def emptyImpl : SlotMap K := unsafeCast (Impl.empty (K := K))
 
 instance : Inhabited (SlotMap K) := ⟨empty⟩
 
-unsafe def aliveImpl (s : SlotMap K) {k : K} (p : Ptr k) : Bool := Impl.alive (unsafeCast s) p
+@[inline] unsafe def aliveImpl (s : SlotMap K) {k : K} (p : Ptr k) : Bool := Impl.alive (unsafeCast s) p
 
 /-- Whether `p` points at a live object. -/
 @[implemented_by aliveImpl] def alive (s : SlotMap K) {k : K} (p : Ptr k) : Bool :=
   Model.alive s.toModel p
 
-unsafe def getImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
+@[inline] unsafe def getImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
   Impl.get (unsafeCast s) p f
 
 /-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
 @[implemented_by getImpl] def get (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
   Model.get s.toModel p f
 
-unsafe def getAImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (_h : s.alive p) : Ty f :=
+@[inline] unsafe def getAImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (_h : s.alive p) : Ty f :=
   Impl.getA (unsafeCast s) p f (by rw [Impl.alive]; exact lcProof)
 
 /-- `get` for a pointer known to be alive: it does not check liveness at run time. -/
@@ -69,14 +69,14 @@ unsafe def getAImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (_h : s.al
     (h : s.alive p) : Ty f :=
   Model.getA s.toModel p f h
 
-unsafe def setImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : SlotMap K :=
+@[inline] unsafe def setImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : SlotMap K :=
   unsafeCast (Impl.set (unsafeCast s) p f v)
 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
 @[implemented_by setImpl] def set (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     SlotMap K := ⟨Model.set s.toModel p f v⟩
 
-unsafe def allocImpl (s : SlotMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × SlotMap K :=
+@[inline] unsafe def allocImpl (s : SlotMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × SlotMap K :=
   let (p, s) := Impl.alloc (unsafeCast s) k init
   (p, unsafeCast s)
 
