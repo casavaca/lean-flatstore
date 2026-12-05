@@ -138,6 +138,52 @@ def workloadHM (n : Nat) : UInt64 :=
   let (ns, g) := buildHM n
   sumAllHM (bumpAllHM g ns) ns
 
+/-! ## A hot workload
+
+The ring workload walks three million objects, so it misses the cache whatever the layout. This
+one allocates `n` nodes and then does `10 * n` label writes and reads over them, which fits in
+cache for a small `n`: it is where a flat layout should win.
+-/
+
+@[inline] def mix (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
+
+def hotSM (n : Nat) : UInt64 := Id.run do
+  let mut s : SlotMap Kind := SlotMap.empty
+  let mut ns : Array Node := Array.emptyWithCapacity n
+  for i in [:n] do
+    let (p, s') := s.alloc Kind.node fun
+      | NodeF.label => i.toUInt32
+      | NodeF.firstEdge => .nil
+    s := s'
+    ns := ns.push p
+  let mut r : UInt64 := 1
+  let mut acc : UInt64 := 0
+  for _ in [:10 * n] do
+    r := mix r
+    let p := ns[(r >>> 33).toNat % n]!
+    let v : UInt32 := s.get p NodeF.label
+    s := s.set p NodeF.label (v + 1)
+    acc := acc + v.toUInt64
+  return acc
+
+def hotHM (n : Nat) : UInt64 := Id.run do
+  let mut g : HGraph := {}
+  let mut ns : Array Nat := Array.emptyWithCapacity n
+  for i in [:n] do
+    let ⟨nodes, edges, id⟩ := g
+    g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
+    ns := ns.push id
+  let mut r : UInt64 := 1
+  let mut acc : UInt64 := 0
+  for _ in [:10 * n] do
+    r := mix r
+    let p := ns[(r >>> 33).toNat % n]!
+    let ⟨nodes, edges, id⟩ := g
+    let v := (nodes.getD p default).label
+    g := ⟨nodes.modify p fun rc => { rc with label := rc.label + 1 }, edges, id⟩
+    acc := acc + v.toUInt64
+  return acc
+
 /-! ## The model -/
 
 def workloadModel (n : Nat) : UInt64 :=
@@ -161,3 +207,6 @@ def main (args : List String) : IO Unit := do
   if which == "slotmap" || which == "all" then timeIt "slotmap" fun _ => workloadSM n
   if which == "hashmap" || which == "all" then timeIt "hashmap" fun _ => workloadHM n
   if which == "model" then timeIt "model" fun _ => workloadModel n
+  if which == "hot" then
+    timeIt "hot slotmap" fun _ => hotSM n
+    timeIt "hot hashmap" fun _ => hotHM n

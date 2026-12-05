@@ -70,7 +70,7 @@ theorem raw_ne_zero {r : Nat} (h : 1 ≤ genOf r) : r ≠ 0 := by unfold genOf a
 macro "u64_omega" : tactic =>
   `(tactic| (simp only [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, ← UInt64.toNat_inj,
       UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat,
-      Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod] at *; omega))
+      Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod] at *; try omega))
 
 @[inline] def mkHdrU (kd : Nat) (g : UInt64) : UInt64 := 1 + 2 * kd.toUInt64 + g * 4294967296
 @[inline] def deadHdrU (g : UInt64) : UInt64 := g * 4294967296

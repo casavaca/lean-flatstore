@@ -1,51 +1,19 @@
 # bytestore
 
-One interface for pointer-based mutable data structures in Lean, with two implementations: hash
-maps for reasoning and differential testing, and a flat byte array for running.
+Mutable data structures in Lean whose contents live in flat byte arrays. User code stays pure: it
+passes the store in and gets a new one back, the way it uses `Std.HashMap`. The store is updated
+in place because user code holds the only reference to it.
 
-A user declares the kinds of objects, their fields and the field types, then writes code and
-proofs against the interface. The library supplies the allocator, both implementations and the
-laws the proofs use.
+The first structure is a **slot map**: the store hands out a key when an object is allocated, and
+the key leads straight to the object's slot, with no hashing. This is Rust's `slotmap` with the
+laws proved.
 
-## The interface
-
-```lean
-class Store (S : Type) (K : outParam Type) [Schema K] where
-  empty  : S
-  get    : S → Ptr k → (f : Field k) → Ty f
-  set    : S → Ptr k → (f : Field k) → Ty f → S
-  alive  : S → Ptr k → Bool
-  alloc  : S → (k : K) → ((f : Field k) → Ty f) → Ptr k × S
-  free   : S → Ptr k → S
-```
-
-A `Ptr k` is one word: a slot number and the slot's generation. Freeing a slot, or handing it out
-again, bumps the generation, so pointers to a freed object read as dead rather than as whatever
-now lives in the slot. Validity is therefore a runtime `Bool`, not a proposition.
-
-A field value is one 64-bit word. `WordCodec α` says how a type fits in a word and proves the
-round trip; the library supplies codecs for `UInt8/16/32/64`, `Bool`, `Ptr k` and `PtrN k` (a
-pointer that may be absent, since `Option (Ptr k)` does not fit in a word injectively).
-
-## The six laws
-
-Proved once for both implementations, with no `sorry`, and depending only on `propext`,
-`Classical.choice` and `Quot.sound`:
-
-| Law | What it says |
-|---|---|
-| `get_set_eq` | writing a field of a live object and reading it back gives the value written |
-| `get_set_ne` | writing one location leaves every other location unchanged |
-| `get_dead` | a dead pointer reads the default value |
-| `alive_set` | writing a field does not change which objects are alive |
-| `alloc_fresh` | the new pointer was dead, is now alive, has the given fields, and nothing else changed |
-| `free_dead` | after `free` the pointer is dead and nothing else changed |
-
-The laws hold for every pointer, live or dead, and carry no invariant for the client to thread
-through. `Example/Graph.lean` proves a small client fact (`addEdge` puts the new edge at the head
-of the list) from the laws alone: its only axiom is `propext`.
+The laws are proved on a model with no capacity limit, and every operation runs as the byte
+implementation. `DESIGN.md` has the design and what it trusts.
 
 ## Usage
+
+Declare the kinds of objects, their fields and the field types:
 
 ```lean
 inductive Kind | node | edge
@@ -56,87 +24,138 @@ instance : Schema Kind where
   Field := fun | .node => NodeF | .edge => EdgeF
   Ty    := ...        -- the type of each field
   index := ...        -- which word of the slot each field occupies
-  ...
+  ...                 -- width, the field list, a codec and a default per field
+```
 
-variable {S : Type} [Store S Kind]
+Then write code against the slot map:
 
-def addEdge (s : S) (a b : Node) : Edge × S :=
-  let old := Store.get s a NodeF.firstEdge
-  let (e, s) := Store.alloc s Kind.edge fun
+```lean
+def addEdge (s : SlotMap Kind) (a b : Ptr Kind.node) : Ptr Kind.edge × SlotMap Kind :=
+  let old := s.get a NodeF.firstEdge
+  let (e, s) := s.alloc Kind.edge fun
     | EdgeF.src => a
     | EdgeF.dst => b
     | EdgeF.next => old
-  (e, Store.set s a NodeF.firstEdge (.of e))
+  (e, s.set a NodeF.firstEdge (.of e))
 ```
 
-The same code runs on `ByteStore Kind` and on `HashStore Kind`.
+A `Ptr k` is a slot number and the slot's generation. `free` bumps the generation and retires the
+slot at its last one, so a pointer to a freed object reads as dead for good rather than as
+whatever lives in the slot later. A field is one word; `Codec α` says how a type fits in a word
+and proves the round trip. The library has codecs for `UInt8/16/32/64`, `Bool`, `Ptr k` and
+`PtrN k`, a pointer that may be absent.
+
+Reading has two forms, as `Std.HashMap` has: `get` returns the field's default for a dead pointer,
+and `getA` takes a proof that the pointer is alive and skips the check:
+
+```lean
+if h : s.alive p then s.getA p NodeF.label h else 0
+```
+
+## The laws
+
+Fourteen laws, no `sorry`, depending only on `propext`, `Classical.choice` and `Quot.sound`:
+
+| Law | What it says |
+|---|---|
+| `get_set_self` | writing a field of a live object and reading it back gives the value written |
+| `get_set_other`, `get_set_field` | writing one location leaves every other location unchanged |
+| `get_dead` | a dead pointer reads the default value |
+| `getA_eq_get` | `getA` reads what `get` reads |
+| `alive_set` | writing a field does not change which objects are alive |
+| `raw_ne_zero` | a live pointer is not the default pointer |
+| `alloc_fresh` | the new pointer was dead, is now alive, has the given fields, and nothing else changed |
+| `free_dead` | after `free` the pointer is dead and nothing else changed |
+| `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` | a pointer that has been freed reads as dead in every store reached from there, however many operations later |
+
+They hold for every pointer, live or dead, and carry no invariant for the client to thread
+through. `Test/Graph.lean` proves a client fact (`addEdge` puts the new edge at the head of the
+list) from the laws alone.
+
+## Running it
 
 ```
 lake build
-./.lake/build/bin/difftest 20000     # both implementations on the same operation sequence
-./.lake/build/bin/bench 1000000      # timings
-./.lake/build/bin/micro write 1000   # smallest linearity checks
+./.lake/build/bin/difftest 20000     # the implementation and the model on one operation sequence
+./.lake/build/bin/bench 1000000      # the slot map against Std.HashMap
+./.lake/build/bin/micro hand 1000000 # the same workload written by hand on byte arrays
 ```
 
-Run the executables with `LEAN_ABORT_ON_NONLINEAR=1`: the byte array is marked with
-`ByteArray.markLinear`, so any write that copies it instead of updating it in place aborts rather
+Run them with `LEAN_ABORT_ON_NONLINEAR=1`: the byte arrays are marked with
+`ByteArray.markLinear`, so a write that copies one instead of updating it in place aborts rather
 than quietly costing a copy.
 
-## Numbers (16 cores, Lean v4.37.0-rc1)
+The C of `c/mem.c` is checked two ways. CBMC verifies both functions against their Lean
+definitions for every input:
 
-`difftest 20000`: the two implementations agree on 1982 label reads, 1982 edge walks, 2018 reads
-through freed pointers and 2 037 171 liveness bits, with no copies.
+```
+cbmc --bounds-check --pointer-check --conversion-check --unsigned-overflow-check \
+     --unwind 30 --function verify_read64 c/verify/harness.c
+```
 
-`bench`: build a ring of `n` nodes with two edges each, bump labels along every edge list, then
-read every label and its neighbours' labels.
+and `c/verify/santest.c` runs them over the offsets around the array bounds under UBSan and ASan.
 
-| n | ByteStore | HashStore |
-|---|---|---|
-| 100 000 | 324 ms | 244 ms |
-| 1 000 000 | 2861 ms | 2626 ms |
+## Numbers (16 cores, Lean v4.37.0-rc1, minimum of five runs)
 
-**The byte implementation is currently 1.1–1.3× slower than the hash maps, not faster.** The byte
-loads are not the reason: a 64-bit word read measures 12 ns, and this workload does on the order
-of 10^7 of them. The cost is the per-access abstraction, which both implementations pay and which
-dominates the difference:
+The ring workload builds `n` nodes with two edges each, walks every edge list writing as it goes,
+then reads every node and its neighbours. The hot workload allocates `n` nodes and then does
+`10 * n` reads and writes at pseudorandom nodes, which fits in cache.
 
-- every `get` and `set` first reads the object's header word to check liveness, which doubles the
-  word reads;
-- `(codec f).enc` and `.dec` go through a dictionary and a closure for each field access;
-- slot offsets are computed in `Nat`.
+| workload | slot map | by hand on byte arrays | `Std.HashMap` |
+|---|---|---|---|
+| ring, n = 100 000 | 141 ms | 60 ms | 32 ms |
+| ring, n = 1 000 000 | 1434 ms | 692 ms | 542 ms |
+| hot, n = 100 000 | 98 ms | 56 ms | 76 ms |
 
-Making the byte implementation win needs those removed: a `get` variant that takes a liveness
-proof instead of re-reading the header, codecs resolved at compile time, and offsets in `UInt64`.
+**The slot map is slower than `Std.HashMap` on both workloads, and the generic layer is why.**
+Written by hand on the same two byte arrays, with the same slot layout but no schema and no codec,
+the hot workload beats `Std.HashMap` by 1.4× — and the slot map is 1.75× slower than that hand
+version. The gap is per-access indirection: `Schema.codec f` is a dictionary lookup and
+`(codec f).encW`/`.decW` a closure call, neither of which the specializer folds away, because
+`alloc` writes the fields by walking the schema's field list, where the field is not a literal.
+
+On the ring workload even the hand-written version loses to `Std.HashMap`, because that workload
+chases pointers through three million objects: the hash map does one lookup per record where the
+byte layout does one access per field, and both miss cache.
+
+A 64-bit word read and write with no slots at all (`micro words`) is 11 ns per pair, so the memory
+layer is not the cost.
 
 ## Limitations
 
 - **Objects are fixed size.** Every kind's fields must fit in the one slot width the schema
-  declares; variable-length parts (an operand array, a string) need a separate allocation, which
+  declares; a variable-length part (an operand array, a string) needs a separate allocation, which
   this version does not provide.
-- **One word per field.** Anything wider has to live in a side table.
-- **Memory only grows by doubling**, one byte at a time (`pushZeros`); a bulk fill would be
-  faster.
-- **Linearity is checked at run time, not in the types.** The structures that hold a store must
-  be destructured before a write, or the record keeps a second reference to the memory and every
-  write copies it. `Arena.setW`, `Arena.claim` and `Arena.freeAt` therefore have `@[csimp]`
-  implementations that destructure first, and `Example/DiffTest.lean` does the same with its
-  `Run` record. The `markLinear` check catches a regression only on a path the tests run.
-- **Calling `Mem.write` through a class dictionary in a loop can copy** even when the data is
-  unshared (`micro mem` still aborts, while `micro write` and `micro alloc` do not): the loop
-  state and the closure argument both hold the array. Code that goes through the arena is
-  specialized and does not hit this.
-- `Char` has no codec yet: it needs a proof about valid code points.
+- **One word per field.** Anything wider has to live in a side table. `Char` has no codec yet: it
+  needs a proof about valid code points.
+- **A store holds fewer than `2^43` slots.** A slot takes at least 16 bytes and a process has
+  `2^47` bytes of address space, so reaching that bound means memory is exhausted; `alloc` then
+  aborts the process, as Lean's runtime does for an array capacity it cannot represent.
+- **A slot is retired after `2^20` uses.** Its memory stays allocated and is not handed out again.
+  A program that allocates and frees in a tight loop retires one slot per million reuses of it.
+- **`Refine.lean` covers `empty`, `alive`, `get` and `set`.** The same for `alloc` and `free` is
+  not proved yet, so for those two the differential test is the only check that the byte
+  implementation computes what the model does.
+- **Linearity is checked at run time, not in the types.** A record that holds a store must be
+  destructured before a write, or it keeps a second reference to the memory and every write copies
+  it. The operations of `Impl.lean` and the `Run` record of `Test/DiffTest.lean` are written that
+  way; the `markLinear` check catches a regression only on a path the tests run.
 
 ## Layout
 
 ```
-Bytestore/Codec.lean   WordCodec and the instances for the scalar types
-Bytestore/Mem.lean     word memories: the Mem class, the byte array and the hash map instances
-Bytestore/Bits.lean    pointer and header word layouts (arithmetic, so omega proves them)
-Bytestore/Store.lean   Schema, Ptr, PtrN and the Store class with its laws
-Bytestore/Arena.lean   the allocator and the laws, proved once for any Mem
-Example/Graph.lean     a graph schema, generic code over any store, and a client proof
-Example/DiffTest.lean  the differential test
-Example/Bench.lean     the benchmark
-Example/Micro.lean     smallest cases, for the linearity check
+c/mem.c                      the 64-bit load and store, and the out-of-memory abort
+c/verify/                    the CBMC harnesses and the sanitizer test
+Bytestore/Bits.lean          pointer and header word layouts (arithmetic, so omega proves them)
+Bytestore/Codec.lean         Codec and the instances for the scalar types
+Bytestore/Mem.lean           words in a byte array, and the model's unbounded words
+Bytestore/SlotMap/Schema.lean  Schema, Ptr and PtrN
+Bytestore/SlotMap/Spec.lean    the user's whole view: the operations and the laws
+Bytestore/SlotMap/Model.lean   the unbounded model the laws are proved on
+Bytestore/SlotMap/Impl.lean    the byte implementation
+Bytestore/SlotMap/Refine.lean  the implementation agrees with the model
+Test/Graph.lean              a graph schema, a client proof, and the workload
+Test/DiffTest.lean           the differential test
+Bench/Bench.lean             the slot map against Std.HashMap
+Bench/Micro.lean             the same workload by hand, and words with no slots
 ```

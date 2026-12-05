@@ -40,14 +40,18 @@ def maxGenU : UInt64 := 1048575
 
 @[inline] def widthU : UInt64 := (width K).toUInt64
 
-/-- The byte array index of field word `j` of the slot of pointer `r`. -/
-@[inline] def offU (r : UInt64) (j : UInt64) : UInt64 := (r >>> 20) * widthU (K := K) + j
+/-- The byte array index of field word `j` of the slot of pointer `r`.
 
-@[inline] def slotU (r : UInt64) : UInt64 := r >>> 20
-@[inline] def genU (r : UInt64) : UInt64 := r &&& 1048575
-@[inline] def mkRawU (s g : UInt64) : UInt64 := (s <<< 20) ||| g
+The slot and generation are taken apart with `/` and `%` by `2^20`, and the header's generation
+with `/ 2^32`, rather than with shifts and masks: the compiler emits the same shift and mask for
+an unsigned division by a power of two, and `omega` can prove the lemmas `Refine.lean` needs. -/
+@[inline] def offU (r : UInt64) (j : UInt64) : UInt64 := (r / 1048576) * widthU (K := K) + j
+
+@[inline] def slotU (r : UInt64) : UInt64 := r / 1048576
+@[inline] def genU (r : UInt64) : UInt64 := r % 1048576
+@[inline] def mkRawU (s g : UInt64) : UInt64 := s * 1048576 + g
 /-- The generation in a header word. -/
-@[inline] def genHU (h : UInt64) : UInt64 := h >>> 32
+@[inline] def genHU (h : UInt64) : UInt64 := h / 4294967296
 
 @[inline] def aliveRawU (s : Impl K) (kd : Nat) (r : UInt64) : Bool :=
   slotU r < s.next && rdW s.hdr (slotU r) == mkHdrU kd (genU r)
@@ -58,9 +62,8 @@ def empty : Impl K := ⟨.empty, .empty, 0, []⟩
   s.aliveRawU (kindIdx k) p.raw.toUInt64
 
 @[inline] def get (s : Impl K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  let r := p.raw.toUInt64
-  if s.aliveRawU (kindIdx k) r then
-    (codec f).decW (rdW s.fld (offU (K := K) r (index f).toUInt64))
+  if s.aliveRawU (kindIdx k) p.raw.toUInt64 then
+    (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
   else dflt f
 
 @[inline] def getA (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (_ : s.alive p) : Ty f :=
@@ -72,10 +75,16 @@ def empty : Impl K := ⟨.empty, .empty, 0, []⟩
   | ⟨hdr, fld, next, freeList⟩ => ⟨hdr, wrW fld o w, next, freeList⟩
 
 @[inline] def set (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Impl K :=
-  let r := p.raw.toUInt64
-  if s.aliveRawU (kindIdx k) r then
-    s.setW (offU (K := K) r (index f).toUInt64) ((codec f).encW v)
+  if s.aliveRawU (kindIdx k) p.raw.toUInt64 then
+    s.setW (offU (K := K) p.raw.toUInt64 (index f).toUInt64) ((codec f).encW v)
   else s
+
+@[simp] theorem hdr_setW (s : Impl K) (o w : UInt64) : (s.setW o w).hdr = s.hdr := by cases s; rfl
+@[simp] theorem fld_setW (s : Impl K) (o w : UInt64) : (s.setW o w).fld = wrW s.fld o w := by
+  cases s; rfl
+@[simp] theorem next_setW (s : Impl K) (o w : UInt64) : (s.setW o w).next = s.next := by cases s; rfl
+@[simp] theorem freeList_setW (s : Impl K) (o w : UInt64) :
+    (s.setW o w).freeList = s.freeList := by cases s; rfl
 
 /-- Take a slot, mark it live under a new generation, and return its pointer. -/
 @[inline] def claim (s : Impl K) (k : K) : UInt64 × Impl K :=
@@ -112,8 +121,7 @@ def empty : Impl K := ⟨.empty, .empty, 0, []⟩
       if genU r < maxGenU then slotU r :: freeList else freeList⟩
 
 @[inline] def free (s : Impl K) {k : K} (p : Ptr k) : Impl K :=
-  let r := p.raw.toUInt64
-  if s.aliveRawU (kindIdx k) r then s.freeAt r else s
+  if s.aliveRawU (kindIdx k) p.raw.toUInt64 then s.freeAt p.raw.toUInt64 else s
 
 end Impl
 

@@ -144,6 +144,9 @@ model applied to the decoded state, whenever the store holds fewer than `2^43` s
   result, and the private constructor keeps every `SlotMap K` an implementation state.
 - The abort at `2^43` slots, which happens only when memory is exhausted.
 - `c/mem.c`, which CBMC checks for every input (see below).
+- That every `Ptr` written into a field has `raw < 2^64`. A pointer from `alloc`, or read back out
+  of a field, satisfies this; `Ptr.ofWord` builds one from a word. `Ptr.mk` takes any `Nat`, and a
+  store that a larger one was written to is outside what `Refine.lean` covers.
 
 ## 64-bit memory access
 
