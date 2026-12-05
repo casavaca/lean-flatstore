@@ -397,6 +397,63 @@ theorem get_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k')
   simp only [get, t_take]
   exact OwnModel.get_take u.t n o q g hq
 
+/-! ### The own side's frame
+
+Which own field holds what, and which object has an owner, changes only where the operation says
+it does. The hypotheses are the conditions under which the two locations differ: a data word is
+never an own word, two own words differ when their `off`s do, and an owner word belongs to one
+slot.
+-/
+
+/-- A data write touches no own field. -/
+theorem child_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (x : Ptr k') (o : Own k') (hp : u.alive p) (hx : u.alive x) :
+    (u.set p f v).child x o = u.child x o := by
+  simp only [child, t_set]
+  exact OwnModel.child_set u.t p f v x o hp hx
+
+/-- A data write touches no owner word. -/
+@[simp] theorem owned_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (q : Ptr k') : (u.set p f v).owned q = u.owned q := by
+  simp only [owned, t_set]
+  exact OwnModel.owned_set u.t p f v q
+
+/-- `put` fills one own field; every other own field of a live object reads as before. -/
+theorem child_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k) (c : Ptr (target o₀))
+    (x : Ptr k') (o : Own k') (hx : u.alive x)
+    (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
+    (u.put n o₀ c).child x o = u.child x o := by
+  simp only [child, t_put]
+  exact OwnModel.child_put_other u.t n o₀ c x o hx hne
+
+/-- `put` gives one object an owner; every other object's owner word reads as before. -/
+theorem owned_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k) (c : Ptr (target o₀))
+    (q : Ptr k') (hne : slotOf (Model.gr q) ≠ slotOf (Model.gr c)) :
+    (u.put n o₀ c).owned q = u.owned q := by
+  simp only [owned, t_put]
+  exact OwnModel.owned_put_other u.t n o₀ c q hne
+
+/-- `take` empties one own field; every other own field of a live object reads as before. -/
+theorem child_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k)
+    (x : Ptr k') (o : Own k') (hx : u.alive x)
+    (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
+    (u.take n o₀).2.child x o = u.child x o := by
+  simp only [child, t_take]
+  exact OwnModel.child_take_other u.t n o₀ x o hx hne
+
+/-- `alloc` writes the new object's own words and owner word only. -/
+theorem child_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
+    (x : Ptr k') (o : Own k') (hx : u.alive x) :
+    (u.alloc k init).2.child x o = u.child x o := by
+  simp only [child, t_alloc]
+  exact OwnModel.child_alloc_other u.t k init x o hx
+
+theorem owned_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
+    (q : Ptr k') (hne : slotOf (Model.gr q) ≠ slotOf (Model.gr (u.alloc k init).1)) :
+    (u.alloc k init).2.owned q = u.owned q := by
+  simp only [owned, t_alloc, fst_alloc] at hne ⊢
+  exact OwnModel.owned_alloc_other u.t k init q hne
+
 /-- `put` into an empty own field, of an unowned live object, is read back by `child`. -/
 theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hco : u.owned c = false) (he : u.child n o = .nil) :

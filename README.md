@@ -135,6 +135,9 @@ definition:
 | `free_dead`, `free_owned` | `free` kills an unowned live object and does nothing to an owned one |
 | `alloc_fresh`, `get_alloc_self` | a new object is alive, unowned, with empty own fields, and has the fields it was given |
 | `get_put`, `get_take` | `put` and `take` write one own word, so every live object's data fields read as before |
+| `child_set`, `owned_set` | a data write touches neither an own word nor an owner word |
+| `child_put_other`, `owned_put_other`, `child_take_other`, `owned_take_other` | `put` and `take` change one own field and one owner word, and nothing else |
+| `child_alloc_other`, `owned_alloc_other`, `owned_free_other` | `alloc` writes the new object's words only; `free` clears the owner words of what the freed object held and no others |
 | `alive_set`, `alive_put`, `alive_take`, `alive_free` | which objects are alive changes only at `free` and `alloc` |
 | `freed_*`, `not_alive_of_freed` | a freed pointer reads as dead for good, as in the plain slot map |
 
@@ -244,9 +247,6 @@ generic `SlotMap`/`OwnMap` over the same schema written by hand.
   every ownership operation, and for the stores `slot_schema` generates, is not proved, so for
   those the differential tests are the only check that the byte side computes what the model does:
   `difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff` and `owngendiff`.
-- **The ownership frame laws are incomplete.** `get_alloc_self`, `get_put` and `get_take` are
-  proved; what is missing is that `alloc`, `put`, `take` and `free` leave *other* objects' own
-  words and owner words as they were.
 - **A `LivePtr` belongs to one store value.** Code that writes in a loop moves it to the new store
   with `afterSet` and friends, which is free at run time but shows in the source; a store that has
   freed anything invalidates its live pointers, which are then read again from the store.

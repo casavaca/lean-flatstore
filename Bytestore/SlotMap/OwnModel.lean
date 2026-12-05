@@ -745,6 +745,124 @@ theorem get_take (s : OwnModel K) {k k' : K} (n : Ptr k) (o : Own k)
     exact Model.get_setW1_other s.m _ _ q g fun i => data_ne_own g o i hq hc.1
   · rfl
 
+/-! ### Own words and owner words
+
+The frame of the own side: which own field holds what, and which object has an owner, changes only
+where the operation says it does.
+-/
+
+/-- A data write touches no own word. -/
+@[simp] theorem child_set (s : OwnModel K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (x : Ptr k') (o : Own k') (hp : s.alive p) (hx : s.alive x) :
+    (s.set p f v).child x o = s.child x o := by
+  simp only [child, set, Model.alive_set]
+  cases hax : s.m.alive x
+  · rfl
+  · simp only [ite_true, Model.ownW, Model.set]
+    split
+    · simp only [Model.fld_setW]
+      rw [NatMem.read_writeN, dite_eq_right]
+      intro c
+      exact data_ne_own f o ⟨Model.off (Model.gr x) (oindex o) -
+        Model.off (Model.gr p) (index f), by
+          have := index_fit (K := K) f
+          have := oindex_lt' o
+          unfold Model.off at c ⊢
+          omega⟩ hp hax (by simp only; rw [← Model.off_add]; omega)
+    · rfl
+
+/-- A data write touches no owner word. -/
+@[simp] theorem owned_set (s : OwnModel K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (q : Ptr k') : (s.set p f v).owned q = s.owned q := by
+  simp only [owned, set]
+
+/-- `put` fills one own field; every other own field of a live object reads as before. -/
+theorem child_put_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
+    (c : Ptr (target o₀)) (x : Ptr k') (o : Own k') (hx : s.alive x)
+    (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
+    (s.put n o₀ c).child x o = s.child x o := by
+  unfold put
+  split
+  · simp only [child, Model.alive_setW]
+    cases hax : s.m.alive x
+    · rfl
+    · simp only [ite_true, Model.ownW, Model.fld_setW1]
+      rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
+  · rfl
+
+/-- `put` gives one object an owner; every other object's owner word reads as before. -/
+theorem owned_put_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
+    (c : Ptr (target o₀)) (q : Ptr k') (hne : slotOf (Model.gr q) ≠ slotOf (Model.gr c)) :
+    (s.put n o₀ c).owned q = s.owned q := by
+  unfold put
+  split
+  · simp only [owned]
+    rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
+  · rfl
+
+/-- `take` empties one own field; every other own field of a live object reads as before. -/
+theorem child_take_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
+    (x : Ptr k') (o : Own k') (hx : s.alive x)
+    (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
+    (s.take n o₀).2.child x o = s.child x o := by
+  unfold take
+  split
+  · simp only [child, Model.alive_setW]
+    cases hax : s.m.alive x
+    · rfl
+    · simp only [ite_true, Model.ownW, Model.fld_setW1]
+      rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
+  · rfl
+
+/-- `take` clears one object's owner word; every other object's reads as before. -/
+theorem owned_take_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k) (q : Ptr k')
+    (hne : slotOf (Model.gr q) ≠ gslot (target o₀) (s.m.ownW n o₀)) :
+    (s.take n o₀).2.owned q = s.owned q := by
+  unfold take
+  split
+  · simp only [owned]
+    rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
+  · rfl
+
+/-- `alloc` writes only the new object's own words and owner word; a live object's read as
+before. -/
+theorem child_alloc_other (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
+    (x : Ptr k') (o : Own k') (hx : s.alive x) :
+    (s.alloc k init).2.child x o = s.child x o := by
+  have hxslot : slotOf (Model.gr x) ≠ slotOf (Model.gr (s.m.alloc k init).1) := by
+    rw [Model.gr_alloc]; exact Model.slot_ne_claim s.m k x hx
+  simp only [alloc, child, alive_clearOwns]
+  cases hax : (s.m.alloc k init).2.alive x
+  · rw [Model.alloc_alive_old s.m k init x hx] at hax; exact absurd hax (by simp [hx])
+  · simp only [ite_true]
+    have halive : s.m.alive x = true := hx
+    rw [halive] at *
+    simp only [ite_true, Model.ownW, read_clearOwns]
+    rw [ite_eq_right]
+    · exact congrArg _ (Model.alloc_fld_other s.m k init x hx (oindex_lt' o))
+    · simp only [List.any_eq_true, beq_iff_eq, not_exists, not_and]
+      intro o' _ e
+      exact hxslot (Model.off_inj (oindex_lt' o') (oindex_lt' o) e).1.symm
+
+theorem owned_alloc_other (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
+    (q : Ptr k') (hne : slotOf (Model.gr q) ≠ slotOf (Model.gr (s.alloc k init).1)) :
+    (s.alloc k init).2.owned q = s.owned q := by
+  simp only [alloc, owned] at hne ⊢
+  rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
+
+/-- `free` clears the owner words of what the freed object held, and nothing else: an object whose
+owner is not the freed one keeps it. -/
+theorem owned_free_other (s : OwnModel K) {k k' : K} (p : Ptr k) (q : Ptr k')
+    (h : ∀ o : Own k, s.m.fld.read (Model.off (Model.gr p) (oindex o)) = 0 ∨
+      gslot (target o) (s.m.fld.read (Model.off (Model.gr p) (oindex o))) ≠ slotOf (Model.gr q)) :
+    (s.free p).owned q = s.owned q := by
+  unfold free
+  split
+  · simp only [owned]
+    exact congrArg (· != 0) (read_clearPar_other s.m s.par (Model.gr p) (owns k) _
+      fun o _ => h o)
+  · rfl
+
 /-! ## Freed pointers stay dead
 
 `Model.Freed` survives every ownership operation, so a pointer that has been freed reads as dead

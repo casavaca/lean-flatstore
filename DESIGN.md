@@ -311,11 +311,14 @@ own back-pointer array, indexed by the slot as its table is; one array for every
 the model indexes its slots, would leave 31 words unused per slot and cost 86% on the ring
 workload.
 
-Three frame laws say what the ownership operations do *not* change: `get_alloc_self`, a new object
-has the fields it was given; `get_put` and `get_take`, which write one own word and so leave every
-live object's data fields as they were. What is still missing is the rest of the frame — that
-`alloc`, `put`, `take` and `free` leave *other* objects' own words and owner words alone — and it
-is listed with the open work at the end of this file.
+The frame laws say what the ownership operations do *not* change. On the data side:
+`get_alloc_self`, a new object has the fields it was given, and `get_put` and `get_take`, which
+write one own word and so leave every live object's data fields as they were. On the own side:
+`child_set` and `owned_set`, a data write touches neither an own word nor an owner word;
+`child_put_other`, `owned_put_other`, `child_take_other` and `owned_take_other`, which say `put`
+and `take` change one own field and one owner word; `child_alloc_other` and `owned_alloc_other`,
+which say `alloc` writes the new object's words only; and `owned_free_other`, which says `free`
+clears the owner words of what the freed object held and no others.
 
 The invariant `Wf` is that every own field of a live object is empty or holds a live object of the
 field's target kind, whose back-pointer names that field. `OwnMap` carries `Wf` in the type, so
