@@ -17,6 +17,24 @@ that does not compile.
 namespace Example
 open Bytestore
 
+/-! ## A pointer larger than a word
+
+`Ptr.mk` is public, so any `Nat` can be a pointer. The byte implementation turns a pointer of
+`2^63` or more into the word `0`, which is never live, and the model has such a pointer dead too,
+because its slot is past the slots in use. These check that the two agree.
+-/
+
+/-- Writing through a pointer shifted by `2^64` does not touch the object it would truncate to. -/
+example : (let (p, s) := addNode (SlotMap.empty : SlotMap Kind) 7
+           let s := setLabel s (⟨p.raw + 2 ^ 64⟩ : Node) 99
+           label s p) = 7 := by native_decide
+
+/-- Freeing through a shifted pointer leaves the object alive, as `free_dead` says. -/
+example : (let (p, s) := addNode (SlotMap.empty : SlotMap Kind) 7
+           let s := Ops.free s (⟨p.raw + 2 ^ 64⟩ : Node)
+           (Ops.alive s p, Ops.alive s (⟨p.raw + 2 ^ 64⟩ : Node))) = (true, false) := by
+  native_decide
+
 /-- Eliminating a store is allowed, and gives nothing: this is the only computable use. -/
 def constantly (s : SlotMap Kind) : Nat := SlotMap.casesOn (motive := fun _ => Nat) s fun _ => 0
 

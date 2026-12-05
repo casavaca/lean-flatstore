@@ -62,21 +62,35 @@ an unsigned division by a power of two, and `omega` can prove the lemmas `Refine
 /-- The generation in a header word: bits 32 to 51. -/
 @[inline] def genHU (h : UInt64) : UInt64 := h / 4294967296 % 1048576
 
+/-- The word of a pointer. A `Ptr` holds an unbounded `Nat`, and `Ptr.mk` is public, so a pointer
+larger than a word can be handed to any operation; it becomes `0`, which is never live, and the
+model has it dead too, because its slot is past `next`. Without this, such a pointer would be
+truncated and could hit a live object. -/
+@[inline] def rawU {k : K} (p : Ptr k) : UInt64 :=
+  if p.raw < 9223372036854775808 then p.raw.toUInt64 else 0
+
+@[simp] theorem toNat_rawU {k : K} (p : Ptr k) (h : p.raw < 2 ^ 63) : (rawU p).toNat = p.raw := by
+  simp only [Impl.rawU, if_pos (show p.raw < 9223372036854775808 from h)]
+  simpa using Nat.mod_eq_of_lt (show p.raw < 2 ^ 64 by omega)
+
+theorem rawU_eq_zero {k : K} (p : Ptr k) (h : ¬ p.raw < 2 ^ 63) : rawU p = 0 := by
+  rw [rawU, if_neg (show ¬ p.raw < 9223372036854775808 from h)]
+
 @[inline] def aliveRawU (s : Impl K) (kd : Nat) (r : UInt64) : Bool :=
   slotU r < s.next && rdW s.hdr (slotU r) == mkHdrU kd (genU r)
 
 def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
 
 @[inline] def alive (s : Impl K) {k : K} (p : Ptr k) : Bool :=
-  s.aliveRawU (kindIdx k) p.raw.toUInt64
+  s.aliveRawU (kindIdx k) (rawU p)
 
 @[inline] def get (s : Impl K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if s.aliveRawU (kindIdx k) p.raw.toUInt64 then
-    (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
+  if s.aliveRawU (kindIdx k) (rawU p) then
+    (codec f).decW (rdW s.fld (offU (K := K) (rawU p) (index f).toUInt64))
   else dflt f
 
 @[inline] def getA (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (_ : s.alive p) : Ty f :=
-  (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
+  (codec f).decW (rdW s.fld (offU (K := K) (rawU p) (index f).toUInt64))
 
 /-- Write the word at field index `o`. The record is taken apart first. -/
 @[inline] def setW (s : Impl K) (o w : UInt64) : Impl K :=
@@ -84,8 +98,8 @@ def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
   | ⟨hdr, fld, next, head⟩ => ⟨hdr, wrW fld o w, next, head⟩
 
 @[inline] def set (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Impl K :=
-  if s.aliveRawU (kindIdx k) p.raw.toUInt64 then
-    s.setW (offU (K := K) p.raw.toUInt64 (index f).toUInt64) ((codec f).encW v)
+  if s.aliveRawU (kindIdx k) (rawU p) then
+    s.setW (offU (K := K) (rawU p) (index f).toUInt64) ((codec f).encW v)
   else s
 
 @[simp] theorem hdr_setW (s : Impl K) (o w : UInt64) : (s.setW o w).hdr = s.hdr := by cases s; rfl
@@ -141,7 +155,7 @@ a slot at its last generation is retired instead and stays off the list. -/
     else ⟨wrW hdr (slotU r) (deadHdrU (genU r)), fld, next, head⟩
 
 @[inline] def free (s : Impl K) {k : K} (p : Ptr k) : Impl K :=
-  if s.aliveRawU (kindIdx k) p.raw.toUInt64 then s.freeAt p.raw.toUInt64 else s
+  if s.aliveRawU (kindIdx k) (rawU p) then s.freeAt (rawU p) else s
 
 end Impl
 

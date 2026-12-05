@@ -182,9 +182,14 @@ counted object: a structure all of whose fields are erased compiles to a scalar.
   private and the model is sealed (below).
 - The abort at `2^43` slots, which happens only when memory is exhausted.
 - `c/mem.c`, which CBMC checks for every input (see below).
-- That every `Ptr` written into a field has `raw < 2^64`. A pointer from `alloc`, or read back out
-  of a field, satisfies this; `Ptr.ofWord` builds one from a word. `Ptr.mk` takes any `Nat`, and a
-  store that a larger one was written to is outside what `Refine.lean` covers.
+- That every `Ptr` *written into a field* has `raw < 2^64`. A pointer from `alloc`, or read back
+  out of a field, satisfies this; `Ptr.ofWord` builds one from a word. `Ptr.mk` takes any `Nat`,
+  and a store that a larger one was written to is outside what `Refine.lean` covers.
+
+A pointer *passed to* an operation needs no such assumption. `Ptr.mk` is public, so `raw` can
+exceed a word; `Impl.rawU` turns such a pointer into the word `0`, which is never a live pointer,
+and the model has it dead as well, because its slot is past `next`. `aliveU_eq`, `get_eq` and
+`set_rel` therefore hold for every pointer, however it was built.
 
 ## Ownership
 
