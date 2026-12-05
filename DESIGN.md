@@ -267,6 +267,13 @@ list, and `Chain.write_other` says that writing a word that is not on the list l
 alone, while `linkOfU_deadHdrU` says the new head's dead header links to the old one. A slot at its
 last generation is retired, and then the list does not change at all.
 
+`alloc` is the one operation left, and what blocks it is the relation rather than the proof:
+`hdr_dead` records only that a dead slot's header is even on both sides, while `claim` reads the
+slot's generation out of that header, so relating the generation a reused slot gets needs
+`hdr_dead` to record the header's shape — `deadHdrU g + linkBitsU l`, with `g` the model's
+generation and `l` the chain's link. `Refine.lean` says so where `alloc` would go, and the two
+lemmas about growth that it will need are proved there.
+
 ### Sealing the model
 
 `SlotMap K` holds its model in a `Sealed (Model K)` (`Bytestore/Sealed.lean`), whose fields are a

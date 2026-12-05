@@ -106,6 +106,30 @@ theorem Chain.write_other {hdr : ByteArray} {c : Nat} {hd : UInt64} {l : List Na
     rw [hread]
     exact ih (fun hm => hnot (List.mem_cons_of_mem _ hm))
 
+/-- Growing an array keeps its size a multiple of eight: it grows by whole words. -/
+theorem size_growW (b : ByteArray) (n : Nat) (h : b.size % 8 = 0) :
+    (growW b n).size % 8 = 0 := by
+  unfold growW
+  split
+  · exact h
+  · simp only [ByteArray.markLinear_eq, size_extendZeros]
+    have hle : b.size ≤ 8 * max n (capW b + 512) := by
+      unfold capW
+      have h1 := Nat.div_mul_le_self b.size 8
+      have h2 : b.size < b.size / 8 * 8 + 8 := Nat.lt_div_mul_add (by omega)
+      omega
+    omega
+
+/-- Growing the header array leaves the free list as it was. -/
+theorem Chain.grow {hdr : ByteArray} {c : Nat} {hd : UInt64} {l : List Nat}
+    (h : Chain hdr c hd l) (n : Nat) : Chain (growW hdr n) c hd l := by
+  induction h with
+  | nil => exact .nil
+  | @cons j rest hj hch ih =>
+    refine .cons hj ?_
+    rw [rdW_growW]
+    exact ih
+
 /-- The table of class `c` holds the model's words for the slots of that class. -/
 structure RelTab (m : Model K) (t : Table) (c : Nat) (w : Nat) : Prop where
   next : t.next.toNat = m.next.read c
@@ -680,5 +704,31 @@ theorem free_rel {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k)
             ite_eq_right (show ¬ genOf p.raw < maxGen by rw [← hgenlt]; exact hlt)]
           exact Rt.chain.write_other _ _ Rt.hdr_whole (by rw [hslotU]; omega)
             (by rw [hslotU, ← hgsl]; exact hnotmem)
+
+
+/-! ## Allocating
+
+`alloc` is **not** covered, and the reason is in `Rel` itself: `hdr_dead` records only that a dead
+slot's header is even on both sides. The byte side's dead header also carries the free-list link,
+and `claim` reads the slot's generation out of it (`genHU`), so relating the generation a reused
+slot gets would need `hdr_dead` to record the header's shape — that it is
+`deadHdrU g + linkBitsU l` with `g` the model's generation and `l` the chain's link — rather than
+its parity. That strengthening threads through `empty_rel`, `set_rel`, `free_rel` and `Chain`, and
+is the work left to do. What is here is the groundwork it will need: the two lemmas below, which
+say that growing the arrays changes nothing the relation talks about.
+-/
+
+/-- Growing an array keeps every word it had, and only adds capacity. -/
+theorem relTab_growW {m : Model K} {t : Table} {c w : Nat} (R : RelTab m t c w) (nh nf : Nat) :
+    RelTab m ⟨growW t.hdr nh, growW t.fld nf, t.next, t.freeHead⟩ c w := by
+  refine ⟨R.next, R.limit, R.width_lt, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro i hi hodd; rw [rdW_growW]; exact R.hdr_live i hi hodd
+  · intro i hi heven; rw [rdW_growW]; exact R.hdr_dead i hi heven
+  · intro i j hi hj; rw [rdW_growW]; exact R.fld i j hi hj
+  · exact size_growW _ _ R.hdr_whole
+  · exact size_growW _ _ R.fld_whole
+  · exact Nat.le_trans R.hdr_cap (capW_le_growW _ _)
+  · exact Nat.le_trans R.fld_cap (capW_le_growW _ _)
+  · exact R.chain.grow _
 
 end Bytestore
