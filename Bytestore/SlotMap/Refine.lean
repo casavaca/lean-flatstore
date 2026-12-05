@@ -217,11 +217,11 @@ theorem set_rel {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f 
       rw [rdW_wrW _ _ R.fld_whole (by omega) (by omega), NatMem.read_write]
       by_cases he : Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64 = o
       · subst he
-        rw [ite_eq_left ⟨rfl, hcap⟩, if_pos (by rw [← hoff])]
+        rw [ite_eq_left ⟨rfl, hcap⟩, ite_eq_left (by rw [← hoff])]
         exact hword
       · have hne : Model.off (K := K) p.raw (index f) ≠ o.toNat := by
           rw [← hoff]; exact fun e => he (UInt64.toNat_inj.mp e)
-        rw [ite_eq_right (fun c => he c.1), if_neg hne]
+        rw [ite_eq_right (fun c => he c.1), ite_eq_right hne]
         exact R.fld o ho
     · simp only [Impl.hdr_setW]; exact R.hdr_whole
     · simp only [Impl.fld_setW, size_wrW]; exact R.fld_whole
