@@ -28,7 +28,7 @@ open Schema
 variable {K : Type} [Schema K]
 
 /-- The word index of field `j` of the slot of `r`, as a `Nat`. -/
-theorem toNat_offU {r j : UInt64} (hr : r.toNat < 2 ^ 63) (hj : j.toNat < width K) :
+theorem toNat_offU {r j : UInt64} (hr : r.toNat < 2 ^ 63) (hj : j.toNat ≤ width K) :
     (Impl.offU (K := K) r j).toNat = Model.off (K := K) r.toNat j.toNat := by
   have hw := width_lt (K := K)
   have hwm : (width K) % 2 ^ 64 = width K := Nat.mod_eq_of_lt (by omega)
@@ -149,6 +149,33 @@ A field word is read from the same place on both sides and decoded with the same
 where `FieldCodec.decW_eq` comes in.
 -/
 
+/-- The word index of word `i` of field `f` of a pointer that fits, as a `Nat`. -/
+theorem toNat_offU_field {k : K} (p : Ptr k) (hp : p.raw < 2 ^ 63) (f : Field k) (i : Nat)
+    (hi : index f + i ≤ width K) :
+    (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64 + i.toUInt64).toNat =
+      Model.off (K := K) p.raw (index f + i) ∧ Model.off (K := K) p.raw (index f + i) < 2 ^ 60 ∧
+    (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat =
+      Model.off (K := K) p.raw (index f) := by
+  have hraw : (p.raw.toUInt64).toNat = p.raw := Impl.toNat_toUInt64 p (Impl.fitsW_of_lt p hp)
+  have hw := width_lt (K := K)
+  have hidx : ((index f).toUInt64).toNat = index f := by
+    simp [Nat.mod_eq_of_lt (show index f < 2 ^ 64 by omega)]
+  have hoff : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat =
+      Model.off (K := K) p.raw (index f) := by
+    rw [toNat_offU (by rw [hraw]; exact hp) (by rw [hidx]; omega), hraw, hidx]
+  have hlt : Model.off (K := K) p.raw (index f + i) < 2 ^ 60 := by
+    unfold Model.off slotOf
+    have hprod : p.raw / 1048576 * width K < 2 ^ 59 :=
+      Nat.lt_of_lt_of_le
+        (Nat.mul_lt_mul_of_lt_of_lt (show p.raw / 1048576 < 2 ^ 43 by omega) hw) (by omega)
+    omega
+  refine ⟨?_, hlt, hoff⟩
+  have hi64 : i < 2 ^ 64 := by omega
+  have h64 : Model.off (K := K) p.raw (index f) + i < 2 ^ 64 := by rw [Model.off_add]; omega
+  simp only [UInt64.toNat_add, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hi64, hoff,
+    Model.off_add]
+  exact Nat.mod_eq_of_lt (by omega)
+
 theorem get_eq {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f : Field k) :
     s.get p f = m.get p f := by
   have halive : s.alive p = m.alive p := alive_eq R p
@@ -159,32 +186,20 @@ theorem get_eq {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f :
     show (if Model.alive m p then _ else _) = _
     rw [show Model.alive m p = false from dead_of_large R p hp]
     simp
-  have hraw : (p.raw.toUInt64).toNat = p.raw := Impl.toNat_toUInt64 p (Impl.fitsW_of_lt p hp)
-  have hidx : ((index f).toUInt64).toNat = index f := by
-    have := index_lt (K := K) f
-    have := width_lt (K := K)
-    simp [Nat.mod_eq_of_lt (show index f < 2 ^ 64 by omega)]
-  have hoff : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat =
-      Model.off (K := K) p.raw (index f) := by
-    rw [toNat_offU (by rw [hraw]; exact hp) (by rw [hidx]; exact index_lt f), hraw, hidx]
-  have hlt : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat < 2 ^ 60 := by
-    rw [hoff]
-    unfold Model.off slotOf
-    have hw := width_lt (K := K)
-    have hi := index_lt (K := K) f
-    have hprod : p.raw / 1048576 * width K < 2 ^ 59 :=
-      Nat.lt_of_lt_of_le
-        (Nat.mul_lt_mul_of_lt_of_lt (show p.raw / 1048576 < 2 ^ 43 by omega) hw) (by omega)
-    omega
-  have hword := R.fld _ hlt
-  rw [hoff] at hword
+  have hwords : (fun i => (Impl.readF (K := K) s.fld p.raw.toUInt64 f i).toNat) =
+      m.readF p.raw f := by
+    funext i
+    obtain ⟨he, hlt, -⟩ := toNat_offU_field p hp f i (Nat.le_of_lt (Model.index_add_lt f i))
+    simp only [Impl.readF, Model.readF]
+    rw [← he] at hlt
+    rw [R.fld _ hlt, he]
   unfold Impl.get Model.get
   rw [halive]
   show (if Model.alive m p then _ else _) = _
   unfold Model.alive
   cases m.aliveRaw (kindIdx k) p.raw
   · simp
-  · simp only [ite_true, FieldCodec.decW_eq, hword]
+  · simp only [ite_true, FieldCodec.decW_eq, hwords]
 
 /-! ## Writing a field
 
@@ -221,12 +236,8 @@ theorem empty_rel : Rel (Model.empty (K := K)) (Impl.empty (K := K)) where
 
 /-! ## Writing a field -/
 
-/-- `wrW` keeps the array's size a multiple of eight. -/
-theorem size_wrW (b : ByteArray) (i w : UInt64) : (wrW b i w).size % 8 = b.size % 8 := by
-  simp [wrW, write64]
-
 theorem set_rel {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f : Field k)
-    (v : Ty f) (hv : (codec f).enc v < 2 ^ 64) : Rel (m.set p f v) (s.set p f v) := by
+    (v : Ty f) (hv : ∀ i, (codec f).encN v i < 2 ^ 64) : Rel (m.set p f v) (s.set p f v) := by
   have halive : s.alive p = m.alive p := alive_eq R p
   by_cases hp : p.raw < 2 ^ 63
   case neg =>
@@ -235,62 +246,53 @@ theorem set_rel {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f 
     show Rel (if Model.alive m p then _ else _) (if Model.alive m p then _ else _)
     rw [show Model.alive m p = false from dead_of_large R p hp]
     simpa using R
-  have hraw : (p.raw.toUInt64).toNat = p.raw := Impl.toNat_toUInt64 p (Impl.fitsW_of_lt p hp)
-  have hidx : ((index f).toUInt64).toNat = index f := by
-    have := index_lt (K := K) f
-    have := width_lt (K := K)
-    simp [Nat.mod_eq_of_lt (show index f < 2 ^ 64 by omega)]
-  have hoff : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat =
-      Model.off (K := K) p.raw (index f) := by
-    rw [toNat_offU (by rw [hraw]; exact hp) (by rw [hidx]; exact index_lt f), hraw, hidx]
-  have hofflt : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat < 2 ^ 60 := by
-    rw [hoff]
-    unfold Model.off slotOf
-    have hw := width_lt (K := K)
-    have hi := index_lt (K := K) f
-    have hprod : p.raw / 1048576 * width K < 2 ^ 59 :=
-      Nat.lt_of_lt_of_le
-        (Nat.mul_lt_mul_of_lt_of_lt (show p.raw / 1048576 < 2 ^ 43 by omega) hw) (by omega)
-    omega
+  have hfit := index_fit (K := K) f
+  obtain ⟨-, -, hoff0⟩ := toNat_offU_field p hp f 0 (by omega)
   unfold Impl.set Model.set
   rw [halive]
   show Rel (if Model.alive m p then _ else _) (if Model.alive m p then _ else _)
   unfold Model.alive
   cases hal : m.aliveRaw (kindIdx k) p.raw
   · simpa using R
-  · -- Both sides write the same word at the same index.
+  · -- Both sides write the same words at the same indices.
     simp only [ite_true]
-    -- The written word is inside the array: the slot is in use, so its last word is too.
+    -- The written words are inside the array: the slot is in use, so its last word is too.
     have hslot : slotOf p.raw < m.next := (Model.aliveRaw_iff.mp hal).1
-    have hcap : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat < capW s.fld := by
-      have hi := index_lt (K := K) f
+    have hcap : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat + (codec f).words ≤
+        capW s.fld := by
       have : (slotOf p.raw + 1) * width K ≤ m.next * width K :=
         Nat.mul_le_mul_right _ hslot
-      rw [hoff]
+      rw [hoff0]
       unfold Model.off
       have := R.fld_cap
       rw [Nat.succ_mul] at *
       omega
-    have hword : ((codec f).encW v).toNat = (codec f).enc v := (codec f).encW_eq v hv
+    have hlim : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat + (codec f).words <
+        2 ^ 61 := by
+      rw [hoff0]; unfold Model.off slotOf
+      have hw := width_lt (K := K)
+      have hprod : p.raw / 1048576 * width K < 2 ^ 59 :=
+        Nat.lt_of_lt_of_le
+          (Nat.mul_lt_mul_of_lt_of_lt (show p.raw / 1048576 < 2 ^ 43 by omega) hw) (by omega)
+      omega
     refine ⟨?_, R.limit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · simp only [Impl.next_setW, Model.next_setW]; exact R.next
     · intro i hi; simp only [Impl.hdr_setW, Model.hdr_setW]; exact R.hdr_live i hi
     · intro i hi; simp only [Impl.hdr_setW, Model.hdr_setW]; exact R.hdr_dead i hi
     · intro o ho
       simp only [Impl.fld_setW, Model.fld_setW]
-      rw [rdW_wrW _ _ R.fld_whole (by omega) (by omega), NatMem.read_write]
-      by_cases he : Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64 = o
-      · subst he
-        rw [ite_eq_left ⟨rfl, hcap⟩, ite_eq_left (by rw [← hoff])]
-        exact hword
-      · have hne : Model.off (K := K) p.raw (index f) ≠ o.toNat := by
-          rw [← hoff]; exact fun e => he (UInt64.toNat_inj.mp e)
-        rw [ite_eq_right (fun c => he c.1), ite_eq_right hne]
+      rw [rdW_wrWs _ _ _ _ R.fld_whole hcap hlim o (by omega), NatMem.read_writeN]
+      by_cases hin : (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat ≤ o.toNat ∧
+          o.toNat < (Impl.offU (K := K) p.raw.toUInt64 (index f).toUInt64).toNat + (codec f).words
+      · rw [dite_eq_left hin, dite_eq_left (by rw [← hoff0]; exact hin),
+          (codec f).encW_eq v _ (hv _)]
+        congr 1; apply Fin.ext; simp only [hoff0]
+      · rw [dite_eq_right hin, dite_eq_right (by rw [← hoff0]; exact hin)]
         exact R.fld o ho
     · simp only [Impl.hdr_setW]; exact R.hdr_whole
-    · simp only [Impl.fld_setW, size_wrW]; exact R.fld_whole
+    · simp only [Impl.fld_setW, size_wrWs]; exact R.fld_whole
     · simp only [Impl.hdr_setW, Model.next_setW]; exact R.hdr_cap
-    · simp only [Impl.fld_setW, Model.next_setW, capW_wrW]; exact R.fld_cap
+    · simp only [Impl.fld_setW, Model.next_setW, capW_wrWs]; exact R.fld_cap
     · simp only [Impl.hdr_setW, Impl.freeHead_setW, Model.freeList_setW]; exact R.chain
 
 end Bytestore

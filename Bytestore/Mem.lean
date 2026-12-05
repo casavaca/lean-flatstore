@@ -288,6 +288,88 @@ theorem capW_le_growW (b : ByteArray) (n : Nat) : capW b ≤ capW (growW b n) :=
   · exact Nat.le_refl _
   · simp only [capW, ByteArray.markLinear_eq, size_extendZeros]; omega
 
+/-! ## The words of one field -/
+
+/-- `wrW` keeps the array's size a multiple of eight. -/
+theorem size_wrW (b : ByteArray) (i w : UInt64) : (wrW b i w).size % 8 = b.size % 8 := by
+  simp [wrW, write64]
+
+/-- Write `ws i` at word `o + i` for every `i` from `j` up to `n`. -/
+@[specialize] def wrWsFrom (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) (j : Nat) :
+    ByteArray :=
+  if h : j < n then wrWsFrom (wrW b (o + j.toUInt64) (ws ⟨j, h⟩)) o n ws (j + 1) else b
+termination_by n - j
+
+/-- Write `ws i` at word `o + i` for every `i < n`: the words of one field. A field of one word is
+a single store. -/
+@[inline] def wrWs (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) : ByteArray :=
+  if h : n = 1 then wrW b o (ws ⟨0, by omega⟩) else wrWsFrom b o n ws 0
+
+theorem wrWs_eq (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    wrWs b o n ws = wrWsFrom b o n ws 0 := by
+  unfold wrWs
+  split
+  · rename_i h; subst h
+    rw [wrWsFrom, dite_eq_left (by omega), wrWsFrom, dite_eq_right (by omega)]
+    simp
+  · rfl
+
+theorem capW_wrWsFrom (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) (j : Nat) :
+    capW (wrWsFrom b o n ws j) = capW b := by
+  induction h : n - j generalizing b j with
+  | zero => rw [wrWsFrom, dite_eq_right (by omega)]
+  | succ d ih => rw [wrWsFrom, dite_eq_left (by omega), ih _ (j + 1) (by omega), capW_wrW]
+
+theorem size_wrWsFrom (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) (j : Nat) :
+    (wrWsFrom b o n ws j).size % 8 = b.size % 8 := by
+  induction h : n - j generalizing b j with
+  | zero => rw [wrWsFrom, dite_eq_right (by omega)]
+  | succ d ih => rw [wrWsFrom, dite_eq_left (by omega), ih _ (j + 1) (by omega), size_wrW]
+
+/-- Reading a word after writing the words of a field. -/
+theorem rdW_wrWsFrom (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) (j : Nat)
+    (hb : b.size % 8 = 0) (hcap : o.toNat + n ≤ capW b) (ho : o.toNat + n < 2 ^ 61) (x : UInt64)
+    (hx : x.toNat < 2 ^ 61) :
+    rdW (wrWsFrom b o n ws j) x =
+      if h : o.toNat + j ≤ x.toNat ∧ x.toNat < o.toNat + n then ws ⟨x.toNat - o.toNat, by omega⟩
+      else rdW b x := by
+  induction h : n - j generalizing b j with
+  | zero => rw [wrWsFrom, dite_eq_right (by omega), dite_eq_right (by omega)]
+  | succ d ih =>
+    rw [wrWsFrom, dite_eq_left (by omega)]
+    have hoj : (o + j.toUInt64).toNat = o.toNat + j := by
+      have : j < 2 ^ 64 := by omega
+      simp only [UInt64.toNat_add, Nat.toUInt64_eq, UInt64.toNat_ofNat']
+      rw [Nat.mod_eq_of_lt this]; omega
+    have hb' : (wrW b (o + j.toUInt64) (ws ⟨j, by omega⟩)).size % 8 = 0 := by rw [size_wrW]; exact hb
+    rw [ih _ (j + 1) hb' (by rw [capW_wrW]; exact hcap) (by omega)]
+    rw [rdW_wrW _ _ hb (by omega) hx, hoj]
+    by_cases h1 : o.toNat + (j + 1) ≤ x.toNat ∧ x.toNat < o.toNat + n
+    · rw [dite_eq_left h1, dite_eq_left (by omega)]
+    · rw [dite_eq_right h1]
+      by_cases h2 : x.toNat = o.toNat + j
+      · have hxe : o + j.toUInt64 = x := UInt64.toNat_inj.mp (by rw [hoj, h2])
+        rw [ite_eq_left ⟨hxe, by omega⟩, dite_eq_left (by omega)]
+        congr 1; ext; simp; omega
+      · rw [ite_eq_right (fun c => h2 (by rw [← c.1, hoj])), dite_eq_right (by omega)]
+
+theorem rdW_wrWs (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64)
+    (hb : b.size % 8 = 0) (hcap : o.toNat + n ≤ capW b) (ho : o.toNat + n < 2 ^ 61) (x : UInt64)
+    (hx : x.toNat < 2 ^ 61) :
+    rdW (wrWs b o n ws) x =
+      if h : o.toNat ≤ x.toNat ∧ x.toNat < o.toNat + n then ws ⟨x.toNat - o.toNat, by omega⟩
+      else rdW b x := by
+  rw [wrWs_eq, rdW_wrWsFrom _ _ _ _ _ hb hcap ho x hx]
+  simp only [Nat.add_zero]
+
+theorem capW_wrWs (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    capW (wrWs b o n ws) = capW b := by
+  rw [wrWs_eq, capW_wrWsFrom]
+
+theorem size_wrWs (b : ByteArray) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (wrWs b o n ws).size % 8 = b.size % 8 := by
+  rw [wrWs_eq, size_wrWsFrom]
+
 /-! ## Unbounded words, for the model -/
 
 /-- Words indexed by `Nat`, each a `Nat`; missing words read as `0`. -/
@@ -302,6 +384,25 @@ namespace NatMem
 theorem read_write (m : NatMem) (i w j : Nat) :
     (m.write i w).read j = if i = j then w else m.read j := by
   simp only [read, write, Std.HashMap.getD_insert, beq_iff_eq]
+
+/-- Write `ws i` at word `o + i` for every `i < n`: the words of one field. -/
+def writeN (m : NatMem) (o : Nat) : (n : Nat) → (Fin n → Nat) → NatMem
+  | 0, _ => m
+  | n + 1, ws => (m.writeN o n fun i => ws i.castSucc).write (o + n) (ws (Fin.last n))
+
+theorem read_writeN (m : NatMem) (o n : Nat) (ws : Fin n → Nat) (j : Nat) :
+    (m.writeN o n ws).read j =
+      if h : o ≤ j ∧ j < o + n then ws ⟨j - o, by omega⟩ else m.read j := by
+  induction n with
+  | zero => simp [writeN]; omega
+  | succ n ih =>
+    rw [writeN, read_write, ih]
+    by_cases h1 : o + n = j
+    · subst h1; rw [ite_eq_left rfl, dite_eq_left (by omega)]; congr 1; ext; simp
+    · rw [ite_eq_right h1]
+      by_cases h2 : o ≤ j ∧ j < o + n
+      · rw [dite_eq_left h2, dite_eq_left (by omega)]; rfl
+      · rw [dite_eq_right h2, dite_eq_right (by omega)]
 
 @[simp] theorem read_empty (j : Nat) : ({} : NatMem).read j = 0 := by
   simp [read]

@@ -4,49 +4,51 @@ import Bytestore.Codec
 # Schemas and pointers
 
 A schema lists the kinds of objects and, for each kind, its fields and their types. Every field
-type has a `Codec`, so a field is one word.
+type has a `Codec`, which fixes how many words the field takes.
 -/
 
 namespace Bytestore
 
 /-! ## What a field codec is inside the library
 
-`Schema` asks for a `FieldCodec`, which has both levels: the `Nat` encoding the model stores and
-the `UInt64` encoding the byte implementation stores, and says they agree below `2^64`. Its
-constructor is private, and the only ways to get one are the two instances below: from a user's
-`Codec`, where `wide` is `false` and the `Nat` encoding is the word; and for a pointer type, where
-`wide` is `true` because a pointer is an unbounded `Nat`. So a user cannot claim a lossy encoding
-by writing `wide := true` themselves.
+`Schema` asks for a `FieldCodec`, which has both levels: the `Nat` words the model stores and the
+`UInt64` words the byte implementation stores, and says they agree below `2^64`. Its constructor
+is private, and the only ways to get one are the instances below: from a user's `Codec`, where
+`wide` is `false` and each `Nat` word is the word itself; and for a pointer type, where `wide` is
+`true` because a pointer is an unbounded `Nat`. So a user cannot claim a lossy encoding by writing
+`wide := true` themselves.
 -/
 
-/-- A field codec: the model's `Nat` encoding, the implementation's `UInt64` encoding, and the
-agreement between them. `wide` says the `Nat` encoding can reach `2^64`, which only a pointer
-does. -/
+/-- A field codec: the number of words, the model's `Nat` words, the implementation's `UInt64`
+words, and the agreement between them. `wide` says a `Nat` word can reach `2^64`, which only a
+pointer's does. -/
 class FieldCodec (α : Type) where
   private mk ::
-  enc : α → Nat
-  dec : Nat → α
-  dec_enc : ∀ a, dec (enc a) = a
-  encW : α → UInt64
-  decW : UInt64 → α
+  words : Nat
+  encN : α → Fin words → Nat
+  decN : (Fin words → Nat) → α
+  decN_encN : ∀ a, decN (encN a) = a
+  encW : α → Fin words → UInt64
+  decW : (Fin words → UInt64) → α
   wide : Bool
-  enc_lt : wide = false → ∀ a, enc a < 2 ^ 64
-  encW_eq : ∀ a, enc a < 2 ^ 64 → (encW a).toNat = enc a
-  decW_eq : ∀ w, decW w = dec w.toNat
+  encN_lt : wide = false → ∀ a i, encN a i < 2 ^ 64
+  encW_eq : ∀ a i, encN a i < 2 ^ 64 → (encW a i).toNat = encN a i
+  decW_eq : ∀ ws, decW ws = decN fun i => (ws i).toNat
 
-attribute [simp] FieldCodec.dec_enc
+attribute [simp] FieldCodec.decN_encN
 
-/-- A user's codec is a field codec whose `Nat` encoding is the word. -/
-instance (priority := low) {α : Type} [Codec α] : FieldCodec α where
-  enc a := (Codec.encW a).toNat
-  dec n := Codec.decW n.toUInt64
-  dec_enc a := by simp
+/-- A user's codec is a field codec whose `Nat` words are the words. -/
+instance (priority := low) {α : Type} {n : Nat} [Codec α n] : FieldCodec α where
+  words := n
+  encN a i := (Codec.encW a i).toNat
+  decN ns := Codec.decW fun i => (ns i).toUInt64
+  decN_encN a := by simp
   encW := Codec.encW
   decW := Codec.decW
   wide := false
-  enc_lt _ a := (Codec.encW a).toNat_lt
-  encW_eq _ _ := rfl
-  decW_eq w := by simp
+  encN_lt _ a i := (Codec.encW a i).toNat_lt
+  encW_eq _ _ _ := rfl
+  decW_eq ws := by simp
 
 class Schema (K : Type) where
   Field : K → Type
@@ -59,14 +61,17 @@ class Schema (K : Type) where
   /-- The number of words in a slot: every kind's fields fit in it. -/
   width : Nat
   width_lt : width < 2 ^ 16
-  /-- The word of the slot that a field lives in. -/
+  codec : {k : K} → (f : Field k) → FieldCodec (Ty f)
+  /-- The first word of the slot that a field lives in; it takes `(codec f).words` words. -/
   index : {k : K} → Field k → Nat
-  index_lt : ∀ {k} (f : Field k), index f < width
+  index_fit : ∀ {k} (f : Field k), index f + (codec f).words ≤ width
   index_inj : ∀ {k} {f g : Field k}, index f = index g → f = g
+  /-- The words of two fields of a kind do not overlap. -/
+  index_disj : ∀ {k} {f g : Field k}, f ≠ g →
+    index f + (codec f).words ≤ index g ∨ index g + (codec g).words ≤ index f
   /-- Every field of a kind, so that `alloc` can initialize them all. -/
   fields : (k : K) → List (Field k)
   mem_fields : ∀ {k} (f : Field k), f ∈ fields k
-  codec : {k : K} → (f : Field k) → FieldCodec (Ty f)
   /-- What a dead pointer reads. -/
   dflt : {k : K} → (f : Field k) → Ty f
 
@@ -97,14 +102,15 @@ pointer from the one written. `alloc` returns no such pointer before the slot li
 @[inline] def Ptr.ofWord {K : Type} {k : K} (w : UInt64) : Ptr k := ⟨w.toNat⟩
 
 instance {K : Type} {k : K} : FieldCodec (Ptr k) where
-  enc p := p.raw
-  dec n := ⟨n⟩
-  dec_enc _ := rfl
-  encW p := ptrWord p.raw
-  decW w := ⟨w.toNat⟩
+  words := 1
+  encN p _ := p.raw
+  decN ns := ⟨ns 0⟩
+  decN_encN _ := rfl
+  encW p _ := ptrWord p.raw
+  decW ws := ⟨(ws 0).toNat⟩
   wide := true
-  enc_lt h := nomatch h
-  encW_eq p h := by simp [ptrWord, Nat.mod_eq_of_lt h]
+  encN_lt h := nomatch h
+  encW_eq p _ h := by simp [ptrWord, Nat.mod_eq_of_lt h]
   decW_eq _ := rfl
 
 /-- A pointer field that can be absent. `nil` is `0`, which is never a live pointer. -/
@@ -128,14 +134,15 @@ variable {K : Type} {k : K}
 end PtrN
 
 instance {K : Type} {k : K} : FieldCodec (PtrN k) where
-  enc q := q.raw
-  dec n := ⟨n⟩
-  dec_enc _ := rfl
-  encW q := ptrWord q.raw
-  decW w := ⟨w.toNat⟩
+  words := 1
+  encN q _ := q.raw
+  decN ns := ⟨ns 0⟩
+  decN_encN _ := rfl
+  encW q _ := ptrWord q.raw
+  decW ws := ⟨(ws 0).toNat⟩
   wide := true
-  enc_lt h := nomatch h
-  encW_eq q h := by simp [ptrWord, Nat.mod_eq_of_lt h]
+  encN_lt h := nomatch h
+  encW_eq q _ h := by simp [ptrWord, Nat.mod_eq_of_lt h]
   decW_eq _ := rfl
 
 open Schema

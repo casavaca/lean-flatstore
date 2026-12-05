@@ -53,19 +53,25 @@ def empty : Model K :=
 
 @[inline] def alive (m : Model K) {k : K} (p : Ptr k) : Bool := m.aliveRaw (kindIdx k) p.raw
 
+/-- The words of field `f` of the object at `r`. -/
+@[inline] def readF (m : Model K) (r : Nat) {k : K} (f : Field k) : Fin (codec f).words → Nat :=
+  fun i => m.fld.read (off (K := K) r (index f + i))
+
 @[inline] def get (m : Model K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if m.alive p then (codec f).dec (m.fld.read (off (K := K) p.raw (index f))) else dflt f
+  if m.alive p then (codec f).decN (m.readF p.raw f) else dflt f
 
 /-- `get` for a pointer known to be alive. -/
 @[inline] def getA (m : Model K) {k : K} (p : Ptr k) (f : Field k) (_ : m.alive p) : Ty f :=
-  (codec f).dec (m.fld.read (off (K := K) p.raw (index f)))
+  (codec f).decN (m.readF p.raw f)
 
-@[inline] def setW (m : Model K) (o w : Nat) : Model K :=
+/-- Write `n` words from word `o` on. -/
+@[inline] def setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) : Model K :=
   match m with
-  | ⟨hdr, fld, next, free, inv⟩ => ⟨hdr, fld.write o w, next, free, inv⟩
+  | ⟨hdr, fld, next, free, inv⟩ => ⟨hdr, fld.writeN o n ws, next, free, inv⟩
 
 @[inline] def set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Model K :=
-  if m.alive p then m.setW (off (K := K) p.raw (index f)) ((codec f).enc v) else m
+  if m.alive p then m.setW (off (K := K) p.raw (index f)) (codec f).words ((codec f).encN v)
+  else m
 
 theorem inv_reuse {hdr : NatMem} {next i : Nat} {rest : List Nat} (I : Inv hdr next (i :: rest))
     {kd : Nat} (hk : kd < 2 ^ 31) :
@@ -110,7 +116,9 @@ pointer. -/
 def initFields (m : Model K) (r : Nat) {k : K} (init : (f : Field k) → Ty f) :
     List (Field k) → Model K
   | [] => m
-  | f :: fs => (m.setW (off (K := K) r (index f)) ((codec f).enc (init f))).initFields r init fs
+  | f :: fs =>
+    (m.setW (off (K := K) r (index f)) (codec f).words ((codec f).encN (init f))).initFields r
+      init fs
 
 @[inline] def alloc (m : Model K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Model K :=
   let (r, m') := m.claim k
@@ -168,15 +176,47 @@ def Freed (m : Model K) (r : Nat) : Prop :=
 
 /-! ## Lemmas -/
 
-@[simp] theorem hdr_setW (m : Model K) (o w : Nat) : (m.setW o w).hdr = m.hdr := by cases m; rfl
-@[simp] theorem next_setW (m : Model K) (o w : Nat) : (m.setW o w).next = m.next := by cases m; rfl
-@[simp] theorem fld_setW (m : Model K) (o w : Nat) : (m.setW o w).fld = m.fld.write o w := by
-  cases m; rfl
-@[simp] theorem freeList_setW (m : Model K) (o w : Nat) : (m.setW o w).freeList = m.freeList := by
-  cases m; rfl
+@[simp] theorem hdr_setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) : (m.setW o n ws).hdr = m.hdr :=
+  by cases m; rfl
+@[simp] theorem next_setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) :
+    (m.setW o n ws).next = m.next := by cases m; rfl
+@[simp] theorem fld_setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) :
+    (m.setW o n ws).fld = m.fld.writeN o n ws := by cases m; rfl
+@[simp] theorem freeList_setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) :
+    (m.setW o n ws).freeList = m.freeList := by cases m; rfl
 
-@[simp] theorem aliveRaw_setW (m : Model K) (o w kd r : Nat) :
-    (m.setW o w).aliveRaw kd r = m.aliveRaw kd r := by simp [aliveRaw]
+@[simp] theorem aliveRaw_setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) (kd r : Nat) :
+    (m.setW o n ws).aliveRaw kd r = m.aliveRaw kd r := by simp [aliveRaw]
+
+/-- Write one word. -/
+@[inline] def setW1 (m : Model K) (o w : Nat) : Model K :=
+  match m with
+  | ⟨hdr, fld, next, free, inv⟩ => ⟨hdr, fld.write o w, next, free, inv⟩
+
+@[simp] theorem hdr_setW1 (m : Model K) (o w : Nat) : (m.setW1 o w).hdr = m.hdr := by cases m; rfl
+@[simp] theorem next_setW1 (m : Model K) (o w : Nat) : (m.setW1 o w).next = m.next := by
+  cases m; rfl
+@[simp] theorem fld_setW1 (m : Model K) (o w : Nat) : (m.setW1 o w).fld = m.fld.write o w := by
+  cases m; rfl
+@[simp] theorem freeList_setW1 (m : Model K) (o w : Nat) :
+    (m.setW1 o w).freeList = m.freeList := by cases m; rfl
+@[simp] theorem aliveRaw_setW1 (m : Model K) (o w kd r : Nat) :
+    (m.setW1 o w).aliveRaw kd r = m.aliveRaw kd r := by simp [aliveRaw]
+
+theorem off_add (r j i : Nat) : off (K := K) r j + i = off (K := K) r (j + i) := by
+  unfold off; omega
+
+/-- A word of a field is a word of the slot. -/
+theorem index_add_lt {k : K} (f : Field k) (i : Fin (codec f).words) : index f + i < width K := by
+  have := index_fit f; omega
+
+/-- Two words of two fields of one object coincide only if they are the same word of the same
+field. -/
+theorem word_eq {k : K} {f g : Field k} {i j : Nat} (hi : i < (codec f).words)
+    (hj : j < (codec g).words) (h : index f + i = index g + j) : f = g ∧ i = j := by
+  by_cases hfg : f = g
+  · subst hfg; exact ⟨rfl, by omega⟩
+  · rcases index_disj hfg with e | e <;> omega
 
 @[simp] theorem hdr_initFields (m : Model K) (r : Nat) {k : K} (init : (f : Field k) → Ty f)
     (fs : List (Field k)) : (m.initFields r init fs).hdr = m.hdr := by
@@ -206,18 +246,23 @@ theorem off_inj {r r' j j' : Nat} (hj : j < width K) (hj' : j' < width K)
     rw [Nat.succ_mul] at this; omega
 
 theorem read_initFields_other (m : Model K) (r : Nat) {k : K} (init : (f : Field k) → Ty f)
-    (fs : List (Field k)) (o : Nat) (h : ∀ f ∈ fs, off (K := K) r (index f) ≠ o) :
+    (fs : List (Field k)) (o : Nat)
+    (h : ∀ f ∈ fs, ∀ i < (codec f).words, off (K := K) r (index f + i) ≠ o) :
     (m.initFields r init fs).fld.read o = m.fld.read o := by
   induction fs generalizing m with
   | nil => rfl
   | cons f fs ih =>
     simp only [initFields]
-    rw [ih _ (fun g hg => h g (List.mem_cons_of_mem _ hg)), fld_setW, NatMem.read_write,
-      ite_eq_right (h f List.mem_cons_self)]
+    rw [ih _ (fun g hg => h g (List.mem_cons_of_mem _ hg)), fld_setW, NatMem.read_writeN,
+      dite_eq_right]
+    intro c
+    exact h f List.mem_cons_self (o - off (K := K) r (index f)) (by omega)
+      (by rw [← off_add]; omega)
 
 theorem read_initFields_self (m : Model K) (r : Nat) {k : K} (init : (f : Field k) → Ty f)
-    (fs : List (Field k)) (f : Field k) (hf : f ∈ fs) :
-    (m.initFields r init fs).fld.read (off (K := K) r (index f)) = (codec f).enc (init f) := by
+    (fs : List (Field k)) (f : Field k) (hf : f ∈ fs) (i : Fin (codec f).words) :
+    (m.initFields r init fs).fld.read (off (K := K) r (index f + i)) =
+      (codec f).encN (init f) i := by
   induction fs generalizing m with
   | nil => simp at hf
   | cons g fs ih =>
@@ -229,10 +274,11 @@ theorem read_initFields_self (m : Model K) (r : Nat) {k : K} (init : (f : Field 
         · exact e.symm
         · exact absurd e hm
       subst hgf
-      rw [read_initFields_other _ _ _ _ _ (fun f' hf' e => hm (by
-        have := (off_inj (K := K) (index_lt f') (index_lt g) e).2
-        exact index_inj this ▸ hf'))]
-      rw [fld_setW, NatMem.read_write, ite_eq_left rfl]
+      rw [read_initFields_other _ _ _ _ _ (fun f' hf' j hj e => hm (by
+        have := (off_inj (K := K) (index_add_lt f' ⟨j, hj⟩) (index_add_lt g i) e).2
+        exact (word_eq hj i.isLt this).1 ▸ hf'))]
+      rw [fld_setW, NatMem.read_writeN, dite_eq_left (by rw [← off_add]; omega)]
+      congr 1; apply Fin.ext; simp only; unfold off; omega
 
 /-- Two live pointers to the same slot are the same pointer, of the same kind. -/
 theorem alive_unique {m : Model K} {kd kd' r r' : Nat} (hk : kd < 2 ^ 31) (hk' : kd' < 2 ^ 31)
@@ -310,7 +356,14 @@ theorem claim_spec (m : Model K) (k : K) :
 theorem get_set_self (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (h : m.alive p = true) : (m.set p f v).get p f = v := by
   simp only [alive] at h
-  simp [get, set, alive, h, NatMem.read_write]
+  simp only [get, set, alive, h, ite_true, aliveRaw_setW]
+  have : (m.setW (off (K := K) p.raw (index f)) (codec f).words ((codec f).encN v)).readF p.raw f =
+      (codec f).encN v := by
+    funext i
+    simp only [readF, fld_setW, NatMem.read_writeN]
+    rw [dite_eq_left (by rw [← off_add]; omega)]
+    congr 1; apply Fin.ext; simp only; unfold off; omega
+  rw [this, (codec f).decN_encN]
 
 theorem get_set_other (m : Model K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k)
     (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g) : (m.set p f v).get q g = m.get q g := by
@@ -320,11 +373,21 @@ theorem get_set_other (m : Model K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fie
     unfold get alive
     rw [aliveRaw_setW]
     by_cases hq : m.aliveRaw (kindIdx k') q.raw = true
-    · rw [ite_eq_left hq, ite_eq_left hq, fld_setW, NatMem.read_write, ite_eq_right]
-      intro e
-      obtain ⟨hsl, hj⟩ := off_inj (K := K) (index_lt f) (index_lt g) e
+    · rw [ite_eq_left hq, ite_eq_left hq]
+      congr 1; funext j
+      simp only [readF, fld_setW, NatMem.read_writeN]
+      rw [dite_eq_right]
+      intro c
+      have e : off (K := K) p.raw (index f + (off (K := K) q.raw (index g + j) -
+          off (K := K) p.raw (index f))) = off (K := K) q.raw (index g + j) := by
+        rw [← off_add]; omega
+      obtain ⟨hsl, hj⟩ := off_inj (K := K) (index_add_lt f ⟨_, by omega⟩) (index_add_lt g j) e
       obtain ⟨hkd, hr⟩ := alive_unique (kindIdx_lt k) (kindIdx_lt k') hp hq hsl
-      exact hne (by simp [loc, hkd, hr, hj])
+      have hk : k = k' := kindIdx_inj hkd
+      subst hk
+      have := (word_eq (by omega) j.isLt hj).1
+      subst this
+      exact hne (by simp [loc, hr])
     · simp only [hq, Bool.false_eq_true, ite_false]
   · simp only [alive, hp, Bool.false_eq_true, ite_false]
 
@@ -358,18 +421,23 @@ theorem alloc_fresh (m : Model K) (k : K) (init : (f : Field k) → Ty f) :
   · simp only [alive, aliveRaw_initFields]; exact hnew
   · exact hold _
   · intro f
-    simp only [get, alive, aliveRaw_initFields, hnew, ite_true,
-      read_initFields_self _ _ _ _ f (mem_fields f), FieldCodec.dec_enc]
+    simp only [get, alive, aliveRaw_initFields, hnew, ite_true]
+    have : ((m.claim k).2.initFields (m.claim k).1 init (fields k)).readF (m.claim k).1 f =
+        (codec f).encN (init f) := by
+      funext i; exact read_initFields_self _ _ _ _ f (mem_fields f) i
+    rw [this, (codec f).decN_encN]
   · intro k' q g hne
     have ha : (m.claim k).2.aliveRaw (kindIdx k') q.raw = m.aliveRaw (kindIdx k') q.raw :=
       hframe _ _ (kindIdx_lt k') hne
     refine ⟨by simp only [alive, aliveRaw_initFields]; exact ha, ?_⟩
     by_cases hq : m.aliveRaw (kindIdx k') q.raw = true
-    · have hfldq : ((m.claim k).2.initFields (m.claim k).1 init (fields k)).fld.read
-          (off (K := K) q.raw (index g)) = m.fld.read (off (K := K) q.raw (index g)) := by
+    · have hfldq : ((m.claim k).2.initFields (m.claim k).1 init (fields k)).readF q.raw g =
+          m.readF q.raw g := by
+        funext j
+        simp only [readF]
         rw [read_initFields_other, hfld]
-        intro f _ e
-        obtain ⟨hsl, -⟩ := off_inj (K := K) (index_lt f) (index_lt g) e
+        intro f _ i hi e
+        obtain ⟨hsl, -⟩ := off_inj (K := K) (index_add_lt f ⟨i, hi⟩) (index_add_lt g j) e
         obtain ⟨e1, e2⟩ := alive_unique (kindIdx_lt k) (kindIdx_lt k') hnew (ha.trans hq) hsl
         rcases hne with hne | hne
         · exact hne e1.symm
@@ -416,7 +484,8 @@ theorem free_dead (m : Model K) {k : K} (p : Ptr k) :
       · simp only [aliveRaw, hdr_freeAt, next_freeAt, NatMem.read_write, Ne.symm hsl, ite_false]
     refine ⟨dead, fun {k'} q g hne => ⟨frame q hne, ?_⟩⟩
     by_cases hq : m.aliveRaw (kindIdx k') q.raw = true
-    · simp only [get, alive, frame q hne, hq, ite_true, fld_freeAt]
+    · simp only [get, alive, frame q hne, hq, ite_true]
+      rfl
     · simp only [Bool.not_eq_true] at hq
       simp only [get, alive, frame q hne, hq, Bool.false_eq_true, ite_false]
   · rename_i h
@@ -473,8 +542,11 @@ theorem freed_free_self (m : Model K) {k : K} (p : Ptr k) (h : m.alive p = true)
     genH_deadHdr]
   exact ⟨hs, Or.inr ⟨trivial, deadHdr_even _⟩⟩
 
-theorem freed_setW (m : Model K) (o w : Nat) {r : Nat} (h : m.Freed r) :
-    (m.setW o w).Freed r := by simpa [Freed] using h
+theorem freed_setW (m : Model K) (o n : Nat) (ws : Fin n → Nat) {r : Nat} (h : m.Freed r) :
+    (m.setW o n ws).Freed r := by simpa [Freed] using h
+
+theorem freed_setW1 (m : Model K) (o w : Nat) {r : Nat} (h : m.Freed r) :
+    (m.setW1 o w).Freed r := by simpa [Freed] using h
 
 theorem freed_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) {r : Nat}
     (h : m.Freed r) : (m.set p f v).Freed r := by

@@ -44,3 +44,8 @@ lean_exe encbench where
 @[default_target]
 lean_exe ownfuzz where
   root := `Test.OwnFuzz
+
+/-- Kinds of different sizes and fields of several words, against the model. -/
+@[default_target]
+lean_exe shapetest where
+  root := `Test.Shapes

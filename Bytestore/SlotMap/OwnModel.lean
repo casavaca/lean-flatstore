@@ -28,7 +28,7 @@ class OwnSchema (K : Type) extends Schema K where
   oindex : {k : K} → Own k → Nat
   oindex_lt : ∀ {k : K} (o : Own k), oindex o < width
   oindex_inj : ∀ {k : K} {o o' : Own k}, oindex o = oindex o' → o = o'
-  oindex_ne : ∀ {k : K} (f : Field k) (o : Own k), index f ≠ oindex o
+  oindex_ne : ∀ {k : K} (f : Field k) (o : Own k), ∀ i < (codec f).words, index f + i ≠ oindex o
   /-- Every own field of a kind, so that `alloc` can empty them and `free` can release them. -/
   owns : (k : K) → List (Own k)
   mem_owns : ∀ {k : K} (o : Own k), o ∈ owns k
@@ -49,7 +49,7 @@ namespace Model
   m.fld.read (off (K := K) x.raw (oindex o))
 
 @[simp] theorem alive_setW (m : Model K) (o w : Nat) {k : K} (p : Ptr k) :
-    (m.setW o w).alive p = m.alive p := by simp [alive]
+    (m.setW1 o w).alive p = m.alive p := by simp [alive]
 
 theorem aliveRaw_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) (kd r : Nat) :
     (m.set p f v).aliveRaw kd r = m.aliveRaw kd r := by
@@ -106,8 +106,8 @@ theorem alloc_fld_other (m : Model K) (k : K) (init : (f : Field k) → Ty f) {k
   have hs := slot_ne_claim m k x hx
   simp only [alloc]
   rw [read_initFields_other, (claim_spec m k).2.2.2]
-  intro f _ e
-  exact hs (off_inj (K := K) (index_lt f) hj e).1.symm
+  intro f _ i hi e
+  exact hs (off_inj (K := K) (index_add_lt f ⟨i, hi⟩) hj e).1.symm
 
 theorem alloc_alive_old (m : Model K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (x : Ptr k')
     (hx : m.alive x = true) : (m.alloc k init).2.alive x = true := by
@@ -143,7 +143,7 @@ def empty : OwnModel K := ⟨Model.empty, {}⟩
 /-- Empty the own fields `os` of the slot of `r`. -/
 def clearOwns (m : Model K) (r : Nat) {k : K} : List (Own k) → Model K
   | [] => m
-  | o :: os => clearOwns (m.setW (Model.off (K := K) r (oindex o)) 0) r os
+  | o :: os => clearOwns (m.setW1 (Model.off (K := K) r (oindex o)) 0) r os
 
 /-- A new object with the given data fields, empty own fields and no owner. -/
 def alloc (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × OwnModel K :=
@@ -161,14 +161,14 @@ def owned (s : OwnModel K) {k : K} (p : Ptr k) : Bool := s.par.read (slotOf p.ra
 the field is empty. -/
 def put (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) : OwnModel K :=
   if s.m.alive n && s.m.alive c && s.par.read (slotOf c.raw) == 0 && s.m.ownW n o == 0 then
-    ⟨s.m.setW (Model.off (K := K) n.raw (oindex o)) c.raw,
+    ⟨s.m.setW1 (Model.off (K := K) n.raw (oindex o)) c.raw,
       s.par.write (slotOf c.raw) (Model.off (K := K) n.raw (oindex o) + 1)⟩
   else s
 
 /-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
 def take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) : PtrN (target o) × OwnModel K :=
   if s.m.alive n && s.m.ownW n o != 0 then
-    (⟨s.m.ownW n o⟩, ⟨s.m.setW (Model.off (K := K) n.raw (oindex o)) 0,
+    (⟨s.m.ownW n o⟩, ⟨s.m.setW1 (Model.off (K := K) n.raw (oindex o)) 0,
       s.par.write (slotOf (s.m.ownW n o)) 0⟩)
   else (.nil, s)
 
@@ -230,14 +230,14 @@ theorem same_own {m : Model K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k} {
 
 /-- A data word and an own word of live objects are different words. -/
 theorem data_ne_own {m : Model K} {k k' : K} {p : Ptr k} {x : Ptr k'} (f : Field k) (o : Own k')
-    (hp : m.alive p = true) (hx : m.alive x = true) :
-    Model.off (K := K) p.raw (index f) ≠ Model.off (K := K) x.raw (oindex o) := by
+    (i : Fin (codec f).words) (hp : m.alive p = true) (hx : m.alive x = true) :
+    Model.off (K := K) p.raw (index f + i) ≠ Model.off (K := K) x.raw (oindex o) := by
   intro h
-  obtain ⟨hs, hj⟩ := Model.off_inj (K := K) (index_lt f) (oindex_lt o) h
+  obtain ⟨hs, hj⟩ := Model.off_inj (K := K) (Model.index_add_lt f i) (oindex_lt o) h
   obtain ⟨hk, -⟩ := Model.alive_unique (kindIdx_lt k) (kindIdx_lt k') hp hx hs
   have := kindIdx_inj hk
   subst this
-  exact oindex_ne f o hj
+  exact oindex_ne f o i i.isLt hj
 
 @[simp] theorem hdr_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) :
     (clearOwns m r os).hdr = m.hdr := by
@@ -265,7 +265,7 @@ theorem read_clearOwns (m : Model K) (r : Nat) {k : K} (os : List (Own k)) (i : 
   induction os generalizing m with
   | nil => simp [clearOwns]
   | cons o os ih =>
-    simp only [clearOwns, ih, Model.fld_setW, NatMem.read_write, List.any_cons, Bool.or_eq_true,
+    simp only [clearOwns, ih, Model.fld_setW1, NatMem.read_write, List.any_cons, Bool.or_eq_true,
       beq_iff_eq]
     by_cases h1 : Model.off (K := K) r (oindex o) = i <;> by_cases h2 : (os.any fun o => Model.off (K := K) r (oindex o) == i) = true <;> simp_all
 
@@ -329,8 +329,12 @@ theorem wf_set {s : OwnModel K} (hs : s.Wf) {k : K} (p : Ptr k) (f : Field k) (v
   have key : (s.m.set p f v).ownW x o = s.m.ownW x o := by
     unfold Model.set; split
     · rename_i hp
-      simp only [Model.ownW, Model.fld_setW, NatMem.read_write]
-      rw [ite_eq_right (data_ne_own f o hp hx)]
+      simp only [Model.ownW, Model.fld_setW, NatMem.read_writeN]
+      rw [dite_eq_right]
+      intro c
+      apply data_ne_own f o ⟨Model.off (K := K) x.raw (oindex o) - Model.off (K := K) p.raw (index f),
+        by omega⟩ hp hx
+      simp only; rw [← Model.off_add]; omega
     · rfl
   rw [key, Model.aliveRaw_set]
   exact hs x o hx
@@ -345,7 +349,7 @@ theorem wf_put {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o₀ : Own k) (
     intro k' x o hx
     simp only [Model.alive_setW] at hx
     have hsx := hs x o hx
-    simp only [Model.ownW, Model.fld_setW, NatMem.read_write, Model.aliveRaw_setW] at hsx ⊢
+    simp only [Model.ownW, Model.fld_setW1, NatMem.read_write, Model.aliveRaw_setW1] at hsx ⊢
     by_cases he : Model.off (K := K) n.raw (oindex o₀) = Model.off (K := K) x.raw (oindex o)
     · -- The written field.
       rw [ite_eq_left he]
@@ -376,7 +380,7 @@ theorem wf_take {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o₀ : Own k) 
     intro k' x o hx
     simp only [Model.alive_setW] at hx
     have hsx := hs x o hx
-    simp only [Model.ownW, Model.fld_setW, NatMem.read_write, Model.aliveRaw_setW] at hsx hcA hpc ⊢
+    simp only [Model.ownW, Model.fld_setW1, NatMem.read_write, Model.aliveRaw_setW1] at hsx hcA hpc ⊢
     by_cases he : Model.off (K := K) n.raw (oindex o₀) = Model.off (K := K) x.raw (oindex o)
     · rw [ite_eq_left he]; exact Or.inl rfl
     · rw [ite_eq_right he]
@@ -566,7 +570,7 @@ theorem child_put (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (tar
     simpa [owned] using hco
   simp only [put, alive] at hn hc ⊢
   rw [ite_eq_left (by simp [hn, hc, hpc, he])]
-  simp only [child, Model.alive_setW, ite_eq_left hn, Model.ownW, Model.fld_setW,
+  simp only [child, Model.alive_setW, ite_eq_left hn, Model.ownW, Model.fld_setW1,
     NatMem.read_write, PtrN.of]
   simp
 
@@ -576,7 +580,7 @@ theorem ownW_take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (hn : s.alive
   simp only [alive] at hn
   unfold take
   split
-  · simp only [Model.ownW, Model.fld_setW, NatMem.read_write]; simp
+  · simp only [Model.ownW, Model.fld_setW1, NatMem.read_write]; simp
   · rename_i h
     simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, not_and, hn, true_implies,
       Decidable.not_not] at h
@@ -649,13 +653,13 @@ theorem freed_set (s : OwnModel K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fiel
 theorem freed_put (s : OwnModel K) {k k' : K} (p : Ptr k) (n : Ptr k') (o : Own k')
     (c : Ptr (target o)) (h : s.Freed p) : (s.put n o c).Freed p := by
   unfold put Freed; split
-  · exact s.m.freed_setW _ _ h
+  · exact s.m.freed_setW1 _ _ h
   · exact h
 
 theorem freed_take (s : OwnModel K) {k k' : K} (p : Ptr k) (n : Ptr k') (o : Own k')
     (h : s.Freed p) : (s.take n o).2.Freed p := by
   unfold take Freed; split
-  · exact s.m.freed_setW _ _ h
+  · exact s.m.freed_setW1 _ _ h
   · exact h
 
 theorem freed_free (s : OwnModel K) {k k' : K} (p : Ptr k) (q : Ptr k') (h : s.Freed p) :

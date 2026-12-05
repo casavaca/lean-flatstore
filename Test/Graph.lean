@@ -57,8 +57,10 @@ instance : Schema Kind where
   width := 3
   width_lt := by decide
   index := kIndex
-  index_lt {k} f := by cases k <;> cases f <;> decide
+  index_fit {k} f := by cases k <;> cases f <;> decide
   index_inj {k f g} h := by cases k <;> cases f <;> cases g <;> simp_all [kIndex]
+  index_disj {k f g} h := by
+    cases k <;> cases f <;> cases g <;> first | exact absurd rfl h | decide
   fields | .node => [.label, .firstEdge] | .edge => [.src, .dst, .next]
   mem_fields {k} f := by cases k <;> cases f <;> simp
   codec {k} f := match k, f with

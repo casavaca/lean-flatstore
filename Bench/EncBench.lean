@@ -14,8 +14,11 @@ instance : Schema K1 where
   width := 2
   width_lt := by decide
   index {k} f := match k, f with | .a, f => f.val
-  index_lt {k} f := by cases k; exact f.isLt
+  index_fit {k} f := by cases k; show f.val + 1 ≤ 2; omega
   index_inj {k f g} h := by cases k; exact Fin.ext h
+  index_disj {k f g} h := by
+    cases k; have : f.val ≠ g.val := fun e => h (Fin.ext e)
+    show f.val + 1 ≤ g.val ∨ g.val + 1 ≤ f.val; omega
   fields | .a => [0, 1]
   mem_fields {k} f := by cases k; show f ∈ [(0 : Fin 2), 1]; match f with | 0 => simp | 1 => simp
   codec {k} f := match k, f with | .a, _ => inferInstance

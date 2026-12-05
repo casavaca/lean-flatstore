@@ -42,17 +42,24 @@ computes for as long as the capacity limit is not reached.
 ### Schema
 
 A user describes the objects with a `Schema`: a type `K` of kinds, for each kind its fields, and
-for each field its type and a codec. Every field takes one word.
+for each field its type, a codec, and the first word of the slot it takes.
 
-A user's `Codec α` maps values to words and back, with a proof that decoding an encoded value
-returns it. That law makes a codec lossless: a type with more values than a word has none, so a
-field of such a type is rejected where the schema is written, and the way to store one is as
-objects with pointer fields, or in a table beside the store.
+A user's `Codec α n` stores a value in `n` words: `encW : α → Fin n → UInt64` gives the words and
+`decW : (Fin n → UInt64) → α` reads a value back, with a proof that decoding an encoded value
+returns it. `n` belongs to the instance, so it is fixed where the schema is written: the compiled
+`get` and `set` of a field read and write exactly its `n` words, a one-word field is one load or
+one store, and no array of words is built. The law makes a codec lossless: a type with more values
+than `n` words hold has no codec of `n` words, so a field of such a type is rejected where the
+schema is written, and the way to store one is as objects with pointer fields, or in a table
+beside the store.
 
-A schema asks for a `FieldCodec`, which carries both the `Nat` encoding the model stores and the
-`UInt64` encoding the implementation stores, and the proof that they agree below `2^64`. Its
-constructor is private: the only instances are the one derived from a user's `Codec`, where the
-`Nat` encoding is the word, and the library's own for pointer types, whose `Nat` encoding is
+The schema proves that every field's words fit in the slot (`index_fit`) and that the words of two
+fields of a kind do not overlap (`index_disj`).
+
+A schema asks for a `FieldCodec`, which carries both the `Nat` words the model stores and the
+`UInt64` words the implementation stores, and the proof that they agree below `2^64`. Its
+constructor is private: the only instances are the one derived from a user's `Codec`, whose `Nat`
+words are the words, and the library's own for pointer types, a single `Nat` word that is
 unbounded because a pointer is. So a user cannot declare an encoding that round-trips in the logic
 while the implementation truncates it.
 
@@ -160,11 +167,10 @@ geometrically, leaves the rest of the memory untouched, so a program faults in o
 uses. Offsets are computed in `UInt64`.
 
 Every `implemented_by` wrapper of an operation that takes a store is `@[inline]`, so `get` and
-`set` at a literal field compile to a
-read or write at a constant offset with the codec inlined. `alloc` writes the fields by walking the
-schema's field list, where the field is a variable, so it calls each codec through the schema's
-dictionary; it calls `enc`, whose `Nat` result is an unboxed scalar, rather than `encW`, whose
-`UInt64` result would be allocated on the heap.
+`set` at a literal field compile to reads or writes at constant offsets with the codec inlined.
+`alloc` writes the fields by walking the schema's field list, where the field is a variable, so it
+calls each codec through the schema's dictionary; it calls `encN`, whose `Nat` words are unboxed
+scalars below `2^63`, rather than `encW`, whose `UInt64` words would be allocated on the heap.
 
 ### Linking the implementation to the model
 
@@ -315,6 +321,8 @@ the bounds, including `UINT64_MAX` — with gcc and clang, at `-O0` and `-O3`, u
   implementation; every observation (`get`, `alive`, returned pointers) must agree. `difftest`
   covers the plain slot map, `owndiff` the ownership operations, including the owner bits and
   reads through pointers freed earlier.
+- **Shapes**: `shapetest` runs kinds of different sizes with fields of one, two and four words,
+  and reads every object through a pointer of each kind, against the model.
 - **Fuzzing the ownership operations**: `ownfuzz` runs them on arbitrary pointers out of
   everything ever allocated, dead ones included, so it covers putting an object that already has
   an owner, putting into a field that is not empty, self-ownership, cycles of owners, freeing an

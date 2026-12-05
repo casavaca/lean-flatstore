@@ -100,32 +100,38 @@ def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
 @[inline] def alive (s : Impl K) {k : K} (p : Ptr k) : Bool :=
   fitsW p && s.aliveRawU (kindIdx k) p.raw.toUInt64
 
+/-- The words of field `f` of the object whose word is `r`. -/
+@[inline] def readF (fld : ByteArray) (r : UInt64) {k : K} (f : Field k) :
+    Fin (codec f).words → UInt64 :=
+  let o := offU (K := K) r (index f).toUInt64
+  fun i => rdW fld (o + i.val.toUInt64)
+
 @[inline] def get (s : Impl K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if s.alive p then
-    (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
-  else dflt f
+  if s.alive p then (codec f).decW (readF (K := K) s.fld p.raw.toUInt64 f) else dflt f
 
 /-- `get` for a pointer known to be alive. The word is `p.raw.toUInt64` with no test: `alive`
 holds, so `p.raw` fits a word. -/
 @[inline] def getA (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (_ : s.alive p) : Ty f :=
-  (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
+  (codec f).decW (readF (K := K) s.fld p.raw.toUInt64 f)
 
-/-- Write the word at field index `o`. The record is taken apart first. -/
-@[inline] def setW (s : Impl K) (o w : UInt64) : Impl K :=
+/-- Write `n` words from field index `o` on. The record is taken apart first. -/
+@[inline] def setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) : Impl K :=
   match s with
-  | ⟨hdr, fld, next, head⟩ => ⟨hdr, wrW fld o w, next, head⟩
+  | ⟨hdr, fld, next, head⟩ => ⟨hdr, wrWs fld o n ws, next, head⟩
 
 @[inline] def set (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Impl K :=
   if s.alive p then
-    s.setW (offU (K := K) p.raw.toUInt64 (index f).toUInt64) ((codec f).encW v)
+    s.setW (offU (K := K) p.raw.toUInt64 (index f).toUInt64) (codec f).words ((codec f).encW v)
   else s
 
-@[simp] theorem hdr_setW (s : Impl K) (o w : UInt64) : (s.setW o w).hdr = s.hdr := by cases s; rfl
-@[simp] theorem fld_setW (s : Impl K) (o w : UInt64) : (s.setW o w).fld = wrW s.fld o w := by
-  cases s; rfl
-@[simp] theorem next_setW (s : Impl K) (o w : UInt64) : (s.setW o w).next = s.next := by cases s; rfl
-@[simp] theorem freeHead_setW (s : Impl K) (o w : UInt64) :
-    (s.setW o w).freeHead = s.freeHead := by cases s; rfl
+@[simp] theorem hdr_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (s.setW o n ws).hdr = s.hdr := by cases s; rfl
+@[simp] theorem fld_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (s.setW o n ws).fld = wrWs s.fld o n ws := by cases s; rfl
+@[simp] theorem next_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (s.setW o n ws).next = s.next := by cases s; rfl
+@[simp] theorem freeHead_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (s.setW o n ws).freeHead = s.freeHead := by cases s; rfl
 
 /-- Take a slot, mark it live under a new generation, and return its pointer. A slot from the
 free list carries the link to the rest of the list in its dead header. -/
@@ -152,17 +158,16 @@ wide for a word aborts rather than being truncated. -/
 /-- Write the initial field words of the slot of `r` into the field array.
 
 It works on the array rather than on the record, so that the record is not rebuilt once per
-field. It encodes with `enc`, the model's encoding, and converts: for a field whose codec comes
-from a user `Codec`, `enc` is the word's `toNat` and the two cancel, so no `Nat` is built. Going
-through `encW` instead would box the word, because the codec is reached through the schema's
-dictionary. The two encodings agree below `2^64` (`FieldCodec.encW_eq`), and `word` aborts on a
-pointer at or above `2^63`. -/
+field. It encodes with `encN`, the model's encoding, and converts: a `Nat` below `2^63` is an
+unboxed scalar, whereas going through `encW` would box each word, because the codec is reached
+through the schema's dictionary. The two encodings agree below `2^64` (`FieldCodec.encW_eq`), and
+`word` aborts on a pointer at or above `2^63`. -/
 @[specialize] def initFields (fld : ByteArray) (r : UInt64) {k : K} (init : (f : Field k) → Ty f) :
     List (Field k) → ByteArray
   | [] => fld
   | f :: fs =>
-    initFields (wrW fld (offU (K := K) r (index f).toUInt64) (word f ((codec f).enc (init f))))
-      r init fs
+    initFields (wrWs fld (offU (K := K) r (index f).toUInt64) (codec f).words
+      fun i => word f ((codec f).encN (init f) i)) r init fs
 
 @[inline] def alloc (s : Impl K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Impl K :=
   match s.claim k with
