@@ -753,7 +753,7 @@ where the operation says it does.
 
 /-- A data write touches no own word. -/
 @[simp] theorem child_set (s : OwnModel K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
-    (x : Ptr k') (o : Own k') (hp : s.alive p) (hx : s.alive x) :
+    (x : Ptr k') (o : Own k') (hp : s.alive p) :
     (s.set p f v).child x o = s.child x o := by
   simp only [child, set, Model.alive_set]
   cases hax : s.m.alive x
@@ -778,7 +778,7 @@ where the operation says it does.
 
 /-- `put` fills one own field; every other own field of a live object reads as before. -/
 theorem child_put_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
-    (c : Ptr (target o₀)) (x : Ptr k') (o : Own k') (hx : s.alive x)
+    (c : Ptr (target o₀)) (x : Ptr k') (o : Own k')
     (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
     (s.put n o₀ c).child x o = s.child x o := by
   unfold put
@@ -802,7 +802,7 @@ theorem owned_put_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
 
 /-- `take` empties one own field; every other own field of a live object reads as before. -/
 theorem child_take_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
-    (x : Ptr k') (o : Own k') (hx : s.alive x)
+    (x : Ptr k') (o : Own k')
     (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
     (s.take n o₀).2.child x o = s.child x o := by
   unfold take
@@ -833,7 +833,7 @@ theorem child_alloc_other (s : OwnModel K) (k : K) (init : (f : Field k) → Ty 
     rw [Model.gr_alloc]; exact Model.slot_ne_claim s.m k x hx
   simp only [alloc, child, alive_clearOwns]
   cases hax : (s.m.alloc k init).2.alive x
-  · rw [Model.alloc_alive_old s.m k init x hx] at hax; exact absurd hax (by simp [hx])
+  · rw [Model.alloc_alive_old s.m k init x hx] at hax; exact absurd hax (by simp)
   · simp only [ite_true]
     have halive : s.m.alive x = true := hx
     rw [halive] at *

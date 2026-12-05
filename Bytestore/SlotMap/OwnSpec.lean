@@ -407,10 +407,10 @@ slot.
 
 /-- A data write touches no own field. -/
 theorem child_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
-    (x : Ptr k') (o : Own k') (hp : u.alive p) (hx : u.alive x) :
+    (x : Ptr k') (o : Own k') (hp : u.alive p) :
     (u.set p f v).child x o = u.child x o := by
   simp only [child, t_set]
-  exact OwnModel.child_set u.t p f v x o hp hx
+  exact OwnModel.child_set u.t p f v x o hp
 
 /-- A data write touches no owner word. -/
 @[simp] theorem owned_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
@@ -420,11 +420,11 @@ theorem child_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
 
 /-- `put` fills one own field; every other own field of a live object reads as before. -/
 theorem child_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k) (c : Ptr (target o₀))
-    (x : Ptr k') (o : Own k') (hx : u.alive x)
+    (x : Ptr k') (o : Own k')
     (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
     (u.put n o₀ c).child x o = u.child x o := by
   simp only [child, t_put]
-  exact OwnModel.child_put_other u.t n o₀ c x o hx hne
+  exact OwnModel.child_put_other u.t n o₀ c x o hne
 
 /-- `put` gives one object an owner; every other object's owner word reads as before. -/
 theorem owned_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k) (c : Ptr (target o₀))
@@ -435,11 +435,11 @@ theorem owned_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k) (c 
 
 /-- `take` empties one own field; every other own field of a live object reads as before. -/
 theorem child_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o₀ : Own k)
-    (x : Ptr k') (o : Own k') (hx : u.alive x)
+    (x : Ptr k') (o : Own k')
     (hne : Model.off (Model.gr x) (oindex o) ≠ Model.off (Model.gr n) (oindex o₀)) :
     (u.take n o₀).2.child x o = u.child x o := by
   simp only [child, t_take]
-  exact OwnModel.child_take_other u.t n o₀ x o hx hne
+  exact OwnModel.child_take_other u.t n o₀ x o hne
 
 /-- `alloc` writes the new object's own words and owner word only. -/
 theorem child_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
