@@ -1,0 +1,205 @@
+import Bytestore.Schema.Macro
+
+/-!
+# The `slot_schema` command
+
+```lean
+slot_schema Kind where
+  | node => label : UInt32, firstEdge : PtrN Kind.edge
+  | edge => src : Ptr Kind.node, dst : Ptr Kind.node, next : PtrN Kind.edge
+```
+
+The kinds, the field types, the `Schema` instance with its proofs, and the typed accessors are
+generated. What each name is, and how a field's width is found, is in `Macro.lean`.
+
+The command elaborates in three passes, because each needs what the one before it declared: the
+kinds, then the field types (whose types may mention the kinds), then the instance and the
+accessors (which need the widths, and so the field types' codecs).
+-/
+
+namespace Bytestore
+open Lean Meta Elab Command Term Bytestore.Macro
+
+/-- One field: `label : UInt32`. -/
+syntax slotField := ident " : " term
+
+/-- One kind: `| node => label : UInt32, firstEdge : PtrN Kind.edge`. -/
+syntax slotKind := "| " ident " => " sepBy(slotField, ", ")
+
+/-- A schema: the kinds and their fields. -/
+syntax (name := slotSchema) "slot_schema " ident " where " withPosition((ppLine colGe slotKind)*) :
+  command
+
+/-- The field type of a kind: `Kind.node` becomes `Kind.NodeField`. -/
+private def fieldTypeName (schema kind : Name) : Name :=
+  Name.str schema ((kind.getString!.capitalize) ++ "Field")
+
+/-- The namespace a kind's accessors live in: `Kind.node`. -/
+private def kindNamespace (schema kind : Name) : Name := Name.str schema kind.getString!
+
+/-- The name of a kind's pointer type: `Kind.node` becomes `Kind.Node`. Capitalised and outside
+the kind's own namespace, so that a field type written `Ptr Kind.node` still resolves to
+`Bytestore.Ptr` inside the generated declarations. -/
+private def ptrTypeName (schema kind : Name) : Name :=
+  Name.str schema kind.getString!.capitalize
+
+/-- `setLabel` from `label`. -/
+private def setterName (field : Name) : Name :=
+  Name.mkSimple ("set" ++ field.getString!.capitalize)
+
+/-- The `Schema` instance: the field types, the types of the fields, the kind numbers, the
+classes and the widths, the indices and the field lists, with every proof by cases. -/
+private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Array Ident)
+    (specs : Array KindSpec) : CommandElabM Unit := do
+  let schema := schemaId.getId
+  -- `Field`: one arm per kind.
+  let fieldArms ← (kindIdents.zip fieldTypeIds).mapM fun (k, ft) =>
+    `(Lean.Parser.Term.matchAltExpr| | $(mkIdent (schema ++ k.getId)):ident => $ft)
+  let fieldId := mkIdent (schema ++ `Field)
+  elabCommand (← `(command|
+    abbrev $fieldId : $schemaId → Type := fun k => match k with $fieldArms:matchAlt*))
+  -- `Ty`, `index`: one arm per kind and field.
+  let mut tyArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut idxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for (spec, ft) in specs.zip fieldTypeIds do
+    for f in spec.fields do
+      let kindPat := mkIdent (schema ++ spec.name)
+      let fieldPat := mkIdent (ft.getId ++ f.name)
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let idxStx := Syntax.mkNumLit (toString f.index)
+      tyArms := tyArms.push (← `(Lean.Parser.Term.matchAltExpr|
+        | $kindPat:ident, $fieldPat:ident => $tyStx))
+      idxArms := idxArms.push (← `(Lean.Parser.Term.matchAltExpr|
+        | $kindPat:ident, $fieldPat:ident => $idxStx))
+  let tyId := mkIdent (schema ++ `Ty)
+  let idxId := mkIdent (schema ++ `index)
+  elabCommand (← `(command|
+    abbrev $tyId : {k : $schemaId} → $fieldId k → Type := fun {k} f => match k, f with
+      $tyArms:matchAlt*))
+  elabCommand (← `(command|
+    abbrev $idxId : {k : $schemaId} → $fieldId k → Nat := fun {k} f => match k, f with
+      $idxArms:matchAlt*))
+  -- The kind numbers, the classes and the widths.
+  let mut kindIdxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut clsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut widthArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for (spec, i) in specs.toList.zipIdx do
+    let kindPat := mkIdent (schema ++ spec.name)
+    let n := Syntax.mkNumLit (toString i)
+    let sz := Syntax.mkNumLit (toString spec.size)
+    kindIdxArms := kindIdxArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => $n))
+    clsArms := clsArms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $kindPat:ident => classOf $sz))
+    widthArms := widthArms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $kindPat:ident => classWidth (classOf $sz)))
+  -- The field list of each kind.
+  let mut fieldsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for (spec, ft) in specs.zip fieldTypeIds do
+    let kindPat := mkIdent (schema ++ spec.name)
+    let elems ← spec.fields.mapM fun f =>
+      `(term| $(mkIdent (ft.getId ++ f.name)):ident)
+    fieldsArms := fieldsArms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $kindPat:ident => [$elems,*]))
+  elabCommand (← `(command|
+    instance : Schema $schemaId where
+      Field := $fieldId
+      Ty := $tyId
+      kindIdx := fun k => match k with $kindIdxArms:matchAlt*
+      kindIdx_lt k := by cases k <;> decide
+      kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
+      cls := fun k => match k with $clsArms:matchAlt*
+      cls_lt k := by cases k <;> decide
+      slotWidth := fun k => match k with $widthArms:matchAlt*
+      slotWidth_lt k := by cases k <;> decide
+      slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
+      codec {k} f := by cases k <;> cases f <;> exact inferInstance
+      index := $idxId
+      index_fit {k} f := by cases k <;> cases f <;> decide
+      index_inj {k f g} h := by cases k <;> cases f <;> cases g <;> simp_all [$idxId:ident]
+      index_disj {k f g} h := by
+        cases k <;> cases f <;> cases g <;> first | exact absurd rfl h | decide
+      fields := fun k => match k with $fieldsArms:matchAlt*
+      mem_fields {k} f := by cases k <;> cases f <;> simp
+      dflt {k} f := by cases k <;> cases f <;> exact default))
+/-- The typed accessors: a getter and a setter per field, of the field's own type, and `new`
+per kind. -/
+private def elabAccessors (schemaId : Ident) (_kindIdents fieldTypeIds : Array Ident)
+    (specs : Array KindSpec) : CommandElabM Unit := do
+  let schema := schemaId.getId
+  for (spec, ft) in specs.zip fieldTypeIds do
+    let ns := kindNamespace schema spec.name
+    let kindId := mkIdent (schema ++ spec.name)
+    let ptrId := mkIdent (ptrTypeName schema spec.name)
+    elabCommand (← `(command| abbrev $ptrId := Ptr $kindId))
+    for f in spec.fields do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let fieldPat := mkIdent (ft.getId ++ f.name)
+      let getId := mkIdent (ns ++ f.name)
+      let setId := mkIdent (ns ++ setterName f.name)
+      elabCommand (← `(command|
+        @[inline] def $getId (s : SlotMap $schemaId) (p : $ptrId) : $tyStx :=
+          s.get p $fieldPat))
+      elabCommand (← `(command|
+        @[inline] def $setId (s : SlotMap $schemaId) (p : $ptrId) (v : $tyStx) :
+            SlotMap $schemaId := s.set p $fieldPat v))
+    -- `new`, with one argument per field in the order written.
+    let newId := mkIdent (ns ++ `new)
+    let binders ← spec.fields.mapM fun f => do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      `(Lean.Parser.Term.funBinder| ($(mkIdent f.name):ident : $tyStx))
+    let initArms ← spec.fields.mapM fun f =>
+      `(Lean.Parser.Term.matchAltExpr|
+        | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident)
+    elabCommand (← `(command|
+      @[inline] def $newId := fun (s : SlotMap $schemaId) $binders* =>
+        s.alloc $kindId fun f => match f with $initArms:matchAlt*))
+
+elab_rules : command
+  | `(command| slot_schema $schemaId:ident where $kinds:slotKind*) => do
+    let schema := schemaId.getId
+    -- Pass 1: the kinds.
+    let kindIdents := kinds.map fun k =>
+      match k with
+      | `(Bytestore.slotKind| | $name:ident => $_:slotField,*) => name
+      | _ => default
+    let ctors ← kindIdents.mapM fun k => `(Lean.Parser.Command.ctor| | $k:ident)
+    elabCommand (← `(command|
+      inductive $schemaId where $ctors:ctor* deriving DecidableEq, Repr))
+    -- Pass 2: one field type per kind.
+    let mut fieldTypeIds : Array Ident := #[]
+    for k in kinds do
+      match k with
+      | `(Bytestore.slotKind| | $kindId:ident => $flds:slotField,*) =>
+        let ftName := fieldTypeName schema kindId.getId
+        let ftId := mkIdent ftName
+        fieldTypeIds := fieldTypeIds.push ftId
+        let fctors ← flds.getElems.mapM fun f =>
+          match f with
+          | `(Bytestore.slotField| $name:ident : $_:term) => `(Lean.Parser.Command.ctor| | $name:ident)
+          | _ => throwUnsupportedSyntax
+        elabCommand (← `(command|
+          inductive $ftId where $fctors:ctor* deriving DecidableEq, Repr))
+      | _ => throwUnsupportedSyntax
+    -- Pass 3: the widths, then the instance and the accessors.
+    let mut kindSpecs : Array KindSpec := #[]
+    for k in kinds do
+      match k with
+      | `(Bytestore.slotKind| | $kindId:ident => $flds:slotField,*) =>
+        let mut raw : Array (Name × Expr × Nat) := #[]
+        for f in flds.getElems do
+          match f with
+          | `(Bytestore.slotField| $name:ident : $ty:term) =>
+            let (fname, words, type) ← liftTermElabM do
+              let type ← elabType ty
+              let type ← instantiateMVars type
+              let words ← fieldWidth ty name.getId type
+              pure (name.getId, words, type)
+            raw := raw.push (fname, type, words)
+          | _ => throwUnsupportedSyntax
+        let (fields, size) := layout raw
+        kindSpecs := kindSpecs.push { name := kindId.getId, fields, size }
+      | _ => throwUnsupportedSyntax
+    elabSchemaInstance schemaId kindIdents fieldTypeIds kindSpecs
+    elabAccessors schemaId kindIdents fieldTypeIds kindSpecs
+
+end Bytestore

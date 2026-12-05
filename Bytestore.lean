@@ -9,3 +9,4 @@ import Bytestore.SlotMap.OwnImpl
 import Bytestore.SlotMap.Spec
 import Bytestore.SlotMap.OwnSpec
 import Bytestore.SlotMap.Refine
+import Bytestore.Schema.Syntax

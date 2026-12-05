@@ -1,0 +1,82 @@
+import Lean
+import Bytestore.SlotMap.Spec
+
+/-!
+# `slot_schema`: a schema, its accessors and its store, generated
+
+```lean
+slot_schema Kind where
+  | node => label : UInt32, firstEdge : PtrN Kind.edge
+  | edge => src : Ptr Kind.node, dst : Ptr Kind.node, next : PtrN Kind.edge
+```
+
+generates the kinds, a field type per kind, the `Schema` instance with its proofs, and the typed
+accessors. A field type without a `Codec` is reported where it is written.
+
+The generated names, for a schema `K` with a kind `node` and a field `label`:
+
+| name | what |
+|---|---|
+| `K` | the kinds, an `inductive` |
+| `K.NodeField` | the fields of `node`, an `inductive` |
+| `K.node.Ptr` | `Ptr K.node`, an `abbrev` |
+| `instance : Schema K` | the schema, with every proof |
+| `K.node.label` | `fun s p => s.get p .label`, of the field's own type |
+| `K.node.setLabel` | `fun s p v => s.set p .label v` |
+| `K.node.new` | `alloc` with one argument per field, in the order written |
+
+This file holds the part that does not depend on the user's declaration: how a field's width is
+found (by synthesizing its `FieldCodec` and reducing `words`), and how the words of a kind are laid
+out into a slot. `Syntax.lean` holds the command itself.
+-/
+
+namespace Bytestore.Macro
+open Lean Meta Elab Command Schema
+
+/-- A field as written: its name and its type. -/
+structure FieldSpec where
+  name : Name
+  type : Expr
+  /-- How many words the field takes, from its `FieldCodec`. -/
+  words : Nat
+  /-- The first word of the slot it takes. -/
+  index : Nat
+  deriving Inhabited
+
+/-- A kind as written. -/
+structure KindSpec where
+  name : Name
+  fields : Array FieldSpec
+  /-- The number of words the fields take. -/
+  size : Nat
+  deriving Inhabited
+
+/-- The width of a field's codec, or an error naming the type that has none.
+
+This is where a field type without a `Codec` is caught: `FieldCodec α` is derived from `Codec α n`,
+so a type with no codec has no `FieldCodec` either, and the message says so in the user's words. -/
+def fieldWidth (ref : Syntax) (fieldName : Name) (type : Expr) : MetaM Nat := do
+  let cls ← mkAppM ``FieldCodec #[type]
+  let inst ← withRef ref do
+    match ← trySynthInstance cls with
+    | .some inst => pure inst
+    | .undef | .none =>
+      throwError "the field `{fieldName}` has type{indentExpr type}\n\
+        which has no `Codec`, so it cannot be stored in a slot.\n\n\
+        A `Codec α n` says how to store an `α` in `n` words and how to read it back, and it must \
+        be lossless. If this type has more values than words can hold, store it as objects with \
+        pointer fields, or in a table beside the store."
+  let words ← mkAppOptM ``FieldCodec.words #[type, inst]
+  match ← evalNat (← whnf words) with
+  | some n => pure n
+  | none =>
+    withRef ref <| throwError "the `FieldCodec` of the field `{fieldName}` does not say how many \
+      words it takes: `FieldCodec.words` for{indentExpr type}\nis not a literal."
+
+/-- Lay the fields of a kind out in a slot, in the order written. -/
+def layout (specs : Array (Name × Expr × Nat)) : Array FieldSpec × Nat :=
+  let (fields, size) := specs.foldl (init := (#[], 0)) fun (acc, at_) (name, type, words) =>
+    (acc.push { name, type, words, index := at_ }, at_ + words)
+  (fields, size)
+
+end Bytestore.Macro
