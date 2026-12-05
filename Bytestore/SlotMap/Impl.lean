@@ -4,10 +4,14 @@ import Bytestore.SlotMap.Schema
 /-!
 # The byte implementation
 
-`Impl K` keeps the same words as the model, but in two byte arrays: one header word per slot, and
-`width` field words per slot. Both grow through `growW`, which writes only the words it adds.
-Slot numbers, generations and offsets are `UInt64`, so a field access is a shift and an add rather
-than `Nat` arithmetic.
+The slots of one size class live in one `Table`: a byte array of header words, one per slot, and a
+byte array of field words, the class's slot width per slot. Both grow through `growW`, which writes
+only the words it adds. Slot numbers, generations and offsets are `UInt64`, so a field access is a
+shift and an add rather than `Nat` arithmetic.
+
+`Impl K` holds one table per class, so a kind pays for its own fields and not for the widest
+kind's. The class of a kind is a literal at every call site that `get` and `set` are inlined into,
+so reaching the table is one load.
 
 Freed slots form a list threaded through their dead headers: the store keeps the head, and each
 dead header keeps the link to the next slot in the bits a live header uses for the kind. Freeing
@@ -27,7 +31,8 @@ open Schema
 
 variable {K : Type} [Schema K]
 
-structure Impl (K : Type) [Schema K] where
+/-- The slots of one size class. -/
+structure Table where
   hdr : ByteArray
   fld : ByteArray
   /-- The first slot never used. -/
@@ -36,6 +41,14 @@ structure Impl (K : Type) [Schema K] where
   the list keeps the link to the next one in its dead header (`linkBitsU`), so freeing and
   reusing a slot allocates nothing. -/
   freeHead : UInt64
+  deriving Inhabited
+
+/-- The number of size classes; `Schema.cls_lt` bounds every class by it. -/
+def numCls : Nat := 32
+
+structure Impl (K : Type) [Schema K] where
+  /-- One table per class, `numCls` of them. -/
+  tabs : Array Table
   deriving Inhabited
 
 namespace Impl
@@ -48,14 +61,15 @@ def slotLimitU : UInt64 := 8796093022207
 /-- The last generation a slot is used under. -/
 def maxGenU : UInt64 := 1048575
 
-@[inline] def widthU : UInt64 := (width K).toUInt64
+/-- The slot width of a kind's class, as a word. -/
+@[inline] def widthU (k : K) : UInt64 := (slotWidth k).toUInt64
 
 /-- The byte array index of field word `j` of the slot of pointer `r`.
 
 The slot and generation are taken apart with `/` and `%` by `2^20`, and the header's generation
 with `/ 2^32`, rather than with shifts and masks: the compiler emits the same shift and mask for
 an unsigned division by a power of two, and `omega` can prove the lemmas `Refine.lean` needs. -/
-@[inline] def offU (r : UInt64) (j : UInt64) : UInt64 := (r / 1048576) * widthU (K := K) + j
+@[inline] def offU (w : UInt64) (r : UInt64) (j : UInt64) : UInt64 := (r / 1048576) * w + j
 
 @[inline] def slotU (r : UInt64) : UInt64 := r / 1048576
 @[inline] def genU (r : UInt64) : UInt64 := r % 1048576
@@ -91,64 +105,78 @@ theorem fitsW_of_lt {k : K} (p : Ptr k) (h : p.raw < 2 ^ 63) : fitsW p := by
   simp only [fitsW, decide_eq_true_iff]
   omega
 
-@[inline] def aliveRawU (s : Impl K) (kd : Nat) (r : UInt64) : Bool :=
-  slotU r < s.next && rdW s.hdr (slotU r) == mkHdrU kd (genU r)
+@[inline] def aliveRawU (t : Table) (kd : Nat) (r : UInt64) : Bool :=
+  slotU r < t.next && rdW t.hdr (slotU r) == mkHdrU kd (genU r)
 
-def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
+def emptyTable : Table := ⟨.empty, .empty, 0, 0⟩
+
+def empty : Impl K := ⟨Array.replicate numCls emptyTable⟩
+
+/-- The table of class `c`. -/
+@[inline] def tab (s : Impl K) (c : Nat) : Table := s.tabs[c]!
+
+/-- Replace the table of class `c` by `f` applied to it. `Array.modify` takes the table out of the
+array before `f` runs, so the byte arrays inside it are not shared and the write is in place. -/
+@[inline] def modifyTab (s : Impl K) (c : Nat) (f : Table → Table) : Impl K :=
+  match s with
+  | ⟨tabs⟩ => ⟨tabs.modify c f⟩
 
 /-- Whether `p` points at a live object. A pointer too large for a word is dead. -/
 @[inline] def alive (s : Impl K) {k : K} (p : Ptr k) : Bool :=
-  fitsW p && s.aliveRawU (kindIdx k) p.raw.toUInt64
+  fitsW p && aliveRawU (s.tab (cls k)) (kindIdx k) p.raw.toUInt64
 
-/-- The words of field `f` of the object whose word is `r`. -/
-@[inline] def readF (fld : ByteArray) (r : UInt64) {k : K} (f : Field k) :
+/-- The words of field `f` of the object whose word is `r`, in a table of slot width `w`. -/
+@[inline] def readF (fld : ByteArray) (w : UInt64) (r : UInt64) {k : K} (f : Field k) :
     Fin (codec f).words → UInt64 :=
-  let o := offU (K := K) r (index f).toUInt64
+  let o := offU w r (index f).toUInt64
   fun i => rdW fld (o + i.val.toUInt64)
 
 @[inline] def get (s : Impl K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if s.alive p then (codec f).decW (readF (K := K) s.fld p.raw.toUInt64 f) else dflt f
+  if s.alive p then
+    (codec f).decW (readF (s.tab (cls k)).fld (widthU k) p.raw.toUInt64 f)
+  else dflt f
 
 /-- `get` for a pointer known to be alive. The word is `p.raw.toUInt64` with no test: `alive`
 holds, so `p.raw` fits a word. -/
 @[inline] def getA (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (_ : s.alive p) : Ty f :=
-  (codec f).decW (readF (K := K) s.fld p.raw.toUInt64 f)
+  (codec f).decW (readF (s.tab (cls k)).fld (widthU k) p.raw.toUInt64 f)
 
 /-- Write `n` words from field index `o` on. The record is taken apart first. -/
-@[inline] def setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) : Impl K :=
-  match s with
+@[inline] def setW (t : Table) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) : Table :=
+  match t with
   | ⟨hdr, fld, next, head⟩ => ⟨hdr, wrWs fld o n ws, next, head⟩
 
 @[inline] def set (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Impl K :=
   if s.alive p then
-    s.setW (offU (K := K) p.raw.toUInt64 (index f).toUInt64) (codec f).words ((codec f).encW v)
+    s.modifyTab (cls k) fun t =>
+      setW t (offU (widthU k) p.raw.toUInt64 (index f).toUInt64) (codec f).words ((codec f).encW v)
   else s
 
-@[simp] theorem hdr_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
-    (s.setW o n ws).hdr = s.hdr := by cases s; rfl
-@[simp] theorem fld_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
-    (s.setW o n ws).fld = wrWs s.fld o n ws := by cases s; rfl
-@[simp] theorem next_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
-    (s.setW o n ws).next = s.next := by cases s; rfl
-@[simp] theorem freeHead_setW (s : Impl K) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
-    (s.setW o n ws).freeHead = s.freeHead := by cases s; rfl
+@[simp] theorem hdr_setW (t : Table) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (setW t o n ws).hdr = t.hdr := by cases t; rfl
+@[simp] theorem fld_setW (t : Table) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (setW t o n ws).fld = wrWs t.fld o n ws := by cases t; rfl
+@[simp] theorem next_setW (t : Table) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (setW t o n ws).next = t.next := by cases t; rfl
+@[simp] theorem freeHead_setW (t : Table) (o : UInt64) (n : Nat) (ws : Fin n → UInt64) :
+    (setW t o n ws).freeHead = t.freeHead := by cases t; rfl
 
 /-- Take a slot, mark it live under a new generation, and return its pointer. A slot from the
 free list carries the link to the rest of the list in its dead header. -/
-@[inline] def claim (s : Impl K) (k : K) : UInt64 × Impl K :=
-  match s with
+@[inline] def claim (t : Table) (kd : Nat) (w : Nat) : UInt64 × Table :=
+  match t with
   | ⟨hdr, fld, next, head⟩ =>
     if head != 0 then
       let i := head - 1
       let h := rdW hdr i
       let g := genHU h + 1
-      (mkRawU i g, ⟨wrW hdr i (mkHdrU (kindIdx k) g), fld, next, linkOfU h⟩)
+      (mkRawU i g, ⟨wrW hdr i (mkHdrU kd g), fld, next, linkOfU h⟩)
     else if next ≥ slotLimitU then abortOutOfMemory ()
     else
       let hdr := growW hdr (next.toNat + 1)
-      let fld := growW fld ((next.toNat + 1) * width K)
+      let fld := growW fld ((next.toNat + 1) * w)
       let g := genHU (rdW hdr next) + 1
-      (mkRawU next g, ⟨wrW hdr next (mkHdrU (kindIdx k) g), fld, next + 1, 0⟩)
+      (mkRawU next g, ⟨wrW hdr next (mkHdrU kd g), fld, next + 1, 0⟩)
 
 /-- The word of a field's `Nat` encoding: `ptrWord` for a pointer field, so that a pointer too
 wide for a word aborts rather than being truncated. -/
@@ -162,29 +190,36 @@ field. It encodes with `encN`, the model's encoding, and converts: a `Nat` below
 unboxed scalar, whereas going through `encW` would box each word, because the codec is reached
 through the schema's dictionary. The two encodings agree below `2^64` (`FieldCodec.encW_eq`), and
 `word` aborts on a pointer at or above `2^63`. -/
-@[specialize] def initFields (fld : ByteArray) (r : UInt64) {k : K} (init : (f : Field k) → Ty f) :
-    List (Field k) → ByteArray
+@[specialize] def initFields (fld : ByteArray) (w : UInt64) (r : UInt64) {k : K}
+    (init : (f : Field k) → Ty f) : List (Field k) → ByteArray
   | [] => fld
   | f :: fs =>
-    initFields (wrWs fld (offU (K := K) r (index f).toUInt64) (codec f).words
-      fun i => word f ((codec f).encN (init f) i)) r init fs
+    initFields (wrWs fld (offU w r (index f).toUInt64) (codec f).words
+      fun i => word f ((codec f).encN (init f) i)) w r init fs
 
 @[inline] def alloc (s : Impl K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Impl K :=
-  match s.claim k with
-  | (r, ⟨hdr, fld, next, head⟩) =>
-    (⟨r.toNat⟩, ⟨hdr, initFields (K := K) fld r init (fields k), next, head⟩)
+  match s with
+  | ⟨tabs⟩ =>
+    -- The table is taken out of the array before it is written, so nothing is shared.
+    match tabs.swapAt! (cls k) emptyTable with
+    | (t, tabs) =>
+      match claim t (kindIdx k) (slotWidth k) with
+      | (r, ⟨hdr, fld, next, head⟩) =>
+        (⟨r.toNat⟩,
+          ⟨tabs.set! (cls k)
+            ⟨hdr, initFields (K := K) fld (widthU k) r init (fields k), next, head⟩⟩)
 
 /-- Mark the slot dead and push it on the free list, linking the old head into its header;
 a slot at its last generation is retired instead and stays off the list. -/
-@[inline] def freeAt (s : Impl K) (r : UInt64) : Impl K :=
-  match s with
+@[inline] def freeAt (t : Table) (r : UInt64) : Table :=
+  match t with
   | ⟨hdr, fld, next, head⟩ =>
     if genU r < maxGenU then
       ⟨wrW hdr (slotU r) (deadHdrU (genU r) + linkBitsU head), fld, next, slotU r + 1⟩
     else ⟨wrW hdr (slotU r) (deadHdrU (genU r)), fld, next, head⟩
 
 @[inline] def free (s : Impl K) {k : K} (p : Ptr k) : Impl K :=
-  if s.alive p then s.freeAt p.raw.toUInt64 else s
+  if s.alive p then s.modifyTab (cls k) (freeAt · p.raw.toUInt64) else s
 
 end Impl
 

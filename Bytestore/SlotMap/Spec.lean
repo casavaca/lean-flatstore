@@ -109,7 +109,7 @@ instance : Inhabited (SlotMap K) := ⟨empty⟩
   ofModel (Model.free s.toModel p)
 
 /-- `p` has been freed from `s`: its slot has moved past `p`'s generation, or is dead at it. -/
-def Freed (s : SlotMap K) {k : K} (p : Ptr k) : Prop := Model.Freed s.toModel p.raw
+def Freed (s : SlotMap K) {k : K} (p : Ptr k) : Prop := Model.Freed s.toModel (Model.gr p)
 
 /-! ## The laws
 

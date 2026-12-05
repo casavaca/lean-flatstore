@@ -58,13 +58,19 @@ class Schema (K : Type) where
   kindIdx : K → Nat
   kindIdx_lt : ∀ k, kindIdx k < 2 ^ 31
   kindIdx_inj : ∀ {k k' : K}, kindIdx k = kindIdx k' → k = k'
-  /-- The number of words in a slot: every kind's fields fit in it. -/
-  width : Nat
-  width_lt : width < 2 ^ 16
+  /-- The size class of a kind: objects of kinds in one class share a table of slots, and with it
+  the slot numbers and the free list. -/
+  cls : K → Nat
+  cls_lt : ∀ k, cls k < 32
+  /-- The number of field words in a slot of a kind's class: the kind's fields fit in it. -/
+  slotWidth : K → Nat
+  slotWidth_lt : ∀ k, slotWidth k < 2 ^ 16
+  /-- Kinds of one class have slots of one width. -/
+  slotWidth_cls : ∀ {k k'}, cls k = cls k' → slotWidth k = slotWidth k'
   codec : {k : K} → (f : Field k) → FieldCodec (Ty f)
   /-- The first word of the slot that a field lives in; it takes `(codec f).words` words. -/
   index : {k : K} → Field k → Nat
-  index_fit : ∀ {k} (f : Field k), index f + (codec f).words ≤ width
+  index_fit : ∀ {k} (f : Field k), index f + (codec f).words ≤ slotWidth k
   index_inj : ∀ {k} {f g : Field k}, index f = index g → f = g
   /-- The words of two fields of a kind do not overlap. -/
   index_disj : ∀ {k} {f g : Field k}, f ≠ g →
@@ -74,6 +80,23 @@ class Schema (K : Type) where
   mem_fields : ∀ {k} (f : Field k), f ∈ fields k
   /-- What a dead pointer reads. -/
   dflt : {k : K} → (f : Field k) → Ty f
+
+/-- The size classes `bytestore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
+most half again as wide as the one before, so a kind's slot is less than half again as wide as its
+fields. `classOf n` is the class for a kind of `n` words and `classWidth c` the width of class `c`;
+a schema written by hand, or generated, takes `cls k := classOf n` and
+`slotWidth k := classWidth (classOf n)`. -/
+def classWidth (c : Nat) : Nat :=
+  if c < 3 then c + 1 else if c % 2 = 1 then 2 ^ ((c + 1) / 2) else 3 * 2 ^ (c / 2 - 1)
+
+/-- The smallest class at least `n` words wide, searching up from class `c`. -/
+def classOfFrom (n c : Nat) (fuel : Nat) : Nat :=
+  match fuel with
+  | 0 => c
+  | fuel + 1 => if n ≤ classWidth c then c else classOfFrom n (c + 1) fuel
+
+/-- The smallest class at least `n` words wide; `n` up to `49152`, class `30`. -/
+def classOf (n : Nat) : Nat := classOfFrom n 0 30
 
 /-- A pointer to an object of kind `k`: `slot * 2^20 + generation`.
 

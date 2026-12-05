@@ -11,8 +11,11 @@ instance : Schema K1 where
   kindIdx _ := 0
   kindIdx_lt _ := by decide
   kindIdx_inj {k k'} _ := by cases k <;> cases k' <;> rfl
-  width := 2
-  width_lt := by decide
+  cls _ := classOf 2
+  cls_lt _ := by decide
+  slotWidth _ := classWidth (classOf 2)
+  slotWidth_lt _ := by decide
+  slotWidth_cls _ := rfl
   index {k} f := match k, f with | .a, f => f.val
   index_fit {k} f := by cases k; show f.val + 1 ≤ 2; omega
   index_inj {k f g} h := by cases k; exact Fin.ext h

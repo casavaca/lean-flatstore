@@ -55,6 +55,9 @@ theorem slotOf_mkRaw (s : Nat) {g : Nat} (hg : g < 1048576) : slotOf (mkRaw s g)
 theorem genOf_mkRaw (s : Nat) {g : Nat} (hg : g < 1048576) : genOf (mkRaw s g) = g := by
   unfold genOf mkRaw; omega
 
+/-- A pointer that fits a word has a slot below the slot limit. -/
+theorem slotOf_lt {r : Nat} (h : r < 2 ^ 63) : slotOf r < 2 ^ 43 := by unfold slotOf; omega
+
 theorem genOf_lt (r : Nat) : genOf r < 1048576 := by unfold genOf; omega
 
 /-- A pointer is determined by its slot and generation. -/

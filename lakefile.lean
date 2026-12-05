@@ -56,3 +56,8 @@ a store's byte arrays would make it quadratic. -/
 lean_exe lincheck where
   root := `Bench.Linear
   exeName := "lincheck"
+
+/-- A schema whose kinds have very different sizes: what the size classes are for. -/
+@[default_target]
+lean_exe widebench where
+  root := `Bench.Wide

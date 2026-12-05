@@ -409,4 +409,22 @@ theorem read_writeN (m : NatMem) (o n : Nat) (ws : Fin n → Nat) (j : Nat) :
 
 end NatMem
 
+/-- A list for each `Nat`, each `[]` until it is set. -/
+structure ListMem where
+  map : Std.HashMap Nat (List Nat) := {}
+
+namespace ListMem
+
+@[inline] def get (m : ListMem) (i : Nat) : List Nat := m.map.getD i []
+@[inline] def set (m : ListMem) (i : Nat) (l : List Nat) : ListMem := ⟨m.map.insert i l⟩
+
+theorem get_set (m : ListMem) (i : Nat) (l : List Nat) (j : Nat) :
+    (m.set i l).get j = if i = j then l else m.get j := by
+  simp only [get, set, Std.HashMap.getD_insert, beq_iff_eq]
+
+@[simp] theorem get_empty (j : Nat) : ({} : ListMem).get j = [] := by
+  simp [get]
+
+end ListMem
+
 end Bytestore

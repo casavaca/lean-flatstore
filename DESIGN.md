@@ -42,7 +42,11 @@ computes for as long as the capacity limit is not reached.
 ### Schema
 
 A user describes the objects with a `Schema`: a type `K` of kinds, for each kind its fields, and
-for each field its type, a codec, and the first word of the slot it takes.
+for each field its type, a codec, and the first word of the slot it takes. Each kind also names a
+**size class** and the slot width of that class: kinds of one class share a table of slots, and
+`classOf`/`classWidth` suggest the widths 1, 2, 3, 4, 6, 8, 12, 16, …, each at most half again as
+wide as the one before, so a slot is less than half again as wide as the kind's fields. A kind
+therefore pays for its own fields rather than for the widest kind's.
 
 A user's `Codec α n` stores a value in `n` words: `encW : α → Fin n → UInt64` gives the words and
 `decW : (Fin n → UInt64) → α` reads a value back, with a proof that decoding an encoded value
@@ -152,16 +156,22 @@ even exactly when the slot is dead, which is all the liveness test reads.
 
 ### Model
 
-The model is a pure description with unbounded naturals: the next fresh slot, the free list as a
-`List Nat`, and for each slot its header and field words as `Nat`. The laws are proved on the
+The model is a pure description with unbounded naturals: for each class the next fresh slot and
+the free list, and for each slot its header and field words as `Nat`. The slots of all classes
+live in one space — slot `s` of class `c` is the model's slot `s * 32 + c` — so objects of
+different classes never share a header or a field word, although their pointers can be the same
+number. Field words have a stride of `65536`, the largest slot width. The laws are proved on the
 model. The refinement relation maps the chain in the dead headers to that list, and relates header
 words exactly only for live slots: a dead header holds a link on the byte side, so for those only
 its parity is related.
 
 ### Implementation
 
-The implementation keeps two `ByteArray`s, one header word per slot and `width` field words per
-slot, where `width` is the largest number of fields of any kind. An array grows in steps of at
+The implementation keeps one `Table` per class — a header array, one word per slot, and a field
+array, the class's slot width per slot — in an `Array Table` indexed by the class. A write goes
+through `Array.modify`, which takes the table out of the array first, so the byte arrays inside it
+are not shared and the write is in place. The class of a kind is a literal wherever `get` and
+`set` are inlined, so reaching the table is one array read. An array grows in steps of at
 least 512 words and writes only the bytes of the step; the array's capacity, which the runtime grows
 geometrically, leaves the rest of the memory untouched, so a program faults in only the memory it
 uses. Offsets are computed in `UInt64`.
@@ -180,8 +190,10 @@ function that reinterprets the value as the implementation's state with `unsafeC
 implementation, and casts the result back. `empty` builds the implementation's state, and the
 constructor of `SlotMap K` is private, so at run time every `SlotMap K` is an implementation state.
 
-`Refine.lean` proves that the implementation computes what the model computes, whenever the store
-holds fewer than `2^43` slots. It covers `empty`, `alive`, `get` and `set`; `alloc` and `free` are
+`Refine.lean` proves that the implementation computes what the model computes, whenever every
+table holds fewer than `2^43` slots. It relates each class's table to the model's slots of that
+class; `window` is the lemma that turns one side's range of words into the other's, since the two
+sides use different strides. It covers `empty`, `alive`, `get` and `set`; `alloc` and `free` are
 not covered (see **What is trusted**).
 
 ### Sealing the model
@@ -228,7 +240,10 @@ arrays, and then every write copies them. That is what `LEAN_ABORT_ON_NONLINEAR=
 
 A schema may mark pointer fields as **own fields**. `OwnMap K` is the slot map with them, and it
 keeps one more word per slot: a back-pointer to the own field that owns the object in it, the
-field's word index plus one, or `0` when nothing owns it.
+field's word index plus one, or `0` when nothing owns it. The implementation gives each class its
+own back-pointer array, indexed by the slot as its table is; one array for every class, indexed as
+the model indexes its slots, would leave 31 words unused per slot and cost 86% on the ring
+workload.
 
 The invariant `Wf` is that every own field of a live object is empty or holds a live object of the
 field's target kind, whose back-pointer names that field. `OwnMap` carries `Wf` in the type, so

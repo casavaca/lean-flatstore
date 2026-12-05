@@ -54,8 +54,11 @@ instance : Schema Kind where
   kindIdx | .node => 0 | .edge => 1
   kindIdx_lt k := by cases k <;> decide
   kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
-  width := 3
-  width_lt := by decide
+  cls | .node => classOf 2 | .edge => classOf 3
+  cls_lt k := by cases k <;> decide
+  slotWidth | .node => classWidth (classOf 2) | .edge => classWidth (classOf 3)
+  slotWidth_lt k := by cases k <;> decide
+  slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
   index := kIndex
   index_fit {k} f := by cases k <;> cases f <;> decide
   index_inj {k f g} h := by cases k <;> cases f <;> cases g <;> simp_all [kIndex]

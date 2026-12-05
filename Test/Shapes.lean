@@ -74,8 +74,14 @@ instance : Schema Shape where
   kindIdx | .tiny => 0 | .pair => 1 | .big => 2
   kindIdx_lt k := by cases k <;> decide
   kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
-  width := 6
-  width_lt := by decide
+  cls | .tiny => classOf 1 | .pair => classOf 3 | .big => classOf 6
+  cls_lt k := by cases k <;> decide
+  slotWidth
+    | .tiny => classWidth (classOf 1)
+    | .pair => classWidth (classOf 3)
+    | .big => classWidth (classOf 6)
+  slotWidth_lt k := by cases k <;> decide
+  slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
   codec {k} f := match k, f with
     | .tiny, .a => inferInstance
     | .pair, .xy => inferInstance
