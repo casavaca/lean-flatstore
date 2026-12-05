@@ -689,6 +689,63 @@ theorem alloc_fresh (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) :
     simp only [alloc, Model.ownW, read_clearOwns]
     rw [ite_eq_left (by rw [List.any_eq_true]; exact ⟨o, mem_owns o, by simp⟩)]
 
+/-! ## Frame laws
+
+What an operation does *not* change. `alloc` gives the new object the fields it was given, and
+leaves every other object's data fields alone; `put` and `take` write one own word, so they leave
+every data field alone.
+-/
+
+/-- `alloc` gives the new object the fields it was given: clearing the own fields does not touch a
+data word, because no own word is a data word. -/
+theorem get_alloc_self (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) (f : Field k) :
+    (s.alloc k init).2.get (s.alloc k init).1 f = init f := by
+  obtain ⟨hnew, -, hget, -⟩ := s.m.alloc_fresh k init
+  simp only [alloc, get, Model.get, alive, Model.alive, aliveRaw_clearOwns]
+  simp only [alive, Model.alive, aliveRaw_clearOwns] at *
+  have halive : (s.m.alloc k init).2.aliveRaw (kindIdx k) (Model.gr (s.m.alloc k init).1) = true := by
+    simpa [Model.alive] using hnew
+  rw [ite_eq_left halive]
+  have hword : ∀ i : Fin (codec f).words,
+      (clearOwns (s.m.alloc k init).2 (Model.gr (s.m.alloc k init).1) (owns k)).fld.read
+        (Model.off (Model.gr (s.m.alloc k init).1) (index f + i)) =
+      (s.m.alloc k init).2.fld.read (Model.off (Model.gr (s.m.alloc k init).1) (index f + i)) := by
+    intro i
+    rw [read_clearOwns]
+    rw [ite_eq_right]
+    simp only [List.any_eq_true, beq_iff_eq, not_exists, not_and]
+    intro o _ e
+    obtain ⟨-, hj⟩ := Model.off_inj (oindex_lt' o) (Model.index_add_lt f i) e
+    exact oindex_ne f o i i.isLt hj.symm
+  have hread : (clearOwns (s.m.alloc k init).2 (Model.gr (s.m.alloc k init).1) (owns k)).readF
+      (Model.gr (s.m.alloc k init).1) f = (s.m.alloc k init).2.readF
+      (Model.gr (s.m.alloc k init).1) f := by
+    funext i; exact hword i
+  rw [hread]
+  have hg := hget f
+  simp only [Model.get, Model.alive, halive, ite_true] at hg
+  exact hg
+
+/-- `put` writes one own word, so every data field reads as before. -/
+theorem get_put (s : OwnModel K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (q : Ptr k') (g : Field k') (hq : s.alive q) : (s.put n o c).get q g = s.get q g := by
+  unfold put
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    exact Model.get_setW1_other s.m _ _ q g fun i => data_ne_own g o i hq hc.1.1.1
+  · rfl
+
+/-- `take` writes one own word, so every data field reads as before. -/
+theorem get_take (s : OwnModel K) {k k' : K} (n : Ptr k) (o : Own k)
+    (q : Ptr k') (g : Field k') (hq : s.alive q) : (s.take n o).2.get q g = s.get q g := by
+  unfold take
+  split
+  · rename_i hc
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+    exact Model.get_setW1_other s.m _ _ q g fun i => data_ne_own g o i hq hc.1
+  · rfl
+
 /-! ## Freed pointers stay dead
 
 `Model.Freed` survives every ownership operation, so a pointer that has been freed reads as dead

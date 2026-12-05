@@ -379,6 +379,24 @@ theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
   rw [← OwnModel.childA_eq_child _ _ o ha, hw o]
   rfl
 
+/-- A new object has the fields it was given. -/
+theorem get_alloc_self (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) (f : Field k) :
+    (u.alloc k init).2.get (u.alloc k init).1 f = init f := by
+  simp only [get, t_alloc, fst_alloc]
+  exact OwnModel.get_alloc_self u.t k init f
+
+/-- `put` writes one own word, so every live object's data fields read as before. -/
+theorem get_put (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (q : Ptr k') (g : Field k') (hq : u.alive q) : (u.put n o c).get q g = u.get q g := by
+  simp only [get, t_put]
+  exact OwnModel.get_put u.t n o c q g hq
+
+/-- `take` writes one own word, so every live object's data fields read as before. -/
+theorem get_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k')
+    (g : Field k') (hq : u.alive q) : (u.take n o).2.get q g = u.get q g := by
+  simp only [get, t_take]
+  exact OwnModel.get_take u.t n o q g hq
+
 /-- `put` into an empty own field, of an unowned live object, is read back by `child`. -/
 theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hco : u.owned c = false) (he : u.child n o = .nil) :

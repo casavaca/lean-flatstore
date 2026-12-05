@@ -301,6 +301,17 @@ def Freed (m : Model K) (r : Nat) : Prop :=
 @[simp] theorem aliveRaw_setW1 (m : Model K) (o w kd r : Nat) :
     (m.setW1 o w).aliveRaw kd r = m.aliveRaw kd r := by simp [aliveRaw]
 
+/-- Writing one word leaves a field that does not include it unchanged. -/
+theorem get_setW1_other (m : Model K) (o w : Nat) {k : K} (q : Ptr k) (g : Field k)
+    (h : ∀ i : Fin (codec g).words, off (gr q) (index g + i) ≠ o) :
+    (m.setW1 o w).get q g = m.get q g := by
+  have hread : (m.setW1 o w).readF (gr q) g = m.readF (gr q) g := by
+    funext i
+    simp only [readF, fld_setW1]
+    rw [NatMem.read_write, ite_eq_right (fun e => h i e.symm)]
+  simp only [get, alive, aliveRaw_setW1, hread]
+  rfl
+
 theorem off_add (r j i : Nat) : off r j + i = off r (j + i) := by
   unfold off; omega
 
