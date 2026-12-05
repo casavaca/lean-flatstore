@@ -11,7 +11,7 @@ that runs after another one in the same process starts with memory the first one
 and freed, and is measured faster than it is. The first run of a process pays for mapping fresh
 memory; later runs reuse it.
 
-Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `gen`, `own`, `hashmap`, `hand`,
+Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `gen`, `own`, `own-gen`, `hashmap`, `hand`,
 `model`, `direct`. `own` is the slot map with the edge list owned, walked through `LivePtr` with
 no liveness check; `direct` is the plain slot map with the same tail-recursive traversal, so that
 the two differ only in the checks.
@@ -62,6 +62,13 @@ readings around the call. -/
 @[noinline] def runSumGen (s : @& Macro.GKind.Store) (ns : @& Array (Ptr Macro.GKind.node)) :
     IO UInt64 := pure (sumGen s ns)
 
+@[noinline] def runBuildOwnGen (n : Nat) :
+    IO (Array (Ptr Macro.OGKind.node) × Macro.OGKind.OStore) := pure (buildOwnGen n)
+@[noinline] def runBumpOwnGen (s : Macro.OGKind.OStore) (ns : Array (Ptr Macro.OGKind.node)) :
+    IO Macro.OGKind.OStore := pure (bumpOwnGen s ns)
+@[noinline] def runSumOwnGen (s : @& Macro.OGKind.OStore)
+    (ns : @& Array (Ptr Macro.OGKind.node)) : IO UInt64 := pure (sumOwnGen s ns)
+
 @[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
 
 @[noinline] def runOne (f : Nat → UInt64) (n : Nat) : IO UInt64 := pure (f n)
@@ -100,6 +107,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let s ← runBumpGen s ns
     let t2 ← IO.monoNanosNow
     let r ← runSumGen s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "own-gen" =>
+    let (ns, s) ← runBuildOwnGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpOwnGen s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumOwnGen s ns
     let t3 ← IO.monoNanosNow
     release s ns
     let t4 ← IO.monoNanosNow

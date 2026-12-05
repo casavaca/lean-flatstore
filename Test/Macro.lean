@@ -15,6 +15,13 @@ slot_schema GKind where
   | node => label : UInt32, firstEdge : PtrN GKind.edge
   | edge => src : Ptr GKind.node, dst : Ptr GKind.node, next : PtrN GKind.edge
 
+/-! The same graph with the edge list **owned**: a node owns the head of its list and an edge owns
+the next one, so walking the list needs no liveness check. -/
+
+slot_schema OGKind where
+  | node => label : UInt32, own firstEdge : edge
+  | edge => src : Ptr OGKind.node, dst : Ptr OGKind.node, own next : edge
+
 /-- The widths the macro worked out: nodes take two words, edges three, and the two kinds land in
 different size classes. -/
 example : slotWidth GKind.node = 2 ∧ slotWidth GKind.edge = 3 := by decide

@@ -49,6 +49,14 @@ the data-field accessors. Its representation keeps the back-pointer array per cl
 header and field arrays. In the logic it is an `OwnMap`, so every law and every `LivePtr` is
 `OwnMap`'s, unfolded through one definition.
 
+For the walk that the ownership layer is for, the command also emits the unchecked reads: given a
+proof that an object is alive, `OKind.node.firstEdgeU` reads the own word with no liveness test,
+`OKind.node.alive_firstEdge` says what it holds is alive — the invariant — and
+`OKind.edge.oalive_oset_node_label` carries such a proof across a data write. So a walk down an
+owned list reads one word per step and checks nothing, and the proofs are the user's only
+obligation. On the ring workload that is **37.2 ms at n = 10⁵ and 399 ms at 10⁶, against 74.2 and
+705 for the same walk on the generic `OwnMap`** — about twice as fast.
+
 **The generated store is the fast one**, and the one to use. Its byte arrays are record fields,
 one pair per size class, so an access is a projection the compiler borrows; the generic `SlotMap`
 holds them in an `Array`, where every access is an owned reference and so pays a reference-count

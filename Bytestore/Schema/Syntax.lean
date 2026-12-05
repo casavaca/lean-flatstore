@@ -447,6 +447,38 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
             PtrN $(mkIdent (schema ++ o.target)) × $storeId :=
           match s.u.take p $ownPat with
           | (q, u) => (q, ⟨u⟩)))
+    -- The unchecked reads, for a pointer whose liveness the caller holds, and the lemmas that
+    -- keep such a proof: a walk down a chain of own fields then reads one word per step.
+    for f in spec.fields do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let fieldPat := mkIdent (ft.getId ++ f.name)
+      let idx := Syntax.mkNumLit (toString f.index)
+      let uImplId := mkIdent (ns ++ Name.mkSimple ("o" ++ f.name.getString! ++ "UImpl"))
+      let uId := mkIdent (ns ++ Name.mkSimple ("o" ++ f.name.getString! ++ "U"))
+      elabCommand (← `(command|
+        @[inline] private unsafe def $uImplId (s : $storeId) (p : $ptrId)
+            (_h : $aliveId s p) : $tyStx :=
+          let r : $repId := unsafeCast s
+          FieldCodec.decW (α := $tyStx)
+            (fun i => rdW r.$fId:ident (Runtime.offIn $w $idx p.raw.toUInt64 i.val))))
+      elabCommand (← `(command|
+        @[implemented_by $uImplId] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
+            $tyStx := s.u.getA p $fieldPat h))
+    for o in spec.owns do
+      let ownPat := mkIdent (oid ++ o.name)
+      let tgtKindId := mkIdent (schema ++ o.target)
+      let oidx := Syntax.mkNumLit (toString o.index)
+      let uImplId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "UImpl"))
+      let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
+      elabCommand (← `(command|
+        @[inline] private unsafe def $uImplId (s : $storeId) (p : $ptrId) (_h : $aliveId s p) :
+            PtrN $tgtKindId :=
+          let r : $repId := unsafeCast s
+          ⟨(rdW r.$fId:ident (Runtime.offIn $w $oidx p.raw.toUInt64 0)).toNat⟩))
+      elabCommand (← `(command|
+        @[implemented_by $uImplId] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
+            PtrN $tgtKindId := s.u.childN ⟨p, h⟩ $ownPat))
+
     -- `new`: the slot, the data fields at literal offsets, the own fields empty.
     let newImplId := mkIdent (ns ++ `onewImpl)
     let newId := mkIdent (ns ++ `onew)
@@ -545,6 +577,41 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
     elabCommand (← `(command|
       @[implemented_by $freeImplId] def $freeId (s : $storeId) (p : $ptrId) : $storeId :=
         ⟨s.u.free p⟩))
+  -- A second pass, now that every kind has its operations: the lemmas that cross from one kind
+  -- to another — what an own field holds is alive, and a liveness proof survives a data write.
+  for ((spec, ft), i) in (specs.zip fieldTypeIds).toList.zipIdx do
+    let ns := kindNamespace schema spec.name
+    let ptrId := mkIdent (ptrTypeName schema spec.name)
+    let aliveId := mkIdent (ns ++ `oalive)
+    let oid := ownTypeName schema spec.name
+    let _ := i
+    let _ := ft
+    for o in spec.owns do
+      let ownPat := mkIdent (oid ++ o.name)
+      let tgtKindId := mkIdent (schema ++ o.target)
+      let tgtAliveId := mkIdent (kindNamespace schema o.target ++ `oalive)
+      let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
+      let aliveChildId := mkIdent (ns ++ Name.mkSimple ("alive_" ++ o.name.getString!))
+      elabCommand (← `(command|
+        theorem $aliveChildId (s : $storeId) (p : $ptrId) (h : $aliveId s p)
+            (hne : ($uId s p h).raw ≠ 0) :
+            $tgtAliveId s (⟨($uId s p h).raw⟩ : Ptr $tgtKindId) := by
+          simp only [$uId:ident, $tgtAliveId:ident, $aliveId:ident] at *
+          exact OwnMap.alive_childN' _ ⟨p, h⟩ $ownPat hne))
+    for (spec2, ft2) in specs.zip fieldTypeIds do
+      let ns2 := kindNamespace schema spec2.name
+      let ptr2Id := mkIdent (ptrTypeName schema spec2.name)
+      for f in spec2.fields do
+        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+        let fieldPat := mkIdent (ft2.getId ++ f.name)
+        let setId := mkIdent (ns2 ++ Name.mkSimple ("oset" ++ f.name.getString!.capitalize))
+        let lemName := mkIdent (ns ++ Name.mkSimple
+          ("oalive_oset_" ++ spec2.name.getString! ++ "_" ++ f.name.getString!))
+        elabCommand (← `(command|
+          @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (q : $ptr2Id) (v : $tyStx) :
+              $aliveId ($setId s q v) p = $aliveId s p := by
+            simp only [$aliveId:ident, $setId:ident]
+            exact OwnMap.alive_set _ q $fieldPat v p))
 
 /-- The names of a class group's four fields in the representation. -/
 private def clsFieldNames (j : Nat) : Name × Name × Name × Name :=

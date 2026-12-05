@@ -320,4 +320,79 @@ def bumpGen (s₀ : GKind.Store) (ns : Array (Ptr GKind.node)) : GKind.Store := 
     if q.raw = 0 then pure () else s := genBumpEdges s ⟨q.raw⟩ 8
   return s
 
+/-! ## The generated owning store
+
+The same ring, with the edge list owned: the walk down a node's edges reads one word per step and
+checks nothing, because what an own field holds is alive by the invariant. The liveness proof is
+carried along and moved across each write by the generated `oalive_oset_*` lemma.
+-/
+
+open Macro in
+def buildOwnGen (n : Nat) : Array (Ptr OGKind.node) × OGKind.OStore := Id.run do
+  let mut s := OGKind.OStore.empty
+  let mut ns : Array (Ptr OGKind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let (p, s') := OGKind.node.onew s i.toUInt32
+    s := s'
+    ns := ns.push p
+  for i in [:n] do
+    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
+      let a := ns[i]!
+      -- Take the old head out of `a`, put the new edge in, and give the old head to the edge.
+      let (old, s') := OGKind.node.takeFirstEdge s a
+      let (e, s'') := OGKind.edge.onew s' a b
+      let s₃ := match old.toOption with
+        | some o => OGKind.edge.putNext s'' e o
+        | none => s''
+      s := OGKind.node.putFirstEdge s₃ a e
+  return (ns, s)
+
+open Macro in
+def ownGenSumEdges (s : OGKind.OStore) (e : Ptr OGKind.edge)
+    (h : OGKind.edge.oalive s e) : Nat → UInt64 → UInt64
+  | 0, acc => acc
+  | fuel + 1, acc =>
+    let d := OGKind.edge.odstU s e h
+    let q := OGKind.edge.nextU s e h
+    let acc := acc + (OGKind.node.olabel s d).toUInt64
+    if hq : q.raw = 0 then acc
+    else ownGenSumEdges s ⟨q.raw⟩ (OGKind.edge.alive_next s e h hq) fuel acc
+
+open Macro in
+def sumOwnGen (s : OGKind.OStore) (ns : Array (Ptr OGKind.node)) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (OGKind.node.olabel s p).toUInt64
+    if h : OGKind.node.oalive s p then
+      let q := OGKind.node.firstEdgeU s p h
+      if hq : q.raw = 0 then pure ()
+      else acc := acc + ownGenSumEdges s ⟨q.raw⟩ (OGKind.node.alive_firstEdge s p h hq) 8 0
+  return acc
+
+open Macro in
+def ownGenBumpEdges (s : OGKind.OStore) (e : Ptr OGKind.edge)
+    (h : OGKind.edge.oalive s e) : Nat → OGKind.OStore
+  | 0 => s
+  | fuel + 1 =>
+    let d := OGKind.edge.odstU s e h
+    let q := OGKind.edge.nextU s e h
+    let v := OGKind.node.olabel s d
+    if hq : q.raw = 0 then OGKind.node.osetLabel s d (v + 1)
+    else
+      -- The next edge is alive, and stays alive across the write.
+      let hq' := OGKind.edge.alive_next s e h hq
+      have h' : OGKind.edge.oalive (OGKind.node.osetLabel s d (v + 1)) ⟨q.raw⟩ := by
+        rw [OGKind.edge.oalive_oset_node_label]; exact hq'
+      ownGenBumpEdges (OGKind.node.osetLabel s d (v + 1)) ⟨q.raw⟩ h' fuel
+
+open Macro in
+def bumpOwnGen (s₀ : OGKind.OStore) (ns : Array (Ptr OGKind.node)) : OGKind.OStore := Id.run do
+  let mut s := s₀
+  for p in ns do
+    if h : OGKind.node.oalive s p then
+      let q := OGKind.node.firstEdgeU s p h
+      if hq : q.raw = 0 then pure ()
+      else s := ownGenBumpEdges s ⟨q.raw⟩ (OGKind.node.alive_firstEdge s p h hq) 8
+  return s
+
 end Example
