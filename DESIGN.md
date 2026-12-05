@@ -208,10 +208,15 @@ counted object: a structure all of whose fields are erased compiles to a scalar.
   no objects in it, and those two operations are checked by the differential tests only. The same
   goes for `getA`, the one read that does not test liveness, and for every ownership operation.
 
-A pointer *passed to* an operation needs no such assumption. `Ptr.mk` is public, so `raw` can
-exceed a word; `Impl.rawU` turns such a pointer into the word `0`, which is never a live pointer,
-and the model has it dead as well, because its slot is past `next`. `aliveU_eq`, `get_eq` and
-`set_rel` therefore hold for every pointer, however it was built.
+A pointer *passed to* an operation needs no assumption either. `Ptr.mk` is public, so `raw` can
+exceed a word; `alive` tests `Impl.fitsW` before anything else, so such a pointer is dead, and
+the model has it dead as well, because its slot is past `next`. Every operation that uses a
+pointer's word tests `alive` first, and `alive_eq`, `get_eq` and `set_rel` hold for every pointer,
+however it was built.
+
+The test sits in `alive` rather than at each use of a word for a reason worth keeping: a branch
+between taking the store's record apart and writing it holds a second reference to the byte
+arrays, and then every write copies them. That is what `LEAN_ABORT_ON_NONLINEAR=1` catches.
 
 ## Ownership
 

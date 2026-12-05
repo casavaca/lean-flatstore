@@ -175,9 +175,10 @@ and `c/verify/santest.c` runs them over the offsets around the array bounds unde
 
 The ring workload builds `n` nodes with two edges each (`build`), walks every edge list writing as
 it goes (`bump`), then reads every node and its neighbours (`sum`). *Later runs* is the minimum of
-runs 2–6 in one process, over five processes; *first run* is the median of the first runs. The
-first run faults in memory fresh from the kernel, and its cost moves with how much free memory the
-kernel has, so compare numbers from one batch only. All numbers in ms, from one batch.
+runs 2–6 in one process. The first run of a process faults in memory fresh from the kernel, and
+its cost moves with how much free memory the kernel has; another process on the machine moves
+every number, so compare numbers from one batch only. All numbers in ms, from one batch on an
+otherwise idle machine.
 
 Only variants with the same loop shape can be compared phase by phase: `own` and `direct` both walk
 the edge list as a tail recursion, `slotmap` builds the list of neighbours first, and `hand` uses
@@ -185,33 +186,33 @@ nested `for` loops.
 
 | ring, later runs | own | direct | slot map | by hand | `Std.HashMap` |
 |---|---|---|---|---|---|
-| n = 10⁵ total | 34.6 | 27.6 | 34.6 | 20.5 | 30.6 |
-| build | 28.7 | 20.2 | 20.6 | 8.8 | 15.6 |
-| bump | 3.3 | 3.9 | 6.2 | 4.9 | 5.4 |
-| sum | 2.4 | 3.2 | 7.4 | 6.4 | 9.4 |
-| n = 10⁶ total | 348 | 282 | 360 | 206 | 375 |
-| build | 282 | 209 | 216 | 95 | 185 |
-| bump | 36.7 | 39.9 | 63.8 | 46.3 | 54.9 |
-| sum | 26.3 | 32.7 | 73.8 | 63.0 | 136 |
+| n = 10⁵ total | 35.7 | 30.8 | 36.3 | 19.6 | 30.9 |
+| build | 30.0 | 23.8 | 23.2 | 8.1 | 15.7 |
+| bump | 3.2 | 3.8 | 5.8 | 4.9 | 5.5 |
+| sum | 2.4 | 3.1 | 7.2 | 6.6 | 9.6 |
+| n = 10⁶ total | 359 | 311 | 369 | 205 | 371 |
+| build | 297 | 240 | 238 | 90 | 184 |
+| bump | 36.3 | 39.0 | 59.0 | 48.4 | 53.9 |
+| sum | 25.6 | 32.3 | 72.2 | 66.3 | 133 |
 
-| hot, n = 10⁵ | slot map | by hand | `Std.HashMap` |
+| hot, later runs | slot map | by hand | `Std.HashMap` |
 |---|---|---|---|
-| first run | 55 | 59 | 90 |
-| later runs | 47 | 47 | 71 |
+| n = 10⁵ | 45.8 | 42.6 | 63.1 |
+| n = 10⁶ | 1327 | 1892 | 2825 |
 
-| batched free and reuse, n = 10⁵ | n = 10⁶ |
-|---|---|
-| 24.2 (later runs), 28.8 (first run) | 265, 405 |
+| batched free and reuse, later runs | n = 10⁵ | n = 10⁶ |
+|---|---|---|
+| `churn-slotmap` | 36.7 | 391 |
 
-- **Removing the liveness checks on an own chain is worth 8% of `bump` and 20% of `sum`** (`own`
+- **Removing the liveness checks on an own chain is worth 7% of `bump` and 21% of `sum`** (`own`
   against `direct` at n = 10⁶). It is not more because `dst` is a weak pointer, so reading a
   neighbour's label is still checked: of the three reads per step, ownership removes the check on
   two.
-- **Ownership costs 35% more in `build`** (282 against 209 ms at n = 10⁶): pushing an edge on a
+- **Ownership costs 24% more in `build`** (297 against 240 ms at n = 10⁶): pushing an edge on a
   list is `take`, `allocInto`, `put` — three operations, each writing the back-pointer word —
   against the plain store's `alloc` and `set`.
 - **The traversal is faster than the hand-written byte version**, which performs no checks at all
-  (`sum` 26 against 63 ms at n = 10⁶). The hand version walks with nested `Id.run do` loops, so
+  (`sum` 26 against 66 ms at n = 10⁶). The hand version walks with nested `Id.run do` loops, so
   this measures the loop shape rather than the store: a tail recursion compiles to a tighter loop
   than the range iterators do.
 - **The byte layout beats `Std.HashMap` in every traversal phase**, and `direct` beats it overall
