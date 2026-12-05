@@ -61,7 +61,7 @@ unsafe def getImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
 @[implemented_by getImpl] def get (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
   Model.get s.toModel p f
 
-unsafe def getAImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (h : s.alive p) : Ty f :=
+unsafe def getAImpl (s : SlotMap K) {k : K} (p : Ptr k) (f : Field k) (_h : s.alive p) : Ty f :=
   Impl.getA (unsafeCast s) p f (by rw [Impl.alive]; exact lcProof)
 
 /-- `get` for a pointer known to be alive: it does not check liveness at run time. -/
