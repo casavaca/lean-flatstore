@@ -329,7 +329,9 @@ the bounds, including `UINT64_MAX` — with gcc and clang, at `-O0` and `-O3`, u
   owned object and taking from an empty field. It compares the whole sequence of per-step hashes
   of what the two sides answer.
 - **No copies**: the store is marked with `markLinear` and the tests run with
-  `LEAN_ABORT_ON_NONLINEAR=1`, so a write that would copy the store aborts the test.
+  `LEAN_ABORT_ON_NONLINEAR=1`, so a write that would copy the store aborts the test. `lincheck`
+  covers what that does not: it times the ring workload at `n` and at `2n` and fails if any
+  variant's time grows by `3×` or more, which is what a silent copy per write looks like.
 - **C**: `c/verify/run.sh` (above).
 
 ## Benchmarks

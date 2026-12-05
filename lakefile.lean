@@ -49,3 +49,10 @@ lean_exe ownfuzz where
 @[default_target]
 lean_exe shapetest where
   root := `Test.Shapes
+
+/-- Checks that the ring workload's time grows linearly in the number of objects: a silent copy of
+a store's byte arrays would make it quadratic. -/
+@[default_target]
+lean_exe lincheck where
+  root := `Bench.Linear
+  exeName := "lincheck"
