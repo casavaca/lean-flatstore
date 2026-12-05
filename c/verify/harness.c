@@ -1,17 +1,13 @@
 /*
- * CBMC harnesses for `c/mem.c`.
+ * CBMC harnesses for `c/mem.c`, which this file includes, so that the checks are about that file
+ * and not about a copy of it. `stub/lean/lean.h` stands in for the Lean runtime.
  *
- * Each harness runs the function on symbolic bytes and a symbolic offset and asserts that the
- * result is what the Lean definition in `Bytestore/Mem.lean` says: a load assembles eight bytes
- * in little-endian order, reading `0` past the end, and a store writes eight bytes when all eight
- * are in range and changes nothing otherwise.
+ * Each harness runs a function on symbolic bytes and a symbolic offset and asserts that the
+ * result is what the Lean definition in `Bytestore/Mem.lean` says, transcribed below: `readN`
+ * assembles eight bytes in little-endian order, reading `0` past the end, and `writeN` writes the
+ * eight bytes when all eight are in range and leaves the array alone otherwise.
  *
- * The harness stands in for the Lean runtime: `lean_sarray_size`, `lean_sarray_cptr` and
- * `lean_sarray_ensure_exclusive` are stubbed, the last as the identity, which is what the runtime
- * does for an array that is not shared.
- *
- *   cbmc --bounds-check --pointer-check --conversion-check --unsigned-overflow-check \
- *        --function verify_read64 c/verify/harness.c
+ * `c/verify/run.sh` runs these.
  */
 
 #include <stdint.h>
@@ -19,21 +15,11 @@
 #include <assert.h>
 
 #define N 24
+#include <lean/lean.h>
+#include "../mem.c"
 
-/* The stubbed Lean object: a size and N bytes. */
-typedef struct {
-    size_t size;
-    uint8_t data[N];
-} sarray;
-
-static size_t lean_sarray_size(sarray *a) { return a->size; }
-static uint8_t *lean_sarray_cptr(sarray *a) { return a->data; }
-static sarray *lean_sarray_ensure_exclusive(sarray *a) { return a; }
-
-#include "mem_body.h"
-
-/* The Lean definition of `readN`: byte `o + t` of the array, or `0` past the end. `o + t` is
- * written as a comparison on the distance to the end, so that the spec itself cannot overflow. */
+/* `readN`'s byte `o + t`: that byte of the array, or `0` past the end. The index is compared
+ * through the distance to the end, so that the spec itself cannot overflow. */
 static uint64_t spec_byte(sarray *a, uint64_t o, unsigned t) {
     uint64_t size = (uint64_t)a->size;
     if (o >= size || size - o <= (uint64_t)t) return 0;
@@ -66,7 +52,7 @@ void verify_write64(void) {
         for (size_t i = 0; i < N; i++)
             if (i < o || i >= o + 8) assert(r->data[i] == before.data[i]);
     } else {
-        /* A partial write changes nothing, as `set!` on an out-of-range index does. */
+        /* `writeN` writes nothing unless all eight bytes are in range. */
         for (size_t i = 0; i < N; i++) assert(r->data[i] == before.data[i]);
     }
 }

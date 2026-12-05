@@ -23,12 +23,19 @@ def readN (b : ByteArray) (o : Nat) : UInt64 :=
   b[o+5]!.toUInt64 * 1099511627776 + b[o+6]!.toUInt64 * 281474976710656 +
   b[o+7]!.toUInt64 * 72057594037927936
 
-/-- Little-endian 64-bit store at byte offset `o`; bytes past the end are not written. -/
-def writeN (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
+/-- The eight bytes of `v` written from `o` on. `set!` leaves an index past the end alone, so
+this is used only where all eight are in range. -/
+def writeBytes (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
   (((((((b.set! o v.toUInt8).set! (o+1) (v / 256).toUInt8).set! (o+2) (v / 65536).toUInt8).set!
     (o+3) (v / 16777216).toUInt8).set! (o+4) (v / 4294967296).toUInt8).set!
     (o+5) (v / 1099511627776).toUInt8).set! (o+6) (v / 281474976710656).toUInt8).set!
     (o+7) (v / 72057594037927936).toUInt8
+
+/-- Little-endian 64-bit store at byte offset `o`. The word is written when all eight of its bytes
+are in the array, and nothing is written otherwise: a partial write would leave a word that is
+half old and half new, and the C in `c/mem.c` checks the bounds once for the whole word. -/
+def writeN (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
+  if o + 8 ≤ b.size then writeBytes b o v else b
 
 /-- `readN` at a `UInt64` offset. At run time this is one 64-bit load (`c/mem.c`). -/
 @[extern "bytestore_read64"]
@@ -43,9 +50,13 @@ the way Lean's own runtime does when an array capacity cannot be represented. -/
 @[never_extract, extern "bytestore_panic_out_of_memory"]
 opaque abortOutOfMemory {α : Type} [Inhabited α] (u : Unit) : α
 
+@[simp] theorem size_writeBytes (b : ByteArray) (o : Nat) (v : UInt64) :
+    (writeBytes b o v).size = b.size := by
+  simp [writeBytes]
+
 @[simp] theorem size_writeN (b : ByteArray) (o : Nat) (v : UInt64) :
     (writeN b o v).size = b.size := by
-  simp [writeN]
+  unfold writeN; split <;> simp
 
 theorem bytes_roundtrip (v : UInt64) :
     v % 256 + v / 256 % 256 * 256 + v / 65536 % 256 * 65536 + v / 16777216 % 256 * 16777216 +
@@ -57,10 +68,17 @@ theorem bytes_roundtrip (v : UInt64) :
     UInt64.toNat_mod, UInt64.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at *
   omega
 
+theorem getElem!_writeBytes_out (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat)
+    (h : j < o ∨ o + 8 ≤ j) : (writeBytes b o v)[j]! = b[j]! := by
+  simp only [writeBytes]
+  repeat rw [ByteArray.getElem!_set!_ne _ _ _ _ (by omega)]
+
 theorem getElem!_writeN_out (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat)
     (h : j < o ∨ o + 8 ≤ j) : (writeN b o v)[j]! = b[j]! := by
-  simp only [writeN]
-  repeat rw [ByteArray.getElem!_set!_ne _ _ _ _ (by omega)]
+  unfold writeN
+  split
+  · exact getElem!_writeBytes_out b o v j h
+  · rfl
 
 theorem readN_writeN_disjoint (b : ByteArray) (o o' : Nat) (v : UInt64)
     (h : o + 8 ≤ o' ∨ o' + 8 ≤ o) : readN (writeN b o v) o' = readN b o' := by
@@ -74,7 +92,7 @@ theorem getElem!_writeN (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat) (h : o 
       if o + 5 = j then (v / 1099511627776).toUInt8 else if o + 4 = j then (v / 4294967296).toUInt8 else
       if o + 3 = j then (v / 16777216).toUInt8 else if o + 2 = j then (v / 65536).toUInt8 else
       if o + 1 = j then (v / 256).toUInt8 else if o = j then v.toUInt8 else b[j]! := by
-  simp only [writeN]
+  simp only [writeN, if_pos h, writeBytes]
   repeat rw [ByteArray.getElem!_set! _ _ _ _ (by first | omega | (simp only [ByteArray.size_set!]; omega))]
 
 theorem readN_writeN_self (b : ByteArray) (o : Nat) (v : UInt64) (h : o + 8 ≤ b.size) :

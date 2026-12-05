@@ -7,11 +7,8 @@
 #include <assert.h>
 
 #define N 64
-typedef struct { size_t size; uint8_t data[N]; } sarray;
-static size_t lean_sarray_size(sarray *a) { return a->size; }
-static uint8_t *lean_sarray_cptr(sarray *a) { return a->data; }
-static sarray *lean_sarray_ensure_exclusive(sarray *a) { return a; }
-#include "mem_body.h"
+#include <lean/lean.h>
+#include "../mem.c"
 
 static uint64_t spec_read(sarray *a, uint64_t o) {
     uint64_t v = 0, size = a->size;

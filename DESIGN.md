@@ -270,10 +270,17 @@ functions in `c/mem.c`. The C follows these rules:
   calls `lean_sarray_ensure_exclusive` and writes into the result.
 - Check the bounds once, so an out-of-range offset behaves as the Lean definition says.
 
-`c/verify/` holds a CBMC harness for each function. It runs the function on symbolic bytes and a
-symbolic offset with bounds, pointer and overflow checks on, and asserts that the result equals the
-byte-by-byte definition. The functions have no loops, so the check covers every input.
-`lean_sarray_ensure_exclusive` is replaced in the harness by a stub that returns its argument.
+`c/verify/` holds a CBMC harness for each function. It includes `c/mem.c` itself, with
+`c/verify/stub/lean/lean.h` standing in for the Lean runtime, and asserts that the function agrees
+with the Lean definition, transcribed into C in the harness. It runs the function on symbolic
+bytes, a symbolic offset over the whole range of a `UInt64` and a symbolic array size up to 24,
+with bounds, pointer, conversion and overflow checks on. The functions have no loops, so for each
+size the check covers every input.
+
+`c/verify/run.sh` builds `c/verify/santest.c` — the same two functions over the offsets around
+the bounds, including `UINT64_MAX` — with gcc and clang, at `-O0` and `-O3`, under
+`-fsanitize=undefined,address`; `c/verify/run.sh cbmc` also runs CBMC (`cbmc` on `PATH`, or
+`CBMC=<path>`).
 
 ## Testing
 
@@ -283,8 +290,7 @@ byte-by-byte definition. The functions have no loops, so the check covers every 
   reads through pointers freed earlier.
 - **No copies**: the store is marked with `markLinear` and the tests run with
   `LEAN_ABORT_ON_NONLINEAR=1`, so a write that would copy the store aborts the test.
-- **C**: the differential test also runs with `mem.c` built with `-fsanitize=undefined,address`,
-  with both gcc and clang, at `-O0` and `-O3`.
+- **C**: `c/verify/run.sh` (above).
 
 ## Benchmarks
 
