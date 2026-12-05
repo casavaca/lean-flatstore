@@ -9,6 +9,45 @@ type has a `Codec`, so a field is one word.
 
 namespace Bytestore
 
+/-! ## What a field codec is inside the library
+
+`Schema` asks for a `FieldCodec`, which has both levels: the `Nat` encoding the model stores and
+the `UInt64` encoding the byte implementation stores, and says they agree below `2^64`. Its
+constructor is private, and the only ways to get one are the two instances below: from a user's
+`Codec`, where `wide` is `false` and the `Nat` encoding is the word; and for a pointer type, where
+`wide` is `true` because a pointer is an unbounded `Nat`. So a user cannot claim a lossy encoding
+by writing `wide := true` themselves.
+-/
+
+/-- A field codec: the model's `Nat` encoding, the implementation's `UInt64` encoding, and the
+agreement between them. `wide` says the `Nat` encoding can reach `2^64`, which only a pointer
+does. -/
+class FieldCodec (α : Type) where
+  private mk ::
+  enc : α → Nat
+  dec : Nat → α
+  dec_enc : ∀ a, dec (enc a) = a
+  encW : α → UInt64
+  decW : UInt64 → α
+  wide : Bool
+  enc_lt : wide = false → ∀ a, enc a < 2 ^ 64
+  encW_eq : ∀ a, enc a < 2 ^ 64 → (encW a).toNat = enc a
+  decW_eq : ∀ w, decW w = dec w.toNat
+
+attribute [simp] FieldCodec.dec_enc
+
+/-- A user's codec is a field codec whose `Nat` encoding is the word. -/
+instance (priority := low) {α : Type} [Codec α] : FieldCodec α where
+  enc a := (Codec.encW a).toNat
+  dec n := Codec.decW n.toUInt64
+  dec_enc a := by simp
+  encW := Codec.encW
+  decW := Codec.decW
+  wide := false
+  enc_lt _ a := (Codec.encW a).toNat_lt
+  encW_eq _ _ := rfl
+  decW_eq w := by simp
+
 class Schema (K : Type) where
   Field : K → Type
   Ty : {k : K} → Field k → Type
@@ -27,7 +66,7 @@ class Schema (K : Type) where
   /-- Every field of a kind, so that `alloc` can initialize them all. -/
   fields : (k : K) → List (Field k)
   mem_fields : ∀ {k} (f : Field k), f ∈ fields k
-  codec : {k : K} → (f : Field k) → Codec (Ty f)
+  codec : {k : K} → (f : Field k) → FieldCodec (Ty f)
   /-- What a dead pointer reads. -/
   dflt : {k : K} → (f : Field k) → Ty f
 
@@ -44,7 +83,7 @@ structure Ptr {K : Type} (k : K) where
 /-- The pointer with the given word. -/
 @[inline] def Ptr.ofWord {K : Type} {k : K} (w : UInt64) : Ptr k := ⟨w.toNat⟩
 
-instance {K : Type} {k : K} : Codec (Ptr k) where
+instance {K : Type} {k : K} : FieldCodec (Ptr k) where
   enc p := p.raw
   dec n := ⟨n⟩
   dec_enc _ := rfl
@@ -75,7 +114,7 @@ variable {K : Type} {k : K}
 
 end PtrN
 
-instance {K : Type} {k : K} : Codec (PtrN k) where
+instance {K : Type} {k : K} : FieldCodec (PtrN k) where
   enc q := q.raw
   dec n := ⟨n⟩
   dec_enc _ := rfl

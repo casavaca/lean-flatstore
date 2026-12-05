@@ -42,8 +42,19 @@ computes for as long as the capacity limit is not reached.
 ### Schema
 
 A user describes the objects with a `Schema`: a type `K` of kinds, for each kind its fields, and
-for each field its type and a `Codec`. A codec encodes a value as a word and decodes it back, with
-a proof that decoding an encoded value returns it. Every field takes one word.
+for each field its type and a codec. Every field takes one word.
+
+A user's `Codec α` maps values to words and back, with a proof that decoding an encoded value
+returns it. That law makes a codec lossless: a type with more values than a word has none, so a
+field of such a type is rejected where the schema is written, and the way to store one is as
+objects with pointer fields, or in a table beside the store.
+
+A schema asks for a `FieldCodec`, which carries both the `Nat` encoding the model stores and the
+`UInt64` encoding the implementation stores, and the proof that they agree below `2^64`. Its
+constructor is private: the only instances are the one derived from a user's `Codec`, where the
+`Nat` encoding is the word, and the library's own for pointer types, whose `Nat` encoding is
+unbounded because a pointer is. So a user cannot declare an encoding that round-trips in the logic
+while the implementation truncates it.
 
 `Schema` also asks for a number per kind, written into every object's header, and for the proof
 that distinct kinds get distinct numbers. Without that proof a `Ptr k` can be alive on an object

@@ -359,7 +359,7 @@ theorem alloc_fresh (m : Model K) (k : K) (init : (f : Field k) → Ty f) :
   · exact hold _
   · intro f
     simp only [get, alive, aliveRaw_initFields, hnew, ite_true,
-      read_initFields_self _ _ _ _ f (mem_fields f), Codec.dec_enc]
+      read_initFields_self _ _ _ _ f (mem_fields f), FieldCodec.dec_enc]
   · intro k' q g hne
     have ha : (m.claim k).2.aliveRaw (kindIdx k') q.raw = m.aliveRaw (kindIdx k') q.raw :=
       hframe _ _ (kindIdx_lt k') hne

@@ -35,6 +35,20 @@ example : (let (p, s) := addNode (SlotMap.empty : SlotMap Kind) 7
            (Ops.alive s p, Ops.alive s (⟨p.raw + 2 ^ 64⟩ : Node))) = (true, false) := by
   native_decide
 
+/-! ## A codec cannot be lossy
+
+A user's `Codec` encodes into a word and must round-trip, so a type with more values than a word
+has no codec: a `Tree` field is rejected when the schema is written. The two-level `FieldCodec`
+that a schema asks for has a private constructor, so a user cannot write one directly and claim
+`wide := true`, which would let the logic round-trip a value the run time truncates. Neither of
+these compiles, and a file cannot hold code that does not compile:
+
+```lean
+instance : Codec Tree := ⟨fun _ => 0, fun _ => .leaf, fun _ => rfl⟩  -- the round trip fails
+instance : FieldCodec Tree where …  wide := true …                   -- constructor is private
+```
+-/
+
 /-- Eliminating a store is allowed, and gives nothing: this is the only computable use. -/
 def constantly (s : SlotMap Kind) : Nat := SlotMap.casesOn (motive := fun _ => Nat) s fun _ => 0
 

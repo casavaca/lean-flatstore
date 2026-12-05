@@ -36,3 +36,7 @@ lean_exe bench where
 @[default_target]
 lean_exe owndiff where
   root := `Test.OwnDiff
+
+/-- Times `alloc` on `UInt64` fields, with values below and at or above `2^63`. -/
+lean_exe encbench where
+  root := `Bench.EncBench

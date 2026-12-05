@@ -151,7 +151,7 @@ theorem alive_eq {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) :
 /-! ## Reading a field
 
 A field word is read from the same place on both sides and decoded with the same codec, which is
-where `Codec.decW_eq` comes in.
+where `FieldCodec.decW_eq` comes in.
 -/
 
 theorem get_eq {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f : Field k) :
@@ -187,7 +187,7 @@ theorem get_eq {m : Model K} {s : Impl K} (R : Rel m s) {k : K} (p : Ptr k) (f :
   rw [halive]
   cases m.aliveRaw (kindIdx k) p.raw
   · simp
-  · simp only [ite_true, Codec.decW_eq, hword]
+  · simp only [ite_true, FieldCodec.decW_eq, hword]
 
 /-! ## Writing a field
 
