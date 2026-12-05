@@ -196,8 +196,8 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
     let ptrId := mkIdent (ptrTypeName schema spec.name)
     elabCommand (← `(command| abbrev $ptrId := Ptr $kindId))
     let j := kindCls[i]!
-    let (hN, fN, nN, hdN) := clsFieldNames j
-    let hId := mkIdent hN; let fId := mkIdent fN; let nId := mkIdent nN; let hdId := mkIdent hdN
+    let (hN, fN, nN, _) := clsFieldNames j
+    let hId := mkIdent hN; let fId := mkIdent fN; let nId := mkIdent nN
     let kd := Syntax.mkNumLit (toString i)
     let w := Syntax.mkNumLit (toString (classWidth (classOf spec.size)))
     -- `alive`.
