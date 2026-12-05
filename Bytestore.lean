@@ -1,5 +1,6 @@
+import Bytestore.Bits
 import Bytestore.Codec
 import Bytestore.Mem
-import Bytestore.Bits
-import Bytestore.Store
-import Bytestore.Arena
+import Bytestore.SlotMap.Schema
+import Bytestore.SlotMap.Model
+import Bytestore.SlotMap.Spec

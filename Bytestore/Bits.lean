@@ -1,72 +1,88 @@
 /-!
 # Pointer and header words
 
-A pointer is one word: the slot number in the low 32 bits and the slot's generation in the high
-32 bits. Every slot has a header word:
+A pointer is one number, `slot * 2^20 + gen`: the slot number and the slot's generation. Every
+slot has a header word:
 
+* never used: `0`;
 * live: `1 + 2 * kind + gen * 2^32`, with `kind < 2^31`;
-* dead: `gen * 2^32`, keeping the generation so the next allocation of the slot can bump it.
+* dead: `gen * 2^32`, keeping the generation so that the next allocation of the slot bumps it.
 
 A pointer is live when its slot's header is exactly the live header for its kind and generation.
 Freeing a slot, or reusing it under a new generation, makes the old pointers dead.
 
-The layouts are written with `+`, `*`, `/` and `%` by powers of two rather than bit operations:
-the C compiler emits the same shifts and masks, and `omega` proves every lemma here, so the
-proofs need no axiom beyond the standard three.
+Generations run from `1` to `maxGen = 2^20 - 1`; a slot freed at `maxGen` is retired. Headers are
+below `2^52`, so they fit a 64-bit word; pointers are unbounded in the logic.
+
+Everything is written with `+`, `*`, `/` and `%` by powers of two, so `omega` proves the lemmas
+here. The `UInt64` versions used by the byte implementation compile to shifts and masks.
 -/
 
 namespace Bytestore
 
-/-- `omega` for goals about `UInt64` arithmetic: move everything to `Nat` first. -/
-macro "u64_omega" : tactic =>
-  `(tactic| (simp only [UInt64.lt_iff_toNat_lt, ← UInt64.toNat_inj, UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat, Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod] at *; omega))
+/-- The last generation a slot is used under. -/
+def maxGen : Nat := 1048575
+/-- The number of slots the byte implementation can hold: `2^43`. -/
+def slotLimit : Nat := 8796093022208
 
-@[inline] def mkHdr (kd : Nat) (g : UInt64) : UInt64 := 1 + 2 * kd.toUInt64 + g * 4294967296
-@[inline] def deadHdr (g : UInt64) : UInt64 := g * 4294967296
-/-- The generation after the one stored in a header, wrapping at `2^32`. -/
-@[inline] def nextGen (h : UInt64) : UInt64 := (h / 4294967296 + 1) % 4294967296
+@[inline] def mkHdr (kd g : Nat) : Nat := 1 + 2 * kd + g * 4294967296
+@[inline] def deadHdr (g : Nat) : Nat := g * 4294967296
+/-- The generation recorded in a header. -/
+@[inline] def genH (h : Nat) : Nat := h / 4294967296
 
-@[inline] def mkRaw (slot : Nat) (g : UInt64) : UInt64 := slot.toUInt64 + g * 4294967296
-@[inline] def slotOf (r : UInt64) : Nat := (r % 4294967296).toNat
-@[inline] def genOf (r : UInt64) : UInt64 := r / 4294967296
+@[inline] def mkRaw (s g : Nat) : Nat := s * 1048576 + g
+@[inline] def slotOf (r : Nat) : Nat := r / 1048576
+@[inline] def genOf (r : Nat) : Nat := r % 1048576
 
-/-- Whether a header word is live. -/
-@[inline] def isLive (h : UInt64) : Bool := h % 2 == 1
+theorem mkHdr_inj {kd kd' g g' : Nat} (hk : kd < 2 ^ 31) (hk' : kd' < 2 ^ 31)
+    (h : mkHdr kd g = mkHdr kd' g') : kd = kd' ∧ g = g' := by
+  unfold mkHdr at h; omega
 
-theorem nextGen_lt (h : UInt64) : nextGen h < 4294967296 := by unfold nextGen; u64_omega
+theorem mkHdr_odd (kd g : Nat) : mkHdr kd g % 2 = 1 := by unfold mkHdr; omega
+theorem deadHdr_even (g : Nat) : deadHdr g % 2 = 0 := by unfold deadHdr; omega
 
-theorem genOf_lt (r : UInt64) : genOf r < 4294967296 := by
-  unfold genOf; have := r.toNat_lt; u64_omega
+theorem genH_mkHdr {kd : Nat} (g : Nat) (hk : kd < 2 ^ 31) : genH (mkHdr kd g) = g := by
+  unfold genH mkHdr; omega
 
-theorem slotOf_lt (r : UInt64) : slotOf r < 2 ^ 32 := by unfold slotOf; u64_omega
+theorem genH_deadHdr (g : Nat) : genH (deadHdr g) = g := by unfold genH deadHdr; omega
 
-theorem mkHdr_inj {kd kd' : Nat} {g g' : UInt64} (hk : kd < 2 ^ 31) (hk' : kd' < 2 ^ 31)
-    (hg : g < 4294967296) (hg' : g' < 4294967296) (h : mkHdr kd g = mkHdr kd' g') :
-    kd = kd' ∧ g = g' := by
-  unfold mkHdr at h
-  have e : kd % 2 ^ 64 = kd' % 2 ^ 64 ∧ g = g' := by u64_omega
-  rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at e
-  exact e
+theorem ne_mkHdr_of_even {x : Nat} (h : x % 2 = 0) (kd g : Nat) : x ≠ mkHdr kd g := by
+  intro e; have := mkHdr_odd kd g; omega
 
-theorem mkHdr_live (kd : Nat) (g : UInt64) : mkHdr kd g % 2 = 1 := by
-  unfold mkHdr; u64_omega
+theorem slotOf_mkRaw (s : Nat) {g : Nat} (hg : g < 1048576) : slotOf (mkRaw s g) = s := by
+  unfold slotOf mkRaw; omega
 
-theorem deadHdr_dead (g : UInt64) : deadHdr g % 2 = 0 := by
-  unfold deadHdr; u64_omega
+theorem genOf_mkRaw (s : Nat) {g : Nat} (hg : g < 1048576) : genOf (mkRaw s g) = g := by
+  unfold genOf mkRaw; omega
 
-theorem ne_mkHdr_of_dead {x : UInt64} (h : x % 2 = 0) (kd : Nat) (g : UInt64) : x ≠ mkHdr kd g := by
-  intro e; have := mkHdr_live kd g; rw [← e, h] at this; exact absurd this (by decide)
-
-theorem slotOf_mkRaw {s : Nat} (g : UInt64) (hs : s < 2 ^ 32) (hg : g < 4294967296) :
-    slotOf (mkRaw s g) = s := by
-  unfold slotOf mkRaw; u64_omega
-
-theorem genOf_mkRaw {s : Nat} {g : UInt64} (hs : s < 2 ^ 32) (hg : g < 4294967296) :
-    genOf (mkRaw s g) = g := by
-  unfold genOf mkRaw; u64_omega
+theorem genOf_lt (r : Nat) : genOf r < 1048576 := by unfold genOf; omega
 
 /-- A pointer is determined by its slot and generation. -/
-theorem raw_eq {r r' : UInt64} (h1 : slotOf r = slotOf r') (h2 : genOf r = genOf r') : r = r' := by
-  unfold slotOf genOf at *; u64_omega
+theorem raw_eq {r r' : Nat} (h1 : slotOf r = slotOf r') (h2 : genOf r = genOf r') : r = r' := by
+  unfold slotOf genOf at *; omega
+
+/-- A pointer with a nonzero generation is not `0`. -/
+theorem raw_ne_zero {r : Nat} (h : 1 ≤ genOf r) : r ≠ 0 := by unfold genOf at h; omega
+
+/-! ## `UInt64` versions -/
+
+/-- `omega` for goals about `UInt64` arithmetic: move everything to `Nat` first. -/
+macro "u64_omega" : tactic =>
+  `(tactic| (simp only [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, ← UInt64.toNat_inj,
+      UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat,
+      Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod] at *; omega))
+
+@[inline] def mkHdrU (kd : Nat) (g : UInt64) : UInt64 := 1 + 2 * kd.toUInt64 + g * 4294967296
+@[inline] def deadHdrU (g : UInt64) : UInt64 := g * 4294967296
+
+theorem toNat_mkHdrU {kd : Nat} {g : UInt64} (hk : kd < 2 ^ 31) (hg : g.toNat < 1048576) :
+    (mkHdrU kd g).toNat = mkHdr kd g.toNat := by
+  unfold mkHdrU mkHdr
+  have : kd % 2 ^ 64 = kd := Nat.mod_eq_of_lt (by omega)
+  u64_omega
+
+theorem toNat_deadHdrU {g : UInt64} (hg : g.toNat < 1048576) :
+    (deadHdrU g).toNat = deadHdr g.toNat := by
+  unfold deadHdrU deadHdr; u64_omega
 
 end Bytestore

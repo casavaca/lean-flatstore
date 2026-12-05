@@ -1,42 +1,50 @@
 /-!
-# Fixed-width codecs
+# Field codecs
 
-A field value is stored as one 64-bit word. `WordCodec α` says how, and proves that decoding an
-encoded value gives it back. Encoding need not be onto: `dec` may map unused words anywhere.
+Every field is stored as one word. `Codec α` says how: `enc` and `dec` map values to words and
+back, with `dec (enc a) = a`. The model stores the words as `Nat`; the byte implementation stores
+them as `UInt64` through `encW` and `decW`, which must agree with `enc` and `dec` on every word
+below `2^64`.
+
+A codec is `wide` when `enc` can exceed `2^64`. Only pointers are wide: a pointer is unbounded in
+the logic, and below `2^63` whenever the store handed it out. Writing a wide value of `2^63` or
+more aborts the byte implementation (see `DESIGN.md`).
+
+Most codecs encode into a `UInt64`; `Codec.ofWord` builds one from that.
 -/
 
 namespace Bytestore
 
-class WordCodec (α : Type) where
-  enc : α → UInt64
-  dec : UInt64 → α
+class Codec (α : Type) where
+  enc : α → Nat
+  dec : Nat → α
   dec_enc : ∀ a, dec (enc a) = a
+  encW : α → UInt64
+  decW : UInt64 → α
+  wide : Bool
+  enc_lt : wide = false → ∀ a, enc a < 2 ^ 64
+  encW_eq : ∀ a, enc a < 2 ^ 64 → (encW a).toNat = enc a
+  decW_eq : ∀ w, decW w = dec w.toNat
 
-attribute [simp] WordCodec.dec_enc
+attribute [simp] Codec.dec_enc
 
-instance : WordCodec UInt64 where
-  enc a := a
-  dec w := w
-  dec_enc _ := rfl
+/-- A codec from an encoding into one `UInt64`. -/
+@[inline, instance_reducible] def Codec.ofWord {α : Type} (enc : α → UInt64) (dec : UInt64 → α)
+    (h : ∀ a, dec (enc a) = a) : Codec α where
+  enc a := (enc a).toNat
+  dec n := dec n.toUInt64
+  dec_enc a := by simp [h]
+  encW := enc
+  decW := dec
+  wide := false
+  enc_lt _ a := (enc a).toNat_lt
+  encW_eq _ _ := rfl
+  decW_eq w := by simp
 
-instance : WordCodec UInt32 where
-  enc a := a.toUInt64
-  dec w := w.toUInt32
-  dec_enc a := by simp
-
-instance : WordCodec UInt16 where
-  enc a := a.toUInt64
-  dec w := w.toUInt16
-  dec_enc a := by simp
-
-instance : WordCodec UInt8 where
-  enc a := a.toUInt64
-  dec w := w.toUInt8
-  dec_enc a := by simp
-
-instance : WordCodec Bool where
-  enc b := if b then 1 else 0
-  dec w := w != 0
-  dec_enc b := by cases b <;> decide
+instance : Codec UInt64 := .ofWord id id fun _ => rfl
+instance : Codec UInt32 := .ofWord (·.toUInt64) (·.toUInt32) fun a => by simp
+instance : Codec UInt16 := .ofWord (·.toUInt64) (·.toUInt16) fun a => by simp
+instance : Codec UInt8 := .ofWord (·.toUInt64) (·.toUInt8) fun a => by simp
+instance : Codec Bool := .ofWord (fun b => if b then 1 else 0) (· != 0) fun b => by cases b <;> decide
 
 end Bytestore

@@ -1,51 +1,44 @@
 import Std.Data.HashMap
-import Std.Tactic.BVDecide
+import Bytestore.Bits
 
 /-!
 # Word memories
 
-A `Mem` is an array of 64-bit words with a capacity. Writes past the capacity do nothing;
-`grow` raises the capacity without changing any word. Both store instances are built on top of
-this interface, so the allocator and its proofs are written once.
+The byte implementation keeps 64-bit words in a `ByteArray`, word `i` at bytes `[8i, 8i+8)` in
+little-endian order. `read64` and `write64` are defined here byte by byte, and every proof uses
+these definitions; at run time `@[extern]` replaces them with the two functions in `c/mem.c`.
+
+The model keeps unbounded words in a hash map, `NatMem`.
 -/
 
 namespace Bytestore
 
-class Mem (M : Type) where
-  empty : M
-  cap : M → Nat
-  read : M → Nat → UInt64
-  write : M → Nat → UInt64 → M
-  /-- Raise the capacity to at least `n` words. -/
-  grow : M → Nat → M
-  cap_write : ∀ m i w, cap (write m i w) = cap m
-  read_write : ∀ m i w j, read (write m i w) j = if i = j ∧ i < cap m then w else read m j
-  cap_grow : ∀ m n, n ≤ cap (grow m n)
-  cap_le_grow : ∀ m n, cap m ≤ cap (grow m n)
-  read_grow : ∀ m n j, read (grow m n) j = read m j
-
-attribute [simp] Mem.cap_write Mem.read_grow
-
 /-! ## Bytes -/
 
-/-- Little-endian 64-bit load; bytes past the end read as `0`. Written with `+` and `*` by
-powers of two, which compile to the same shifts and ors, so that `omega` can prove the round trip. -/
-@[inline] def read64 (b : ByteArray) (o : Nat) : UInt64 :=
+/-- Little-endian 64-bit load at byte offset `o`; bytes past the end read as `0`. Written with `+`
+and `*` by powers of two so that `omega` can prove the round trip. -/
+def readN (b : ByteArray) (o : Nat) : UInt64 :=
   b[o]!.toUInt64 + b[o+1]!.toUInt64 * 256 + b[o+2]!.toUInt64 * 65536 +
   b[o+3]!.toUInt64 * 16777216 + b[o+4]!.toUInt64 * 4294967296 +
   b[o+5]!.toUInt64 * 1099511627776 + b[o+6]!.toUInt64 * 281474976710656 +
   b[o+7]!.toUInt64 * 72057594037927936
 
-/-- Little-endian 64-bit store; bytes past the end are not written. -/
-@[inline] def write64 (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
+/-- Little-endian 64-bit store at byte offset `o`; bytes past the end are not written. -/
+def writeN (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
   (((((((b.set! o v.toUInt8).set! (o+1) (v / 256).toUInt8).set! (o+2) (v / 65536).toUInt8).set!
     (o+3) (v / 16777216).toUInt8).set! (o+4) (v / 4294967296).toUInt8).set!
     (o+5) (v / 1099511627776).toUInt8).set! (o+6) (v / 281474976710656).toUInt8).set!
     (o+7) (v / 72057594037927936).toUInt8
 
-@[simp] theorem size_write64 (b : ByteArray) (o : Nat) (v : UInt64) :
-    (write64 b o v).size = b.size := by
-  simp [write64]
+/-- `readN` at a `UInt64` offset. -/
+def read64 (b : @& ByteArray) (o : UInt64) : UInt64 := readN b o.toNat
+
+/-- `writeN` at a `UInt64` offset. -/
+def write64 (b : ByteArray) (o : UInt64) (v : UInt64) : ByteArray := writeN b o.toNat v
+
+@[simp] theorem size_writeN (b : ByteArray) (o : Nat) (v : UInt64) :
+    (writeN b o v).size = b.size := by
+  simp [writeN]
 
 theorem bytes_roundtrip (v : UInt64) :
     v % 256 + v / 256 % 256 * 256 + v / 65536 % 256 * 65536 + v / 16777216 % 256 * 16777216 +
@@ -57,181 +50,187 @@ theorem bytes_roundtrip (v : UInt64) :
     UInt64.toNat_mod, UInt64.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at *
   omega
 
-theorem getElem!_write64_out (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat)
-    (h : j < o ∨ o + 8 ≤ j) : (write64 b o v)[j]! = b[j]! := by
-  simp only [write64]
+theorem getElem!_writeN_out (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat)
+    (h : j < o ∨ o + 8 ≤ j) : (writeN b o v)[j]! = b[j]! := by
+  simp only [writeN]
   repeat rw [ByteArray.getElem!_set!_ne _ _ _ _ (by omega)]
 
-theorem read64_write64_disjoint (b : ByteArray) (o o' : Nat) (v : UInt64)
-    (h : o + 8 ≤ o' ∨ o' + 8 ≤ o) : read64 (write64 b o v) o' = read64 b o' := by
-  simp only [read64]
-  repeat rw [getElem!_write64_out _ _ _ _ (by omega)]
+theorem readN_writeN_disjoint (b : ByteArray) (o o' : Nat) (v : UInt64)
+    (h : o + 8 ≤ o' ∨ o' + 8 ≤ o) : readN (writeN b o v) o' = readN b o' := by
+  simp only [readN]
+  repeat rw [getElem!_writeN_out _ _ _ _ (by omega)]
 
-theorem getElem!_write64 (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat) (h : o + 8 ≤ b.size) :
-    (write64 b o v)[j]! =
+theorem getElem!_writeN (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat) (h : o + 8 ≤ b.size) :
+    (writeN b o v)[j]! =
       if o + 7 = j then (v / 72057594037927936).toUInt8 else
       if o + 6 = j then (v / 281474976710656).toUInt8 else
       if o + 5 = j then (v / 1099511627776).toUInt8 else if o + 4 = j then (v / 4294967296).toUInt8 else
       if o + 3 = j then (v / 16777216).toUInt8 else if o + 2 = j then (v / 65536).toUInt8 else
       if o + 1 = j then (v / 256).toUInt8 else if o = j then v.toUInt8 else b[j]! := by
-  simp only [write64]
+  simp only [writeN]
   repeat rw [ByteArray.getElem!_set! _ _ _ _ (by first | omega | (simp only [ByteArray.size_set!]; omega))]
 
-theorem read64_write64_self (b : ByteArray) (o : Nat) (v : UInt64) (h : o + 8 ≤ b.size) :
-    read64 (write64 b o v) o = v := by
-  simp only [read64, getElem!_write64 _ _ _ _ h]
+theorem readN_writeN_self (b : ByteArray) (o : Nat) (v : UInt64) (h : o + 8 ≤ b.size) :
+    readN (writeN b o v) o = v := by
+  simp only [readN, getElem!_writeN _ _ _ _ h]
   simp
   exact bytes_roundtrip v
 
-theorem getElem!_write64_of_size_le (b : ByteArray) (o : Nat) (v : UInt64) (h : b.size ≤ o)
-    (j : Nat) : (write64 b o v)[j]! = b[j]! := by
-  by_cases hj : j < o ∨ o + 8 ≤ j
-  · exact getElem!_write64_out _ _ _ _ hj
-  · have : o ≤ j := by omega
-    rw [getElem!_neg (write64 b o v) j (by rw [size_write64]; omega),
-      getElem!_neg b j (by omega)]
+/-! ## Zero bytes and growing -/
 
-theorem read64_write64_out (b : ByteArray) (o : Nat) (v : UInt64) (h : b.size ≤ o) :
-    read64 (write64 b o v) o = read64 b o := by
-  simp only [read64, getElem!_write64_of_size_le _ _ _ h]
+/-- `n` zero bytes, built by doubling so that it costs a few `memcpy`s rather than `n` pushes. -/
+def zeros (n : Nat) : ByteArray :=
+  if _h : n = 0 then .empty
+  else
+    let half := zeros (n / 2)
+    let d := half ++ half
+    if n % 2 = 1 then d.push 0 else d
+termination_by n
+decreasing_by omega
 
-/-- Zero bytes appended to `b` until it has at least `n` bytes. -/
-def pushZeros (b : ByteArray) : Nat → ByteArray
-  | 0 => b
-  | k + 1 => pushZeros (b.push 0) k
-
-theorem size_pushZeros (b : ByteArray) (k : Nat) : (pushZeros b k).size = b.size + k := by
-  induction k generalizing b with
-  | zero => rfl
-  | succ k ih => simp [pushZeros, ih, ByteArray.size_push]; omega
-
-theorem getElem!_pushZeros (b : ByteArray) (k j : Nat) : (pushZeros b k)[j]! = b[j]! := by
-  induction k generalizing b with
-  | zero => rfl
-  | succ k ih =>
-    simp only [pushZeros, ih, ByteArray.getElem!_push]
+theorem size_zeros (n : Nat) : (zeros n).size = n := by
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    unfold zeros
     split
-    · rename_i e; subst e; rw [getElem!_neg _ _ (by omega)]; rfl
+    · simp_all
+    · have := ih (n / 2) (by omega)
+      split <;> simp [ByteArray.size_append, ByteArray.size_push, this] <;> omega
+
+theorem getElem!_eq (b : ByteArray) (i : Nat) : b[i]! = if h : i < b.size then b[i] else 0 := by
+  split
+  · rename_i h; exact getElem!_pos b i h
+  · rename_i h; exact getElem!_neg b i h
+
+theorem getElem!_zeros (n i : Nat) : (zeros n)[i]! = 0 := by
+  induction n using Nat.strongRecOn generalizing i with
+  | ind n ih =>
+    unfold zeros
+    split
+    · rfl
+    · have hs := size_zeros (n / 2)
+      have half : ∀ j : Nat, (zeros (n / 2) ++ zeros (n / 2))[j]! = 0 := by
+        intro j
+        rw [getElem!_eq]
+        split
+        · rename_i h2
+          by_cases h1 : j < (zeros (n / 2)).size
+          · rw [ByteArray.getElem_append_left h1]
+            have := ih (n / 2) (by omega) j; rw [getElem!_eq, dite_eq_left h1] at this; exact this
+          · rw [ByteArray.getElem_append_right (by omega)]
+            have := ih (n / 2) (by omega) (j - (zeros (n / 2)).size)
+            rw [getElem!_eq, dite_eq_left (by simp [ByteArray.size_append] at h2; omega)] at this
+            exact this
+        · rfl
+      split
+      · rw [ByteArray.getElem!_push]; split
+        · rfl
+        · exact half i
+      · exact half i
+
+/-- Appending zero bytes does not change any byte, counting bytes past the end as `0`. -/
+theorem getElem!_append_zeros (b : ByteArray) (k i : Nat) : (b ++ zeros k)[i]! = b[i]! := by
+  have hs := size_zeros k
+  rw [getElem!_eq, getElem!_eq]
+  by_cases h1 : i < b.size
+  · rw [dite_eq_left (by simp [ByteArray.size_append]; omega), dite_eq_left h1,
+      ByteArray.getElem_append_left h1]
+  · rw [dite_eq_right h1]
+    split
+    · rename_i h2
+      rw [ByteArray.getElem_append_right (by omega)]
+      have := getElem!_zeros k (i - b.size)
+      rw [getElem!_eq, dite_eq_left (by simp [ByteArray.size_append] at h2; omega)] at this
+      exact this
     · rfl
 
-/-! ## Bytes as a word memory
+/-! ## Words
 
-The memory is a bare `ByteArray`, with no wrapper structure: a wrapper would hold a reference to
-the array while a write runs, and every write would copy the whole array.
-
-Word `i` occupies bytes `[8i, 8i+8)`, and the capacity is `size / 8`, so `i < cap` already
-implies the word is inside the array whatever the size is.
+Word `i` occupies bytes `[8i, 8i+8)`. Indices are `UInt64`; every index used is below `2^61`, so
+`8 * i` does not wrap.
 -/
 
-namespace ByteMem
+/-- The number of whole words in a byte array. -/
+@[inline] def capW (b : ByteArray) : Nat := b.size / 8
 
-@[inline] def cap (b : ByteArray) : Nat := b.size / 8
-@[inline] def read (b : ByteArray) (i : Nat) : UInt64 := read64 b (8 * i)
-/-- Write word `i`; a word that does not fit entirely in the array is not written, so that the
-laws hold whatever the size is. The guard is one comparison, and the arena's own bounds already
-imply it. -/
-@[inline] def write (b : ByteArray) (i : Nat) (w : UInt64) : ByteArray :=
-  if 8 * i + 8 ≤ b.size then write64 b (8 * i) w else b
+@[inline] def rdW (b : @& ByteArray) (i : UInt64) : UInt64 := read64 b (i * 8)
+@[inline] def wrW (b : ByteArray) (i : UInt64) (w : UInt64) : ByteArray := write64 b (i * 8) w
 
-/-- Grow to at least `n` words, doubling so that growing one slot at a time is amortized
-constant. The array is marked linear, so that a write that would copy it panics under
+/-- Grow to at least `n` words, doubling so that growing one slot at a time is amortized constant.
+The array is marked linear, so that a write that would copy it aborts under
 `LEAN_ABORT_ON_NONLINEAR=1` instead of silently costing a copy. -/
-def grow (b : ByteArray) (n : Nat) : ByteArray :=
-  if n ≤ cap b then b
-  else (pushZeros b (8 * max n (2 * cap b) - b.size)).markLinear
+def growW (b : ByteArray) (n : Nat) : ByteArray :=
+  if n ≤ capW b then b
+  else (b ++ zeros (8 * max n (2 * capW b) - b.size)).markLinear
 
-/-- A word fits exactly when its index is below the capacity. -/
-theorem fits_iff {b : ByteArray} {i : Nat} : 8 * i + 8 ≤ b.size ↔ i < cap b := by
-  unfold cap
+theorem toNat_mul8 {i : UInt64} (h : i.toNat < 2 ^ 61) : (i * 8).toNat = i.toNat * 8 := by
+  u64_omega
+
+theorem fits_iff {b : ByteArray} {i : Nat} : i * 8 + 8 ≤ b.size ↔ i < capW b := by
+  unfold capW
   have : b.size / 8 * 8 ≤ b.size := Nat.div_mul_le_self _ _
   have : b.size < b.size / 8 * 8 + 8 := Nat.lt_div_mul_add (by omega)
   omega
 
-theorem cap_write (b : ByteArray) (i : Nat) (w : UInt64) : cap (write b i w) = cap b := by
-  unfold write; split
-  · simp only [cap, size_write64]
-  · rfl
+@[simp] theorem capW_wrW (b : ByteArray) (i w : UInt64) : capW (wrW b i w) = capW b := by
+  simp [capW, wrW, write64]
 
-theorem cap_grow (b : ByteArray) (n : Nat) : n ≤ cap (grow b n) := by
-  unfold grow; split
-  · assumption
-  · simp only [cap, ByteArray.markLinear_eq, size_pushZeros]; omega
+theorem getElem!_writeN_of_size_le (b : ByteArray) (o : Nat) (v : UInt64) (h : b.size ≤ o)
+    (j : Nat) : (writeN b o v)[j]! = b[j]! := by
+  by_cases hj : j < o ∨ o + 8 ≤ j
+  · exact getElem!_writeN_out _ _ _ _ hj
+  · rw [getElem!_neg (writeN b o v) j (by rw [size_writeN]; omega), getElem!_neg b j (by omega)]
 
-theorem cap_le_grow (b : ByteArray) (n : Nat) : cap b ≤ cap (grow b n) := by
-  unfold grow; split
-  · exact Nat.le_refl _
-  · simp only [cap, ByteArray.markLinear_eq, size_pushZeros]; omega
-
-theorem read_grow (b : ByteArray) (n j : Nat) : read (grow b n) j = read b j := by
-  unfold grow; split
-  · rfl
-  · simp only [read, ByteArray.markLinear_eq, read64, getElem!_pushZeros]
-
-theorem read_write (b : ByteArray) (i : Nat) (w : UInt64) (j : Nat) :
-    read (write b i w) j = if i = j ∧ i < cap b then w else read b j := by
-  simp only [read, write]
-  by_cases hi : i < cap b
-  · rw [if_pos (fits_iff.mpr hi)]
-    by_cases hij : i = j
+/-- Reading a word after writing one. The arrays here always hold whole words. -/
+theorem rdW_wrW (b : ByteArray) {i j : UInt64} (w : UInt64) (hb : b.size % 8 = 0)
+    (hi : i.toNat < 2 ^ 61) (hj : j.toNat < 2 ^ 61) :
+    rdW (wrW b i w) j = if i = j ∧ i.toNat < capW b then w else rdW b j := by
+  simp only [rdW, wrW, read64, write64, toNat_mul8 hi, toNat_mul8 hj]
+  by_cases hc : i.toNat < capW b
+  · by_cases hij : i = j
     · subst hij
-      simp only [hi, and_self, ite_true]
-      exact read64_write64_self _ _ _ (fits_iff.mpr hi)
+      simp only [hc, and_self, ite_true]
+      exact readN_writeN_self _ _ _ (fits_iff.mpr hc)
     · simp only [hij, false_and, ite_false]
-      exact read64_write64_disjoint _ _ _ _ (by omega)
-  · rw [if_neg (fun hf => hi (fits_iff.mp hf))]
-    simp only [hi, and_false, ite_false]
+      have : i.toNat ≠ j.toNat := fun e => hij (UInt64.toNat_inj.mp e)
+      exact readN_writeN_disjoint _ _ _ _ (by omega)
+  · simp only [hc, and_false, ite_false]
+    have hsz : b.size ≤ i.toNat * 8 := by unfold capW at hc; omega
+    simp only [readN, getElem!_writeN_of_size_le _ _ _ hsz]
 
-end ByteMem
+@[simp] theorem rdW_growW (b : ByteArray) (n : Nat) (j : UInt64) : rdW (growW b n) j = rdW b j := by
+  unfold growW; split
+  · rfl
+  · simp only [rdW, read64, readN, ByteArray.markLinear_eq, getElem!_append_zeros]
 
-instance : Mem ByteArray where
-  -- `ByteArray.empty` is a shared compile-time constant, so it is not marked; `grow` marks the
-  -- array it allocates.
-  empty := ByteArray.empty
-  cap := ByteMem.cap
-  read := ByteMem.read
-  write := ByteMem.write
-  grow := ByteMem.grow
-  cap_write := ByteMem.cap_write
-  read_write := ByteMem.read_write
-  cap_grow := ByteMem.cap_grow
-  cap_le_grow := ByteMem.cap_le_grow
-  read_grow := ByteMem.read_grow
+theorem capW_growW (b : ByteArray) (n : Nat) : n ≤ capW (growW b n) := by
+  unfold growW; split
+  · assumption
+  · simp only [capW, ByteArray.markLinear_eq, ByteArray.size_append, size_zeros]; omega
 
-/-! ## Hash map -/
+theorem capW_le_growW (b : ByteArray) (n : Nat) : capW b ≤ capW (growW b n) := by
+  unfold growW; split
+  · exact Nat.le_refl _
+  · simp only [capW, ByteArray.markLinear_eq, ByteArray.size_append, size_zeros]; omega
 
-/-- Words in a hash map from index to word; missing words read as `0`. -/
-structure HashMem where
-  map : Std.HashMap Nat UInt64
-  cap : Nat
+/-! ## Unbounded words, for the model -/
 
-namespace HashMem
+/-- Words indexed by `Nat`, each a `Nat`; missing words read as `0`. -/
+structure NatMem where
+  map : Std.HashMap Nat Nat := {}
 
-@[inline] def read (m : HashMem) (i : Nat) : UInt64 := m.map.getD i 0
-@[inline] def write (m : HashMem) (i : Nat) (w : UInt64) : HashMem :=
-  if i < m.cap then ⟨m.map.insert i w, m.cap⟩ else m
+namespace NatMem
 
-theorem cap_write (m : HashMem) (i : Nat) (w : UInt64) : (m.write i w).cap = m.cap := by
-  unfold write; split <;> rfl
+@[inline] def read (m : NatMem) (i : Nat) : Nat := m.map.getD i 0
+@[inline] def write (m : NatMem) (i w : Nat) : NatMem := ⟨m.map.insert i w⟩
 
-theorem read_write (m : HashMem) (i : Nat) (w : UInt64) (j : Nat) :
-    (m.write i w).read j = if i = j ∧ i < m.cap then w else m.read j := by
-  unfold write read
-  by_cases hi : i < m.cap
-  · simp only [hi, ite_true, Std.HashMap.getD_insert, beq_iff_eq, and_true]
-  · simp only [hi, ite_false, and_false]
+theorem read_write (m : NatMem) (i w j : Nat) :
+    (m.write i w).read j = if i = j then w else m.read j := by
+  simp only [read, write, Std.HashMap.getD_insert, beq_iff_eq]
 
-end HashMem
+@[simp] theorem read_empty (j : Nat) : ({} : NatMem).read j = 0 := by
+  simp [read]
 
-instance : Mem HashMem where
-  empty := ⟨{}, 0⟩
-  cap m := m.cap
-  read := HashMem.read
-  write := HashMem.write
-  grow m n := ⟨m.map, max m.cap n⟩
-  cap_write := HashMem.cap_write
-  read_write := HashMem.read_write
-  cap_grow m n := Nat.le_max_right _ _
-  cap_le_grow m n := Nat.le_max_left _ _
-  read_grow m n j := rfl
+end NatMem
 
 end Bytestore
