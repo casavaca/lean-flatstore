@@ -134,11 +134,14 @@ def oBumpEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → Ow
   | fuel + 1 =>
     let d := u.getL e OEdgeF.dst
     let q := u.childN e OEdgeO.next
-    let u' := oSetLabel u d (oLabel u d + 1)
+    -- The written value is bound once: reading it again inside `afterSet`, whose value argument
+    -- is erased, would keep `u` alive across the write, and the write would copy the store.
+    let v := oLabel u d + 1
+    let u' := oSetLabel u d v
     if h : q.raw = 0 then u'
     else
       -- `q` is still the own word of `e` in `u'`, so the walk continues unchecked.
-      oBumpEdges u' ((u.live e OEdgeO.next h).afterSet d ONodeF.label (oLabel u d + 1)) fuel
+      oBumpEdges u' ((u.live e OEdgeO.next h).afterSet d ONodeF.label v) fuel
 
 /-! ## The workload -/
 

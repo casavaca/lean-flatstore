@@ -63,41 +63,52 @@ an unsigned division by a power of two, and `omega` can prove the lemmas `Refine
 /-- The generation in a header word: bits 32 to 51. -/
 @[inline] def genHU (h : UInt64) : UInt64 := h / 4294967296 % 1048576
 
-/-- The word of a pointer. A `Ptr` holds an unbounded `Nat`, and `Ptr.mk` is public, so a pointer
-larger than a word can be handed to any operation; it becomes `0`, which is never live, and the
-model has it dead too, because its slot is past `next`. Without this, such a pointer would be
-truncated and could hit a live object.
+/-- Whether `p.raw` fits a word, so that `p.raw.toUInt64` is `p.raw` itself. `Ptr` holds an
+unbounded `Nat` and `Ptr.mk` is public, so a pointer larger than a word can be handed to any
+operation; `alive` below tests this first, and every operation that uses a pointer's word tests
+`alive` first, so a pointer that would be truncated is dead everywhere instead.
 
 The bound is written `≤ 2^63 - 1` rather than `< 2^63`: `2^63 - 1` is the largest `Nat` the
 runtime keeps as a scalar, so the comparison is a machine comparison, while `2^63` is a heap
 number and comparing against it calls into GMP. -/
-@[inline] def rawU {k : K} (p : Ptr k) : UInt64 :=
-  if p.raw ≤ 9223372036854775807 then p.raw.toUInt64 else 0
+@[inline] def fitsW {k : K} (p : Ptr k) : Bool := p.raw ≤ 9223372036854775807
 
 omit [Schema K] in
-@[simp] theorem toNat_rawU {k : K} (p : Ptr k) (h : p.raw < 2 ^ 63) : (rawU p).toNat = p.raw := by
-  rw [rawU, ite_eq_left (show p.raw ≤ 9223372036854775807 by omega)]
-  simpa using Nat.mod_eq_of_lt (show p.raw < 2 ^ 64 by omega)
+@[simp] theorem toNat_toUInt64 {k : K} (p : Ptr k) (h : fitsW p) : (p.raw.toUInt64).toNat = p.raw :=
+  by
+  have : p.raw < 2 ^ 64 := by
+    have := (decide_eq_true_iff).mp h
+    omega
+  simpa using Nat.mod_eq_of_lt this
 
 omit [Schema K] in
-theorem rawU_eq_zero {k : K} (p : Ptr k) (h : ¬ p.raw < 2 ^ 63) : rawU p = 0 := by
-  rw [rawU, ite_eq_right (show ¬ p.raw ≤ 9223372036854775807 by omega)]
+theorem fitsW_eq_false {k : K} (p : Ptr k) (h : ¬ p.raw < 2 ^ 63) : fitsW p = false := by
+  simp only [fitsW, decide_eq_false_iff_not]
+  omega
+
+omit [Schema K] in
+theorem fitsW_of_lt {k : K} (p : Ptr k) (h : p.raw < 2 ^ 63) : fitsW p := by
+  simp only [fitsW, decide_eq_true_iff]
+  omega
 
 @[inline] def aliveRawU (s : Impl K) (kd : Nat) (r : UInt64) : Bool :=
   slotU r < s.next && rdW s.hdr (slotU r) == mkHdrU kd (genU r)
 
 def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
 
+/-- Whether `p` points at a live object. A pointer too large for a word is dead. -/
 @[inline] def alive (s : Impl K) {k : K} (p : Ptr k) : Bool :=
-  s.aliveRawU (kindIdx k) (rawU p)
+  fitsW p && s.aliveRawU (kindIdx k) p.raw.toUInt64
 
 @[inline] def get (s : Impl K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if s.aliveRawU (kindIdx k) (rawU p) then
-    (codec f).decW (rdW s.fld (offU (K := K) (rawU p) (index f).toUInt64))
+  if s.alive p then
+    (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
   else dflt f
 
+/-- `get` for a pointer known to be alive. The word is `p.raw.toUInt64` with no test: `alive`
+holds, so `p.raw` fits a word. -/
 @[inline] def getA (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (_ : s.alive p) : Ty f :=
-  (codec f).decW (rdW s.fld (offU (K := K) (rawU p) (index f).toUInt64))
+  (codec f).decW (rdW s.fld (offU (K := K) p.raw.toUInt64 (index f).toUInt64))
 
 /-- Write the word at field index `o`. The record is taken apart first. -/
 @[inline] def setW (s : Impl K) (o w : UInt64) : Impl K :=
@@ -105,8 +116,8 @@ def empty : Impl K := ⟨.empty, .empty, 0, 0⟩
   | ⟨hdr, fld, next, head⟩ => ⟨hdr, wrW fld o w, next, head⟩
 
 @[inline] def set (s : Impl K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Impl K :=
-  if s.aliveRawU (kindIdx k) (rawU p) then
-    s.setW (offU (K := K) (rawU p) (index f).toUInt64) ((codec f).encW v)
+  if s.alive p then
+    s.setW (offU (K := K) p.raw.toUInt64 (index f).toUInt64) ((codec f).encW v)
   else s
 
 @[simp] theorem hdr_setW (s : Impl K) (o w : UInt64) : (s.setW o w).hdr = s.hdr := by cases s; rfl
@@ -163,7 +174,7 @@ a slot at its last generation is retired instead and stays off the list. -/
     else ⟨wrW hdr (slotU r) (deadHdrU (genU r)), fld, next, head⟩
 
 @[inline] def free (s : Impl K) {k : K} (p : Ptr k) : Impl K :=
-  if s.aliveRawU (kindIdx k) (rawU p) then s.freeAt (rawU p) else s
+  if s.alive p then s.freeAt p.raw.toUInt64 else s
 
 end Impl
 

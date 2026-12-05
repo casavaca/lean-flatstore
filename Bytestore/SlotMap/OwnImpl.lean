@@ -41,12 +41,13 @@ def empty : OwnImpl K := ⟨Impl.empty, .empty⟩
   match t with
   | ⟨s, par⟩ => ⟨s.set p f v, par⟩
 
-/-- The word of own field `o` of `x`, with no liveness check. -/
+/-- The word of own field `o` of `x`, with no liveness check. Every caller tests `alive` first,
+which also tests that the pointer fits a word (`Impl.fitsW`). -/
 @[inline] def ownW (t : OwnImpl K) {k : K} (x : Ptr k) (o : Own k) : UInt64 :=
-  rdW t.s.fld (Impl.offU (K := K) (Impl.rawU x) (oindex o).toUInt64)
+  rdW t.s.fld (Impl.offU (K := K) x.raw.toUInt64 (oindex o).toUInt64)
 
 @[inline] def parW (t : OwnImpl K) {k : K} (p : Ptr k) : UInt64 :=
-  rdW t.par (Impl.slotU (Impl.rawU p))
+  rdW t.par (Impl.slotU p.raw.toUInt64)
 
 @[inline] def owned (t : OwnImpl K) {k : K} (p : Ptr k) : Bool := t.parW p != 0
 
@@ -78,7 +79,7 @@ def empty : OwnImpl K := ⟨Impl.empty, .empty⟩
   | ⟨s, par⟩ =>
     match Impl.alloc s k init with
     | (p, ⟨hdr, fld, next, head⟩) =>
-      let r := (Impl.rawU p)
+      let r := p.raw.toUInt64
       let i := Impl.slotU r
       (p, ⟨⟨hdr, clearOwnsA (K := K) fld r (owns k), next, head⟩,
         wrW (growW par (i.toNat + 1)) i 0⟩)
@@ -88,11 +89,13 @@ the field is not empty. -/
 @[inline] def put (t : OwnImpl K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
     OwnImpl K :=
   if t.s.alive n && t.s.alive c && t.parW c == 0 && t.ownW n o == 0 then
+    -- The words are taken before the record, so that nothing branches between taking the arrays
+    -- apart and writing them: a branch there holds a second reference and every write copies.
+    let w := Impl.offU (K := K) n.raw.toUInt64 (oindex o).toUInt64
+    let cw := c.raw.toUInt64
     match t with
     | ⟨⟨hdr, fld, next, head⟩, par⟩ =>
-      let w := Impl.offU (K := K) (Impl.rawU n) (oindex o).toUInt64
-      ⟨⟨hdr, wrW fld w (Impl.rawU c), next, head⟩,
-        wrW par (Impl.slotU (Impl.rawU c)) (w + 1)⟩
+      ⟨⟨hdr, wrW fld w cw, next, head⟩, wrW par (Impl.slotU cw) (w + 1)⟩
   else t
 
 /-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
@@ -100,20 +103,21 @@ the field is not empty. -/
     PtrN (target o) × OwnImpl K :=
   if t.s.alive n && t.ownW n o != 0 then
     let c := t.ownW n o
+    let w := Impl.offU (K := K) n.raw.toUInt64 (oindex o).toUInt64
     match t with
     | ⟨⟨hdr, fld, next, head⟩, par⟩ =>
-      (⟨c.toNat⟩, ⟨⟨hdr, wrW fld (Impl.offU (K := K) (Impl.rawU n) (oindex o).toUInt64) 0, next,
-        head⟩, wrW par (Impl.slotU c) 0⟩)
+      (⟨c.toNat⟩, ⟨⟨hdr, wrW fld w 0, next, head⟩, wrW par (Impl.slotU c) 0⟩)
   else (.nil, t)
 
 /-- Free `p` if it is alive and has no owner; the objects its own fields hold stay alive and lose
 their owner. -/
 @[inline] def free (t : OwnImpl K) {k : K} (p : Ptr k) : OwnImpl K :=
   if t.s.alive p && t.parW p == 0 then
+    let r := p.raw.toUInt64
     match t with
     | ⟨s, par⟩ =>
       let fld := s.fld
-      ⟨s.free p, clearParA (K := K) fld par (Impl.rawU p) (owns k)⟩
+      ⟨s.free p, clearParA (K := K) fld par r (owns k)⟩
   else t
 
 @[inline] def freeOpt (t : OwnImpl K) {k : K} (q : PtrN k) : OwnImpl K :=
