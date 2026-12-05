@@ -259,20 +259,27 @@ constructor of `SlotMap K` is private, so at run time every `SlotMap K` is an im
 `Refine.lean` proves that the implementation computes what the model computes, whenever every
 table holds fewer than `2^43` slots. It relates each class's table to the model's slots of that
 class; `window` is the lemma that turns one side's range of words into the other's, since the two
-sides use different strides. It covers `empty`, `alive`, `get`, `set` and `free`; `alloc` is not
-covered (see **What is trusted**).
+sides use different strides. It covers every operation of the slot map: `empty`, `alive`, `get`,
+`set`, `free` and `alloc`.
 
 `free` is where the free list enters the proof: the freed slot was live, so it is on no class's
 list, and `Chain.write_other` says that writing a word that is not on the list leaves the list
 alone, while `linkOfU_deadHdrU` says the new head's dead header links to the old one. A slot at its
 last generation is retired, and then the list does not change at all.
 
-`alloc` is the one operation left, and what blocks it is the relation rather than the proof:
-`hdr_dead` records only that a dead slot's header is even on both sides, while `claim` reads the
-slot's generation out of that header, so relating the generation a reused slot gets needs
-`hdr_dead` to record the header's shape — `deadHdrU g + linkBitsU l`, with `g` the model's
-generation and `l` the chain's link. `Refine.lean` says so where `alloc` would go, and the two
-lemmas about growth that it will need are proved there.
+`alloc` is the other half of the free list. `claim` reads the generation of the slot it reuses out
+of that slot's dead header, so the relation relates a dead header's generation as well as its
+parity: `hdr_dead` says the byte side's word is even and that `genHU` of it is the model's `genH`,
+which holds because a dead header is `deadHdrU g + linkBitsU l` and the link uses bits 1 to 31 and
+52 to 63 while the generation has bits 32 to 51. From there `claim_rel` shows the two sides pick
+the same slot — `Chain` says a zero head means an empty list, and a non-zero head names the list's
+first slot — and hand out the same generation; `relTab_growW` and `Chain.grow` carry the relation
+through the growth that a never-used slot needs, and the free list of the reused slot survives the
+header write by `Chain.write_other`. `write_rel` then does one matched field write, `initFields_rel`
+a run of them, and `alloc_rel` composes the two halves. `alloc` needs two things of its caller
+beyond what `set` needs: room for another slot of the class (`next + 1 < 2^43`, which is also where
+the byte side's slot limit aborts) and initial field words that fit a word (what `ptrWord` aborts
+on).
 
 ### Sealing the model
 
@@ -299,11 +306,11 @@ counted object: a structure all of whose fields are erased compiles to a scalar.
   pointer before the first abort, so only a pointer built by hand with `Ptr.mk` reaches the
   second. Either way the program stops; it never reads back a different value from the logic's.
 - `c/mem.c`, which CBMC checks against the Lean definitions for every input (see below).
-- That the byte implementation of `alloc` computes what the model does: `Refine.lean` covers
-  `empty`, `alive`, `get`, `set` and `free`, so the relation it establishes holds of every store
-  reached without an `alloc`, and `alloc` is checked by the differential tests only. The same goes
-  for `getA`, the one read that does not test liveness, for every ownership operation, and for the
-  stores `slot_schema` generates.
+- That the byte implementation of `getA` computes what the model does: it is the one read that
+  does not test liveness, and `Refine.lean` says nothing about it. The same goes for every
+  ownership operation and for the stores `slot_schema` generates; for those the differential tests
+  are the only check. Every operation of the slot map itself — `empty`, `alive`, `get`, `set`,
+  `free` and `alloc` — is proved.
 
 A pointer *passed to* an operation needs no assumption either. `Ptr.mk` is public, so `raw` can
 exceed a word; `alive` tests `Impl.fitsW` before anything else, so such a pointer is dead, and

@@ -77,6 +77,26 @@ an unsigned division by a power of two, and `omega` can prove the lemmas `Refine
 /-- The generation in a header word: bits 32 to 51. -/
 @[inline] def genHU (h : UInt64) : UInt64 := h / 4294967296 % 1048576
 
+/-- The generation survives the link in a dead header: the link uses bits 1 to 31 and 52 to 63,
+and the generation bits 32 to 51. -/
+theorem genHU_deadLink {g l : UInt64} (hg : g.toNat < 1048576) (hl : l.toNat < 2 ^ 43) :
+    genHU (deadHdrU g + linkBitsU l) = g := by
+  have h := toNat_deadLink hg hl
+  generalize deadHdrU g + linkBitsU l = x at h ⊢
+  unfold genHU
+  apply UInt64.toNat_inj.mp
+  simp only [UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat, Nat.reducePow,
+    Nat.reduceMod, h]
+  omega
+
+theorem genHU_deadHdrU {g : UInt64} (hg : g.toNat < 1048576) : genHU (deadHdrU g) = g := by
+  have h : deadHdrU g = deadHdrU g + linkBitsU 0 := by
+    have hz : linkBitsU 0 = 0 := by unfold linkBitsU; u64_omega
+    rw [hz, UInt64.add_zero]
+  rw [h, genHU_deadLink hg (by simp)]
+
+@[simp] theorem genHU_zero : genHU 0 = 0 := by unfold genHU; u64_omega
+
 /-- Whether `p.raw` fits a word, so that `p.raw.toUInt64` is `p.raw` itself. `Ptr` holds an
 unbounded `Nat` and `Ptr.mk` is public, so a pointer larger than a word can be handed to any
 operation; `alive` below tests this first, and every operation that uses a pointer's word tests

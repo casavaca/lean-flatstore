@@ -243,10 +243,11 @@ generic `SlotMap`/`OwnMap` over the same schema written by hand.
 - **A slot is retired after `2^20 - 1` uses.** Its memory stays allocated and is not handed out
   again. A program that allocates and frees in a tight loop retires one slot per million reuses
   of it.
-- **`Refine.lean` covers `empty`, `alive`, `get`, `set` and `free`.** The same for `alloc`, for
-  every ownership operation, and for the stores `slot_schema` generates, is not proved, so for
-  those the differential tests are the only check that the byte side computes what the model does:
-  `difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff` and `owngendiff`.
+- **`Refine.lean` covers every operation of the slot map**: `empty`, `alive`, `get`, `set`, `free`
+  and `alloc`. The same for `getA`, for every ownership operation, and for the stores
+  `slot_schema` generates, is not proved, so for those the differential tests are the only check
+  that the byte side computes what the model does: `difftest`, `owndiff`, `ownfuzz`, `shapetest`,
+  `gendiff` and `owngendiff`.
 - **A `LivePtr` belongs to one store value.** Code that writes in a loop moves it to the new store
   with `afterSet` and friends, which is free at run time but shows in the source; a store that has
   freed anything invalidates its live pointers, which are then read again from the store.

@@ -199,6 +199,66 @@ generation, and return the model's number for it. The free list is taken apart w
       (mkRaw g gen, ⟨hdr.write g (mkHdr (kindIdx k) gen), fld, next,
         fl.set (cls k) (ListMem.get fl (cls k)).tail, inv_reuse inv hne (kindIdx_lt k)⟩)
 
+/-! `claim`'s pieces, so that proofs about it need not take the model apart. -/
+
+section Claim
+variable (m : Model K) (k : K)
+
+/-- The slot `claim` takes: the first on the class's free list, or the next never-used one. -/
+@[inline] def claimSlot : Nat :=
+  if m.freeL.get (cls k) = [] then m.next.read (cls k) * 32 + cls k
+  else (m.freeL.get (cls k)).head!
+
+/-- The generation `claim` gives the slot: one more than the one in its header. -/
+@[inline] def claimGen : Nat := genH (m.hdr.read (m.claimSlot k)) + 1
+
+theorem fst_claim : (m.claim k).1 = mkRaw (m.claimSlot k) (m.claimGen k) := by
+  cases m with
+  | mk hdr fld next fl inv =>
+    dsimp only [claim, claimSlot, claimGen]
+    by_cases h1 : fl.get (cls k) = []
+    · rw [dite_eq_left h1, ite_eq_left h1]
+    · rw [dite_eq_right h1, ite_eq_right h1]
+
+theorem hdr_claim : (m.claim k).2.hdr =
+    m.hdr.write (m.claimSlot k) (mkHdr (kindIdx k) (m.claimGen k)) := by
+  cases m with
+  | mk hdr fld next fl inv =>
+    dsimp only [claim, claimSlot, claimGen]
+    by_cases h1 : fl.get (cls k) = []
+    · rw [dite_eq_left h1, ite_eq_left h1]
+    · rw [dite_eq_right h1, ite_eq_right h1]
+
+theorem fld_claim : (m.claim k).2.fld = m.fld := by
+  cases m with
+  | mk hdr fld next fl inv =>
+    dsimp only [claim]
+    by_cases h1 : fl.get (cls k) = []
+    · rw [dite_eq_left h1]
+    · rw [dite_eq_right h1]
+
+theorem next_claim : (m.claim k).2.next =
+    if m.freeL.get (cls k) = [] then m.next.write (cls k) (m.next.read (cls k) + 1)
+    else m.next := by
+  cases m with
+  | mk hdr fld next fl inv =>
+    dsimp only [claim]
+    by_cases h1 : fl.get (cls k) = []
+    · rw [dite_eq_left h1, ite_eq_left h1]
+    · rw [dite_eq_right h1, ite_eq_right h1]
+
+theorem freeL_claim : (m.claim k).2.freeL =
+    if m.freeL.get (cls k) = [] then m.freeL
+    else m.freeL.set (cls k) (m.freeL.get (cls k)).tail := by
+  cases m with
+  | mk hdr fld next fl inv =>
+    dsimp only [claim]
+    by_cases h1 : fl.get (cls k) = []
+    · rw [dite_eq_left h1, ite_eq_left h1]
+    · rw [dite_eq_right h1, ite_eq_right h1]
+
+end Claim
+
 /-- Write every field in `fs` of the model's object `r`. -/
 def initFields (m : Model K) (r : Nat) {k : K} (init : (f : Field k) → Ty f) :
     List (Field k) → Model K
