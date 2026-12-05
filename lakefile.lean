@@ -32,6 +32,3 @@ lean_exe difftest where
 @[default_target]
 lean_exe bench where
   root := `Bench.Bench
-
-lean_exe micro where
-  root := `Bench.Micro

@@ -1,212 +1,119 @@
-import Test.Graph
+import Bench.Workload
+import Bench.Hand
 
 /-!
-# Benchmark
+# Benchmark driver
 
-One workload, three ways:
+`bench VARIANT [N] [REPS]` runs one variant `REPS` times in this process and prints the time of
+each run, split into phases for the ring workload. Run each variant in its own process: a variant
+that runs after another one in the same process starts with memory the first one already mapped
+and freed, and is measured faster than it is. The first run of a process pays for mapping fresh
+memory; later runs reuse it.
 
-* `slotmap`: the slot map, used the way a user writes it;
-* `hashmap`: the same graph without this library, as `Std.HashMap Nat Record` plus an id counter,
-  which is the baseline to beat;
-* `model`: the slot map's model, which keeps the same words in hash maps of `Nat`.
-
-The workload builds a ring of `n` nodes with two edges each, walks every node's edge list writing
-as it goes, then reads every node and its neighbours.
+Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `hashmap`, `hand`, `model`.
+Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Memory layer alone: `words`.
 -/
-
-namespace Example
-open Bytestore
-
-/-! ## The slot map, written directly -/
-
-def buildSM (s₀ : SlotMap Kind) (n : Nat) : Array Node × SlotMap Kind := Id.run do
-  let mut s := s₀
-  let mut ns : Array Node := Array.emptyWithCapacity n
-  for i in [:n] do
-    let (p, s') := s.alloc Kind.node fun
-      | NodeF.label => i.toUInt32
-      | NodeF.firstEdge => .nil
-    s := s'
-    ns := ns.push p
-  for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      let old := s.get a NodeF.firstEdge
-      let (e, s') := s.alloc Kind.edge fun
-        | EdgeF.src => a
-        | EdgeF.dst => b
-        | EdgeF.next => old
-      s := s'.set a NodeF.firstEdge (.of e)
-  return (ns, s)
-
-def sumAllSM (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
-  let mut acc : UInt64 := 0
-  for p in ns do
-    acc := acc + (s.get p NodeF.label).toUInt64
-    let mut q := s.get p NodeF.firstEdge
-    for _ in [:8] do
-      match q.toOption with
-      | none => break
-      | some e =>
-        acc := acc + (s.get (s.get e EdgeF.dst) NodeF.label).toUInt64
-        q := s.get e EdgeF.next
-  return acc
-
-def bumpAllSM (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run do
-  let mut s := s₀
-  for p in ns do
-    let mut q := s.get p NodeF.firstEdge
-    for _ in [:8] do
-      match q.toOption with
-      | none => break
-      | some e =>
-        let d := s.get e EdgeF.dst
-        let v : UInt32 := s.get d NodeF.label
-        s := s.set d NodeF.label (v + 1)
-        q := s.get e EdgeF.next
-  return s
-
-def workloadSM (n : Nat) : UInt64 :=
-  let (ns, s) := buildSM SlotMap.empty n
-  sumAllSM (bumpAllSM s ns) ns
-
-/-! ## The same graph without the library
-
-A node and an edge are records in a `Std.HashMap`, keyed by an id from a counter. This is what a
-user writes today, and what the slot map has to beat.
--/
-
-structure NodeR where
-  label : UInt32
-  firstEdge : Nat
-  deriving Inhabited
-
-structure EdgeR where
-  src : Nat
-  dst : Nat
-  next : Nat
-  deriving Inhabited
-
-structure HGraph where
-  nodes : Std.HashMap Nat NodeR := {}
-  edges : Std.HashMap Nat EdgeR := {}
-  nextId : Nat := 1
-
-def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
-  let mut g : HGraph := {}
-  let mut ns : Array Nat := Array.emptyWithCapacity n
-  for i in [:n] do
-    let ⟨nodes, edges, id⟩ := g
-    g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
-    ns := ns.push id
-  for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      let ⟨nodes, edges, id⟩ := g
-      let old := (nodes.getD a default).firstEdge
-      let edges := edges.insert id ⟨a, b, old⟩
-      let nodes := nodes.modify a fun r => { r with firstEdge := id }
-      g := ⟨nodes, edges, id + 1⟩
-  return (ns, g)
-
-def sumAllHM (g : HGraph) (ns : Array Nat) : UInt64 := Id.run do
-  let mut acc : UInt64 := 0
-  for p in ns do
-    acc := acc + (g.nodes.getD p default).label.toUInt64
-    let mut q := (g.nodes.getD p default).firstEdge
-    for _ in [:8] do
-      if q == 0 then break
-      let e := g.edges.getD q default
-      acc := acc + (g.nodes.getD e.dst default).label.toUInt64
-      q := e.next
-  return acc
-
-def bumpAllHM (g₀ : HGraph) (ns : Array Nat) : HGraph := Id.run do
-  let mut g := g₀
-  for p in ns do
-    let mut q := (g.nodes.getD p default).firstEdge
-    for _ in [:8] do
-      if q == 0 then break
-      let ⟨nodes, edges, id⟩ := g
-      let e := edges.getD q default
-      let nodes := nodes.modify e.dst fun r => { r with label := r.label + 1 }
-      g := ⟨nodes, edges, id⟩
-      q := e.next
-  return g
-
-def workloadHM (n : Nat) : UInt64 :=
-  let (ns, g) := buildHM n
-  sumAllHM (bumpAllHM g ns) ns
-
-/-! ## A hot workload
-
-The ring workload walks three million objects, so it misses the cache whatever the layout. This
-one allocates `n` nodes and then does `10 * n` label writes and reads over them, which fits in
-cache for a small `n`: it is where a flat layout should win.
--/
-
-@[inline] def mix (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
-
-def hotSM (n : Nat) : UInt64 := Id.run do
-  let mut s : SlotMap Kind := SlotMap.empty
-  let mut ns : Array Node := Array.emptyWithCapacity n
-  for i in [:n] do
-    let (p, s') := s.alloc Kind.node fun
-      | NodeF.label => i.toUInt32
-      | NodeF.firstEdge => .nil
-    s := s'
-    ns := ns.push p
-  let mut r : UInt64 := 1
-  let mut acc : UInt64 := 0
-  for _ in [:10 * n] do
-    r := mix r
-    let p := ns[(r >>> 33).toNat % n]!
-    let v : UInt32 := s.get p NodeF.label
-    s := s.set p NodeF.label (v + 1)
-    acc := acc + v.toUInt64
-  return acc
-
-def hotHM (n : Nat) : UInt64 := Id.run do
-  let mut g : HGraph := {}
-  let mut ns : Array Nat := Array.emptyWithCapacity n
-  for i in [:n] do
-    let ⟨nodes, edges, id⟩ := g
-    g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
-    ns := ns.push id
-  let mut r : UInt64 := 1
-  let mut acc : UInt64 := 0
-  for _ in [:10 * n] do
-    r := mix r
-    let p := ns[(r >>> 33).toNat % n]!
-    let ⟨nodes, edges, id⟩ := g
-    let v := (nodes.getD p default).label
-    g := ⟨nodes.modify p fun rc => { rc with label := rc.label + 1 }, edges, id⟩
-    acc := acc + v.toUInt64
-  return acc
-
-/-! ## The model -/
-
-def workloadModel (n : Nat) : UInt64 :=
-  let (ns, s) := buildG (Ops.empty : Model Kind) n
-  sumAllG (bumpAllG s ns) ns
-
-end Example
 
 open Example Bytestore
 
-def timeIt (label : String) (f : Unit → UInt64) : IO Unit := do
-  let t0 ← IO.monoMsNow
-  let r := f ()
-  let t1 ← IO.monoMsNow
-  IO.println s!"{label}: {t1 - t0} ms (checksum {r})"
+/-- Each phase is a function that is not inlined, so that its work happens between the two clock
+readings around the call. -/
+@[noinline] def runBuildSM (n : Nat) : IO (Array Node × SlotMap Kind) := pure (buildSM .empty n)
+@[noinline] def runBumpSM (s : SlotMap Kind) (ns : Array Node) : IO (SlotMap Kind) :=
+  pure (bumpAllSM s ns)
+@[noinline] def runSumSM (s : @& SlotMap Kind) (ns : @& Array Node) : IO UInt64 :=
+  pure (sumAllSM s ns)
 
-def main (args : List String) : IO Unit := do
-  let n := (args[0]?.bind (·.toNat?)).getD 100000
-  let which := args[1]?.getD "all"
-  IO.println s!"n = {n}"
-  if which == "slotmap" || which == "all" then timeIt "slotmap" fun _ => workloadSM n
-  if which == "hashmap" || which == "all" then timeIt "hashmap" fun _ => workloadHM n
-  if which == "model" then timeIt "model" fun _ => workloadModel n
-  if which == "hot" then
-    timeIt "hot slotmap" fun _ => hotSM n
-    timeIt "hot hashmap" fun _ => hotHM n
+@[noinline] def runBuildHM (n : Nat) : IO (Array Nat × HGraph) := pure (buildHM n)
+@[noinline] def runBumpHM (g : HGraph) (ns : Array Nat) : IO HGraph := pure (bumpAllHM g ns)
+@[noinline] def runSumHM (g : @& HGraph) (ns : @& Array Nat) : IO UInt64 := pure (sumAllHM g ns)
+
+@[noinline] def runBuildHand (n : Nat) : IO (Array UInt64 × Hand) := pure (handBuild n)
+@[noinline] def runBumpHand (h : Hand) (ns : Array UInt64) : IO Hand := pure (handBump h ns)
+@[noinline] def runSumHand (h : @& Hand) (ns : @& Array UInt64) : IO UInt64 := pure (handSum h ns)
+
+@[noinline] def runBuildModel (n : Nat) : IO (Array Node × Model Kind) := pure (buildG Ops.empty n)
+@[noinline] def runBumpModel (s : Model Kind) (ns : Array Node) : IO (Model Kind) :=
+  pure (bumpAllG s ns)
+@[noinline] def runSumModel (s : @& Model Kind) (ns : @& Array Node) : IO UInt64 :=
+  pure (sumAllG s ns)
+
+/-- Drops its arguments, so that freeing them is timed as its own phase. -/
+@[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
+
+@[noinline] def runOne (f : Nat → UInt64) (n : Nat) : IO UInt64 := pure (f n)
+
+def ms (t0 t1 : Nat) : String :=
+  let us := (t1 - t0) / 1000
+  s!"{us / 1000}.{us % 1000 / 100}"
+
+/-- One run of a ring variant: the five clock readings and the checksum. -/
+def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
+  let t0 ← IO.monoNanosNow
+  match variant with
+  | "slotmap" =>
+    let (ns, s) ← runBuildSM n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpSM s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumSM s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "hashmap" =>
+    let (ns, g) ← runBuildHM n
+    let t1 ← IO.monoNanosNow
+    let g ← runBumpHM g ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumHM g ns
+    let t3 ← IO.monoNanosNow
+    release g ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "hand" =>
+    let (ns, h) ← runBuildHand n
+    let t1 ← IO.monoNanosNow
+    let h ← runBumpHand h ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumHand h ns
+    let t3 ← IO.monoNanosNow
+    release h ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "model" =>
+    let (ns, s) ← runBuildModel n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpModel s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumModel s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | _ => return none
+
+def single (variant : String) : Option (Nat → UInt64) :=
+  match variant with
+  | "hot-slotmap" => some hotSM
+  | "hot-hashmap" => some hotHM
+  | "hot-hand" => some handHot
+  | "words" => some wordsOnly
+  | _ => none
+
+def main (args : List String) : IO UInt32 := do
+  let variant := args[0]?.getD "slotmap"
+  let n := (args[1]?.bind (·.toNat?)).getD 100000
+  let reps := (args[2]?.bind (·.toNat?)).getD 1
+  for i in [:reps] do
+    if let some (ts, r) ← ring variant n then
+      IO.println s!"{variant} n={n} run {i}: total {ms ts[0]! ts[4]!} ms  build {ms ts[0]! ts[1]!}  bump {ms ts[1]! ts[2]!}  sum {ms ts[2]! ts[3]!}  free {ms ts[3]! ts[4]!}  (checksum {r})"
+    else if let some f := single variant then
+      let t0 ← IO.monoNanosNow
+      let r ← runOne f n
+      let t1 ← IO.monoNanosNow
+      IO.println s!"{variant} n={n} run {i}: total {ms t0 t1} ms  (checksum {r})"
+    else
+      IO.eprintln s!"unknown variant {variant}"
+      return 2
+  return 0

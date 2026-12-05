@@ -1,16 +1,14 @@
 import Bytestore
 
 /-!
-# Where the time goes
+# The workloads written by hand
 
-`hand` is the benchmark's workload written by hand on two `ByteArray`s: the same slot layout, the
-same header words, but no schema and no codec, so a field access is a `rdW`/`wrW` and nothing
-else. It is the ceiling the slot map can reach, and the gap to `slotmap` in `bench` is what the
-generic layer costs.
-
-`words` is lower still: `rdW`/`wrW` in a loop, with no slots at all.
+The ring and hot workloads of `Bench.Workload`, written directly on two `ByteArray`s: the same slot
+layout and header words as the slot map, but no schema and no codec, so a field access is a
+`rdW`/`wrW` and nothing else. It is the ceiling the slot map can reach.
 -/
 
+namespace Example
 open Bytestore
 
 /-- Nodes have 2 words (label, firstEdge), edges 3 (src, dst, next); `width` is 3. -/
@@ -35,7 +33,7 @@ structure Hand where
   match h with
   | ⟨hdr, fld, next⟩ => ⟨hdr, wrW fld (Hand.off r j) w, next⟩
 
-def handWorkload (n : Nat) : UInt64 := Id.run do
+def handBuild (n : Nat) : Array UInt64 × Hand := Id.run do
   let mut h : Hand := ⟨.empty, .empty, 0⟩
   let mut ns : Array UInt64 := Array.emptyWithCapacity n
   for i in [:n] do
@@ -48,7 +46,11 @@ def handWorkload (n : Nat) : UInt64 := Id.run do
       let old := h.rd a 1
       let (e, h') := h.claim 1
       h := (((h'.wr e 0 a).wr e 1 b).wr e 2 old).wr a 1 e
-  -- Bump the labels along every node's edge list, then read everything back.
+  return (ns, h)
+
+/-- Bump the labels along every node's edge list. -/
+def handBump (h₀ : Hand) (ns : Array UInt64) : Hand := Id.run do
+  let mut h := h₀
   for p in ns do
     let mut q := h.rd p 1
     for _ in [:8] do
@@ -56,6 +58,9 @@ def handWorkload (n : Nat) : UInt64 := Id.run do
       let d := h.rd q 1
       h := h.wr d 0 (h.rd d 0 + 1)
       q := h.rd q 2
+  return h
+
+def handSum (h : Hand) (ns : Array UInt64) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
     acc := acc + h.rd p 0
@@ -66,8 +71,11 @@ def handWorkload (n : Nat) : UInt64 := Id.run do
       q := h.rd q 2
   return acc
 
-/-- The hot workload of `bench … hot`, written by hand: `n` slots, `10 * n` read-write pairs at
-pseudorandom slots. -/
+def handWorkload (n : Nat) : UInt64 :=
+  let (ns, h) := handBuild n
+  handSum (handBump h ns) ns
+
+/-- The hot workload: `n` slots, `10 * n` read-write pairs at pseudorandom slots. -/
 def handHot (n : Nat) : UInt64 := Id.run do
   let mut h : Hand := ⟨.empty, .empty, 0⟩
   let mut ns : Array UInt64 := Array.emptyWithCapacity n
@@ -85,7 +93,7 @@ def handHot (n : Nat) : UInt64 := Id.run do
     acc := acc + v
   return acc
 
-/-- Words only: write and read one array in a loop. -/
+/-- Words only: write and read one array in a loop, with no slots. -/
 def wordsOnly (n : Nat) : UInt64 := Id.run do
   let mut b := growW ByteArray.empty 64
   let mut acc : UInt64 := 0
@@ -94,16 +102,4 @@ def wordsOnly (n : Nat) : UInt64 := Id.run do
     acc := acc + rdW b (i.toUInt64 % 64)
   return acc
 
-def timeIt (label : String) (f : Unit → UInt64) : IO Unit := do
-  let t0 ← IO.monoMsNow
-  let r := f ()
-  let t1 ← IO.monoMsNow
-  IO.println s!"{label}: {t1 - t0} ms (checksum {r})"
-
-def main (args : List String) : IO Unit := do
-  let n := (args[1]?.bind (·.toNat?)).getD 1000000
-  match args[0]? with
-  | some "hand" => timeIt "hand" fun _ => handWorkload n
-  | some "words" => timeIt "words" fun _ => wordsOnly n
-  | some "hot" => timeIt "hand hot" fun _ => handHot n
-  | _ => do timeIt "hand" fun _ => handWorkload n; timeIt "words" fun _ => wordsOnly n
+end Example

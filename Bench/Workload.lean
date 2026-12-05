@@ -1,0 +1,194 @@
+import Test.Graph
+
+/-!
+# Benchmark
+
+One workload, three ways:
+
+* `slotmap`: the slot map, used the way a user writes it;
+* `hashmap`: the same graph without this library, as `Std.HashMap Nat Record` plus an id counter,
+  which is the baseline to beat;
+* `model`: the slot map's model, which keeps the same words in hash maps of `Nat`.
+
+The workload builds a ring of `n` nodes with two edges each, walks every node's edge list writing
+as it goes, then reads every node and its neighbours.
+-/
+
+namespace Example
+open Bytestore
+
+/-! ## The slot map, written directly -/
+
+def buildSM (s₀ : SlotMap Kind) (n : Nat) : Array Node × SlotMap Kind := Id.run do
+  let mut s := s₀
+  let mut ns : Array Node := Array.emptyWithCapacity n
+  for i in [:n] do
+    let (p, s') := s.alloc Kind.node fun
+      | NodeF.label => i.toUInt32
+      | NodeF.firstEdge => .nil
+    s := s'
+    ns := ns.push p
+  for i in [:n] do
+    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
+      let a := ns[i]!
+      let old := s.get a NodeF.firstEdge
+      let (e, s') := s.alloc Kind.edge fun
+        | EdgeF.src => a
+        | EdgeF.dst => b
+        | EdgeF.next => old
+      s := s'.set a NodeF.firstEdge (.of e)
+  return (ns, s)
+
+def sumAllSM (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (s.get p NodeF.label).toUInt64
+    let mut q := s.get p NodeF.firstEdge
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        acc := acc + (s.get (s.get e EdgeF.dst) NodeF.label).toUInt64
+        q := s.get e EdgeF.next
+  return acc
+
+def bumpAllSM (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run do
+  let mut s := s₀
+  for p in ns do
+    let mut q := s.get p NodeF.firstEdge
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        let d := s.get e EdgeF.dst
+        let v : UInt32 := s.get d NodeF.label
+        s := s.set d NodeF.label (v + 1)
+        q := s.get e EdgeF.next
+  return s
+
+def workloadSM (n : Nat) : UInt64 :=
+  let (ns, s) := buildSM SlotMap.empty n
+  sumAllSM (bumpAllSM s ns) ns
+
+/-! ## The same graph without the library
+
+A node and an edge are records in a `Std.HashMap`, keyed by an id from a counter. This is what a
+user writes today, and what the slot map has to beat.
+-/
+
+structure NodeR where
+  label : UInt32
+  firstEdge : Nat
+  deriving Inhabited
+
+structure EdgeR where
+  src : Nat
+  dst : Nat
+  next : Nat
+  deriving Inhabited
+
+structure HGraph where
+  nodes : Std.HashMap Nat NodeR := {}
+  edges : Std.HashMap Nat EdgeR := {}
+  nextId : Nat := 1
+
+def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
+  let mut g : HGraph := {}
+  let mut ns : Array Nat := Array.emptyWithCapacity n
+  for i in [:n] do
+    let ⟨nodes, edges, id⟩ := g
+    g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
+    ns := ns.push id
+  for i in [:n] do
+    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
+      let a := ns[i]!
+      let ⟨nodes, edges, id⟩ := g
+      let old := (nodes.getD a default).firstEdge
+      let edges := edges.insert id ⟨a, b, old⟩
+      let nodes := nodes.modify a fun r => { r with firstEdge := id }
+      g := ⟨nodes, edges, id + 1⟩
+  return (ns, g)
+
+def sumAllHM (g : HGraph) (ns : Array Nat) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (g.nodes.getD p default).label.toUInt64
+    let mut q := (g.nodes.getD p default).firstEdge
+    for _ in [:8] do
+      if q == 0 then break
+      let e := g.edges.getD q default
+      acc := acc + (g.nodes.getD e.dst default).label.toUInt64
+      q := e.next
+  return acc
+
+def bumpAllHM (g₀ : HGraph) (ns : Array Nat) : HGraph := Id.run do
+  let mut g := g₀
+  for p in ns do
+    let mut q := (g.nodes.getD p default).firstEdge
+    for _ in [:8] do
+      if q == 0 then break
+      let ⟨nodes, edges, id⟩ := g
+      let e := edges.getD q default
+      let nodes := nodes.modify e.dst fun r => { r with label := r.label + 1 }
+      g := ⟨nodes, edges, id⟩
+      q := e.next
+  return g
+
+def workloadHM (n : Nat) : UInt64 :=
+  let (ns, g) := buildHM n
+  sumAllHM (bumpAllHM g ns) ns
+
+/-! ## A hot workload
+
+The ring workload walks three million objects, so it misses the cache whatever the layout. This
+one allocates `n` nodes and then does `10 * n` label writes and reads over them, which fits in
+cache for a small `n`: it is where a flat layout should win.
+-/
+
+@[inline] def mix (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
+
+def hotSM (n : Nat) : UInt64 := Id.run do
+  let mut s : SlotMap Kind := SlotMap.empty
+  let mut ns : Array Node := Array.emptyWithCapacity n
+  for i in [:n] do
+    let (p, s') := s.alloc Kind.node fun
+      | NodeF.label => i.toUInt32
+      | NodeF.firstEdge => .nil
+    s := s'
+    ns := ns.push p
+  let mut r : UInt64 := 1
+  let mut acc : UInt64 := 0
+  for _ in [:10 * n] do
+    r := mix r
+    let p := ns[(r >>> 33).toNat % n]!
+    let v : UInt32 := s.get p NodeF.label
+    s := s.set p NodeF.label (v + 1)
+    acc := acc + v.toUInt64
+  return acc
+
+def hotHM (n : Nat) : UInt64 := Id.run do
+  let mut g : HGraph := {}
+  let mut ns : Array Nat := Array.emptyWithCapacity n
+  for i in [:n] do
+    let ⟨nodes, edges, id⟩ := g
+    g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
+    ns := ns.push id
+  let mut r : UInt64 := 1
+  let mut acc : UInt64 := 0
+  for _ in [:10 * n] do
+    r := mix r
+    let p := ns[(r >>> 33).toNat % n]!
+    let ⟨nodes, edges, id⟩ := g
+    let v := (nodes.getD p default).label
+    g := ⟨nodes.modify p fun rc => { rc with label := rc.label + 1 }, edges, id⟩
+    acc := acc + v.toUInt64
+  return acc
+
+/-! ## The model -/
+
+def workloadModel (n : Nat) : UInt64 :=
+  let (ns, s) := buildG (Ops.empty : Model Kind) n
+  sumAllG (bumpAllG s ns) ns
+
+end Example
+
