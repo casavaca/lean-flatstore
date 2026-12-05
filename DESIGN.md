@@ -156,14 +156,30 @@ function that reinterprets the value as the implementation's state with `unsafeC
 implementation, and casts the result back. `empty` builds the implementation's state, and the
 constructor of `SlotMap K` is private, so at run time every `SlotMap K` is an implementation state.
 
-`Refine.lean` proves, for every operation, that the implementation followed by decoding equals the
-model applied to the decoded state, whenever the store holds fewer than `2^43` slots.
+`Refine.lean` proves that the implementation computes what the model computes, whenever the store
+holds fewer than `2^43` slots. It covers `empty`, `alive`, `get` and `set`; `alloc` and `free` are
+not covered (see **What is trusted**).
+
+### Sealing the model
+
+`SlotMap K` holds its model in a `Sealed (Model K)` (`Bytestore/Sealed.lean`), whose fields are a
+predicate that holds of the model alone, the proof that it does, and a `Squash` of an opaque type.
+A private constructor alone would not be enough: Lean generates a public `casesOn` for every
+structure, so `SlotMap.casesOn s (fun m => m.next)` would read the byte implementation as a model
+and the program would use a `UInt64` as a pointer. Through a `Sealed`, eliminating a store yields
+only a predicate and a proof, which the compiler erases, and a `Squash`, which can be consumed
+only by a function into a subsingleton. Reading the model is `Sealed.val`, which goes through
+`Classical.choose` and so is noncomputable. `Test/Sealed.lean` records the attempts.
+
+The `Squash` of an opaque type is there so that the compiler represents a store as a reference
+counted object: a structure all of whose fields are erased compiles to a scalar.
 
 ### What is trusted
 
 - Lean's kernel, compiler and runtime, as for any Lean program.
 - The `implemented_by` wrappers: each casts its arguments, calls the implementation and casts the
-  result, and the private constructor keeps every `SlotMap K` an implementation state.
+  result. Every `SlotMap K` is an implementation state at run time, because the constructor is
+  private and the model is sealed (below).
 - The abort at `2^43` slots, which happens only when memory is exhausted.
 - `c/mem.c`, which CBMC checks for every input (see below).
 - That every `Ptr` written into a field has `raw < 2^64`. A pointer from `alloc`, or read back out
@@ -232,8 +248,8 @@ number of objects and different ones.
 ### What ownership trusts
 
 The ownership operations are linked to their byte implementation by `@[implemented_by]` and
-`unsafeCast`, as the plain slot map's are, and `OwnMap`'s constructor and field are private, so at
-run time every `OwnMap` is an `OwnImpl`. `Refine.lean` does **not** cover them: the byte
+`unsafeCast`, as the plain slot map's are, and `OwnMap` holds its model sealed, so at run time
+every `OwnMap` is an `OwnImpl`. `Refine.lean` does **not** cover them: the byte
 implementation of `put`, `take`, `free`, `freeAt`, `alloc` and `allocInto`, and of the
 back-pointer array, is checked by the differential test only.
 

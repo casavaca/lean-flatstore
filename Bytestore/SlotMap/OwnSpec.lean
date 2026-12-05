@@ -1,5 +1,6 @@
 import Bytestore.SlotMap.OwnModel
 import Bytestore.SlotMap.OwnImpl
+import Bytestore.Sealed
 
 /-!
 # The owning slot map
@@ -28,20 +29,37 @@ open Schema OwnSchema
 
 variable {K : Type} [OwnSchema K]
 
-/-- A slot map with ownership. The field and the constructor are private: a value is only ever
-built by the operations below, each of which carries the invariant. -/
+/-- A slot map with ownership: in the logic, a sealed model that satisfies the invariant. The
+constructor is private, so a value is only ever built by the operations below, each of which
+carries the invariant; the model is sealed, so no compiled program can read the byte
+implementation as a model (see `Sealed.lean`). -/
 structure OwnMap (K : Type) [OwnSchema K] where
   private mk ::
-  private t : OwnModel K
-  private wf : t.Wf
+  private sealed : Sealed {t : OwnModel K // t.Wf}
 
 namespace OwnMap
+
+/-- The model a store stands for. Noncomputable: a program cannot read it. -/
+private noncomputable def t (u : OwnMap K) : OwnModel K := u.sealed.val.1
+
+private theorem wf (u : OwnMap K) : u.t.Wf := u.sealed.val.2
+
+private noncomputable def ofModel (t : OwnModel K) (h : t.Wf) : OwnMap K := ⟨Sealed.wrap ⟨t, h⟩⟩
+
+@[simp] private theorem t_ofModel (t : OwnModel K) (h : t.Wf) : OwnMap.t (ofModel t h) = t := by
+  show (Sealed.wrap (⟨t, h⟩ : {t : OwnModel K // t.Wf})).val.1 = t
+  rw [Sealed.val_wrap]
+
+private theorem ext' {u v : OwnMap K} (h : u.t = v.t) : u = v := by
+  obtain ⟨a⟩ := u; obtain ⟨b⟩ := v
+  congr 1
+  exact Sealed.val_inj (Subtype.ext h)
 
 /-! ## Operations -/
 
 unsafe def emptyImpl : OwnMap K := unsafeCast (OwnImpl.empty (K := K))
 
-@[implemented_by emptyImpl] def empty : OwnMap K := ⟨OwnModel.empty, OwnModel.wf_empty⟩
+@[implemented_by emptyImpl] def empty : OwnMap K := ofModel OwnModel.empty OwnModel.wf_empty
 
 instance : Inhabited (OwnMap K) := ⟨empty⟩
 
@@ -71,7 +89,7 @@ instance : Inhabited (OwnMap K) := ⟨empty⟩
 
 /-- Write a data field. Writing through a dead pointer changes nothing. -/
 @[implemented_by setImpl] def set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
-    OwnMap K := ⟨u.t.set p f v, OwnModel.wf_set u.wf p f v⟩
+    OwnMap K := ofModel (u.t.set p f v) (OwnModel.wf_set u.wf p f v)
 
 @[inline] unsafe def childImpl (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) : PtrN (target o) :=
   OwnImpl.child (unsafeCast u) x o
@@ -94,7 +112,7 @@ instance : Inhabited (OwnMap K) := ⟨empty⟩
 /-- A new object with the given data fields, empty own fields and no owner. -/
 @[implemented_by allocImpl] def alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
     Ptr k × OwnMap K :=
-  ((u.t.alloc k init).1, ⟨(u.t.alloc k init).2, OwnModel.wf_alloc u.wf k init⟩)
+  ((u.t.alloc k init).1, ofModel (u.t.alloc k init).2 (OwnModel.wf_alloc u.wf k init))
 
 @[inline] unsafe def putImpl (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) : OwnMap K := unsafeCast (OwnImpl.put (unsafeCast u) n o c)
@@ -102,7 +120,7 @@ instance : Inhabited (OwnMap K) := ⟨empty⟩
 /-- Put `c` in the own field `o` of `n`. Does nothing unless `n` and `c` are alive, `c` has no
 owner and the field is empty. -/
 @[implemented_by putImpl] def put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
-    (c : Ptr (target o)) : OwnMap K := ⟨u.t.put n o c, OwnModel.wf_put u.wf n o c⟩
+    (c : Ptr (target o)) : OwnMap K := ofModel (u.t.put n o c) (OwnModel.wf_put u.wf n o c)
 
 @[inline] unsafe def takeImpl (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
     PtrN (target o) × OwnMap K :=
@@ -112,7 +130,7 @@ owner and the field is empty. -/
 /-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
 @[implemented_by takeImpl] def take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
     PtrN (target o) × OwnMap K :=
-  ((u.t.take n o).1, ⟨(u.t.take n o).2, OwnModel.wf_take u.wf n o⟩)
+  ((u.t.take n o).1, ofModel (u.t.take n o).2 (OwnModel.wf_take u.wf n o))
 
 @[inline] unsafe def freeImpl (u : OwnMap K) {k : K} (p : Ptr k) : OwnMap K :=
   unsafeCast (OwnImpl.free (unsafeCast u) p)
@@ -120,14 +138,14 @@ owner and the field is empty. -/
 /-- Free `p`, unless it is dead or owned. What its own fields held stays alive and loses its
 owner. -/
 @[implemented_by freeImpl] def free (u : OwnMap K) {k : K} (p : Ptr k) : OwnMap K :=
-  ⟨u.t.free p, OwnModel.wf_free u.wf p⟩
+  ofModel (u.t.free p) (OwnModel.wf_free u.wf p)
 
 @[inline] unsafe def freeAtImpl (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) : OwnMap K :=
   unsafeCast (OwnImpl.freeAt (unsafeCast u) n o)
 
 /-- Take the object out of own field `o` of `n` and free it. -/
 @[implemented_by freeAtImpl] def freeAt (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
-    OwnMap K := ⟨u.t.freeAt n o, OwnModel.wf_freeAt u.wf n o⟩
+    OwnMap K := ofModel (u.t.freeAt n o) (OwnModel.wf_freeAt u.wf n o)
 
 @[inline] unsafe def allocIntoImpl (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (init : (f : Field (target o)) → Ty f) : Ptr (target o) × OwnMap K :=
@@ -138,7 +156,42 @@ owner. -/
 @[implemented_by allocIntoImpl] def allocInto (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (init : (f : Field (target o)) → Ty f) : Ptr (target o) × OwnMap K :=
   let c := (u.t.alloc (target o) init).1
-  (c, (⟨(u.t.alloc (target o) init).2, OwnModel.wf_alloc u.wf _ init⟩ : OwnMap K).put n o c)
+  (c, (ofModel (u.t.alloc (target o) init).2 (OwnModel.wf_alloc u.wf _ init)).put n o c)
+
+/-! ## The model of each operation
+
+`t_ofModel` cannot be a `simp` lemma: its left-hand side has the invariant proof as an argument,
+whose type mentions the model, so `simp` will not rewrite with it. These unfold each operation
+instead, and the laws below are proved through them.
+-/
+
+@[simp] private theorem t_empty : (empty : OwnMap K).t = OwnModel.empty := t_ofModel _ OwnModel.wf_empty
+
+@[simp] private theorem t_set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (u.set p f v).t = u.t.set p f v := t_ofModel _ (OwnModel.wf_set u.wf p f v)
+
+@[simp] private theorem t_alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).2.t = (u.t.alloc k init).2 :=
+  t_ofModel _ (OwnModel.wf_alloc u.wf k init)
+
+@[simp] private theorem fst_alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).1 = (u.t.alloc k init).1 := rfl
+
+@[simp] private theorem t_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (c : Ptr (target o)) : (u.put n o c).t = u.t.put n o c :=
+  t_ofModel _ (OwnModel.wf_put u.wf n o c)
+
+@[simp] private theorem t_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
+    (u.take n o).2.t = (u.t.take n o).2 := t_ofModel _ (OwnModel.wf_take u.wf n o)
+
+@[simp] private theorem fst_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
+    (u.take n o).1 = (u.t.take n o).1 := rfl
+
+@[simp] private theorem t_free (u : OwnMap K) {k : K} (p : Ptr k) :
+    (u.free p).t = u.t.free p := t_ofModel _ (OwnModel.wf_free u.wf p)
+
+@[simp] private theorem t_freeAt (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
+    (u.freeAt n o).t = u.t.freeAt n o := t_ofModel _ (OwnModel.wf_freeAt u.wf n o)
 
 /-! ## Live pointers
 
@@ -214,27 +267,27 @@ variable {u : OwnMap K} {k : K}
 
 @[inline] def afterSet (p : LivePtr u k) {k' : K} (q : Ptr k') (f : Field k') (v : Ty f) :
     LivePtr (u.set q f v) k :=
-  ⟨p.ptr, by simp only [OwnMap.alive, OwnMap.set, OwnModel.alive_set]; exact p.alive⟩
+  ⟨p.ptr, by simp only [OwnMap.alive, t_set, OwnModel.alive_set]; exact p.alive⟩
 
 @[inline] def afterPut (p : LivePtr u k) {k' : K} (n : Ptr k') (o : Own k') (c : Ptr (target o)) :
     LivePtr (u.put n o c) k :=
-  ⟨p.ptr, by simp only [OwnMap.alive, OwnMap.put, OwnModel.alive_put]; exact p.alive⟩
+  ⟨p.ptr, by simp only [OwnMap.alive, t_put, OwnModel.alive_put]; exact p.alive⟩
 
 @[inline] def afterTake (p : LivePtr u k) {k' : K} (n : Ptr k') (o : Own k') :
     LivePtr (u.take n o).2 k :=
-  ⟨p.ptr, by simp only [OwnMap.alive, OwnMap.take, OwnModel.alive_take]; exact p.alive⟩
+  ⟨p.ptr, by simp only [OwnMap.alive, t_take, OwnModel.alive_take]; exact p.alive⟩
 
 @[inline] def afterAlloc (p : LivePtr u k) (k' : K) (init : (f : Field k') → Ty f) :
     LivePtr (u.alloc k' init).2 k :=
   ⟨p.ptr, by
-    simp only [OwnMap.alive, OwnMap.alloc]
+    simp only [OwnMap.alive, t_alloc]
     exact OwnModel.alive_alloc u.t k' init p.ptr p.alive⟩
 
 /-- Across `free`, only a pointer other than the freed one stays alive. -/
 @[inline] def afterFree (p : LivePtr u k) {k' : K} (q : Ptr k')
     (hne : kindIdx k ≠ kindIdx k' ∨ p.ptr.raw ≠ q.raw) : LivePtr (u.free q) k :=
   ⟨p.ptr, by
-    simp only [OwnMap.alive, OwnMap.free]
+    simp only [OwnMap.alive, t_free]
     rw [OwnModel.alive_free u.t q p.ptr hne]
     exact p.alive⟩
 
@@ -244,8 +297,10 @@ end LivePtr
 @[inline] def allocL (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
     LivePtr (u.alloc k init).2 k × OwnMap K :=
   (⟨(u.alloc k init).1, by
-    simp only [alive, alloc]
+    simp only [alive, t_alloc, fst_alloc]
     exact (u.t.alloc_fresh k init).1⟩, (u.alloc k init).2)
+
+set_option linter.unusedSimpArgs false
 
 /-! ## The laws
 
@@ -254,36 +309,54 @@ Nothing below has a hypothesis about the invariant: `OwnMap` carries it.
 
 /-- `getL` reads what `get` reads. -/
 theorem getL_eq_get (u : OwnMap K) {k : K} (p : LivePtr u k) (f : Field k) :
-    u.getL p f = u.get p.ptr f := Model.getA_eq_get u.t.m p.ptr f p.alive
+    u.getL p f = u.get p.ptr f := by
+  try simp only [alive, get, getA, getL, child, childN, owned, Freed]
+  try simp only [t_empty, t_set, t_alloc, fst_alloc, t_put, t_take, fst_take, t_free, t_freeAt]
+  exact Model.getA_eq_get u.t.m p.ptr f p.alive
 
 /-- `childN` reads what `child` reads. -/
 theorem childN_eq_child (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) :
-    u.childN x o = u.child x.ptr o := OwnModel.childA_eq_child u.t x.ptr o x.alive
+    u.childN x o = u.child x.ptr o := by
+  try simp only [alive, get, getA, getL, child, childN, owned, Freed]
+  try simp only [t_empty, t_set, t_alloc, fst_alloc, t_put, t_take, fst_take, t_free, t_freeAt]
+  exact OwnModel.childA_eq_child u.t x.ptr o x.alive
 
 /-- Writing a data field of a live object, then reading it, gives the written value. -/
 theorem get_set_self (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
-    (h : u.alive p) : (u.set p f v).get p f = v := Model.get_set_self u.t.m p f v h
+    (h : u.alive p) : (u.set p f v).get p f = v := by
+  simp only [get, t_set]
+  exact Model.get_set_self u.t.m p f v h
 
 /-- Writing one location leaves every other location unchanged. -/
 theorem get_set_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k)
-    (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g) : (u.set p f v).get q g = u.get q g :=
-  Model.get_set_other u.t.m p q f g v hne
+    (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g) : (u.set p f v).get q g = u.get q g := by
+  simp only [get, t_set]
+  exact Model.get_set_other u.t.m p q f g v hne
 
 /-- A dead pointer reads the default value. -/
 theorem get_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
-    u.get p f = dflt f := Model.get_dead u.t.m p f h
+    u.get p f = dflt f := by
+  try simp only [alive, get, getA, getL, child, childN, owned, Freed]
+  try simp only [t_empty, t_set, t_alloc, fst_alloc, t_put, t_take, fst_take, t_free, t_freeAt]
+  exact Model.get_dead u.t.m p f h
 
 /-- Writing a data field does not change which objects are alive. -/
 @[simp] theorem alive_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
-    (q : Ptr k') : (u.set p f v).alive q = u.alive q := OwnModel.alive_set u.t p f v q
+    (q : Ptr k') : (u.set p f v).alive q = u.alive q := by
+  simp only [alive, t_set]
+  exact OwnModel.alive_set u.t p f v q
 
 /-- `put` does not change which objects are alive. -/
 @[simp] theorem alive_put (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
-    (q : Ptr k') : (u.put n o c).alive q = u.alive q := OwnModel.alive_put u.t n o c q
+    (q : Ptr k') : (u.put n o c).alive q = u.alive q := by
+  simp only [alive, t_put]
+  exact OwnModel.alive_put u.t n o c q
 
 /-- `take` does not change which objects are alive. -/
 @[simp] theorem alive_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') :
-    (u.take n o).2.alive q = u.alive q := OwnModel.alive_take u.t n o q
+    (u.take n o).2.alive q = u.alive q := by
+  simp only [alive, t_take]
+  exact OwnModel.alive_take u.t n o q
 
 /-- `child` of a live object is the own word. -/
 theorem child_eq_of_alive (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) (h : u.alive x) :
@@ -305,22 +378,24 @@ theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
     (u.alloc k init).2.owned (u.alloc k init).1 = false ∧
     ∀ o : Own k, (u.alloc k init).2.child (u.alloc k init).1 o = .nil := by
   obtain ⟨ha, ho, hw⟩ := u.t.alloc_fresh k init
+  simp only [alive, owned, child, t_alloc, fst_alloc]
   refine ⟨ha, ho, fun o => ?_⟩
-  show OwnModel.child (u.t.alloc k init).2 (u.t.alloc k init).1 o = PtrN.nil
   rw [← OwnModel.childA_eq_child _ _ o ha, hw o]
   rfl
 
 /-- `put` into an empty own field, of an unowned live object, is read back by `child`. -/
 theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hco : u.owned c = false) (he : u.child n o = .nil) :
-    (u.put n o c).child n o = PtrN.of c :=
-  OwnModel.child_put u.t n o c hn hc hco (u.ownW_eq_zero n o hn he)
+    (u.put n o c).child n o = PtrN.of c := by
+  simp only [child, t_put]
+  exact OwnModel.child_put u.t n o c hn hc hco (u.ownW_eq_zero n o hn he)
 
 /-- After `take`, the field is empty. -/
 theorem child_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
     (u.take n o).2.child n o = .nil := by
-  have ha : (u.t.take n o).2.alive n := by rw [OwnModel.alive_take]; exact hn
-  show OwnModel.child (u.t.take n o).2 n o = PtrN.nil
+  have ha : (u.t.take n o).2.alive n := by
+    rw [OwnModel.alive_take]; exact hn
+  simp only [child, t_take]
   rw [← OwnModel.childA_eq_child _ n o ha, OwnModel.ownW_take u.t n o hn]
   rfl
 
@@ -333,23 +408,27 @@ theorem take_fst (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n)
 /-- What `take` returns has no owner, so `free` accepts it. -/
 theorem owned_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n)
     (hne : u.child n o ≠ .nil) :
-    (u.take n o).2.owned (⟨u.t.m.ownW n o⟩ : Ptr (target o)) = false :=
-  OwnModel.owned_take u.t n o hn (u.ownW_ne_zero n o hn hne)
+    (u.take n o).2.owned (⟨u.t.m.ownW n o⟩ : Ptr (target o)) = false := by
+  simp only [owned, t_take]
+  exact OwnModel.owned_take u.t n o hn (u.ownW_ne_zero n o hn hne)
 
 /-- `free` of an unowned live object makes it dead. -/
 theorem free_dead (u : OwnMap K) {k : K} (p : Ptr k) (hp : u.alive p) (ho : u.owned p = false) :
-    (u.free p).alive p = false := OwnModel.free_dead u.t p hp ho
+    (u.free p).alive p = false := by
+  simp only [alive, t_free]
+  exact OwnModel.free_dead u.t p hp ho
 
 /-- `free` of an owned object changes nothing: an object is freed through its owner. -/
 theorem free_owned (u : OwnMap K) {k : K} (p : Ptr k) (ho : u.owned p = true) : u.free p = u := by
-  have h : u.t.free p = u.t := OwnModel.free_owned u.t p ho
-  show (⟨u.t.free p, _⟩ : OwnMap K) = u
-  simp only [h]
+  refine ext' ?_
+  rw [t_free]
+  exact OwnModel.free_owned u.t p ho
 
 /-- `free` leaves every other object alive. -/
 theorem alive_free (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k')
-    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) : (u.free p).alive q = u.alive q :=
-  OwnModel.alive_free u.t p q hne
+    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) : (u.free p).alive q = u.alive q := by
+  simp only [alive, t_free]
+  exact OwnModel.alive_free u.t p q hne
 
 /-! ## Freed pointers stay dead
 
@@ -362,26 +441,39 @@ can make a freed pointer live again.
 def Freed (u : OwnMap K) {k : K} (p : Ptr k) : Prop := u.t.Freed p
 
 theorem not_alive_of_freed (u : OwnMap K) {k : K} (p : Ptr k) (h : u.Freed p) :
-    u.alive p = false := OwnModel.not_alive_of_freed u.t p h
+    u.alive p = false := by
+  simp only [alive, Freed] at h ⊢
+  exact OwnModel.not_alive_of_freed u.t p h
 
 theorem freed_free_self (u : OwnMap K) {k : K} (p : Ptr k) (hp : u.alive p)
-    (ho : u.owned p = false) : (u.free p).Freed p := OwnModel.freed_free_self u.t p hp ho
+    (ho : u.owned p = false) : (u.free p).Freed p := by
+  simp only [Freed, owned, t_free] at ho ⊢
+  exact OwnModel.freed_free_self u.t p hp ho
 
 theorem freed_set (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k') (v : Ty f)
-    (h : u.Freed p) : (u.set q f v).Freed p := OwnModel.freed_set u.t p q f v h
+    (h : u.Freed p) : (u.set q f v).Freed p := by
+  simp only [Freed, t_set] at h ⊢
+  exact OwnModel.freed_set u.t p q f v h
 
 theorem freed_put (u : OwnMap K) {k k' : K} (p : Ptr k) (n : Ptr k') (o : Own k')
-    (c : Ptr (target o)) (h : u.Freed p) : (u.put n o c).Freed p :=
-  OwnModel.freed_put u.t p n o c h
+    (c : Ptr (target o)) (h : u.Freed p) : (u.put n o c).Freed p := by
+  simp only [Freed, t_put] at h ⊢
+  exact OwnModel.freed_put u.t p n o c h
 
 theorem freed_take (u : OwnMap K) {k k' : K} (p : Ptr k) (n : Ptr k') (o : Own k')
-    (h : u.Freed p) : (u.take n o).2.Freed p := OwnModel.freed_take u.t p n o h
+    (h : u.Freed p) : (u.take n o).2.Freed p := by
+  simp only [Freed, t_take] at h ⊢
+  exact OwnModel.freed_take u.t p n o h
 
 theorem freed_free (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (h : u.Freed p) :
-    (u.free q).Freed p := OwnModel.freed_free u.t p q h
+    (u.free q).Freed p := by
+  simp only [Freed, t_free] at h ⊢
+  exact OwnModel.freed_free u.t p q h
 
 theorem freed_alloc (u : OwnMap K) {k : K} (p : Ptr k) (k' : K) (init : (f : Field k') → Ty f)
-    (h : u.Freed p) : (u.alloc k' init).2.Freed p := OwnModel.freed_alloc u.t p k' init h
+    (h : u.Freed p) : (u.alloc k' init).2.Freed p := by
+  simp only [Freed, t_alloc] at h ⊢
+  exact OwnModel.freed_alloc u.t p k' init h
 
 end OwnMap
 
