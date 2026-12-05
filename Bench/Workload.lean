@@ -219,5 +219,45 @@ def workloadModel (n : Nat) : UInt64 :=
   let (ns, s) := buildG (Ops.empty : Model Kind) n
   sumAllG (bumpAllG s ns) ns
 
-end Example
 
+/-! ## The ring traversal written as a direct recursion
+
+`sumAllSM` and `bumpAllSM` above walk an edge list by building the `List` of neighbours first.
+These two walk it as a tail recursion instead, which is the shape `Test/OwnGraph.lean` uses for the
+owning store. Comparing those two isolates what the liveness checks cost: the loops are then the
+same and only the checks differ.
+-/
+
+def smSumEdges (s : SlotMap Kind) (e : Edge) : Nat → UInt64 → UInt64
+  | 0, acc => acc
+  | fuel + 1, acc =>
+    let d : Node := s.get e EdgeF.dst
+    let acc := acc + (s.get d NodeF.label).toUInt64
+    let q : PtrN Kind.edge := s.get e EdgeF.next
+    if q.raw = 0 then acc else smSumEdges s ⟨q.raw⟩ fuel acc
+
+def smBumpEdges (s : SlotMap Kind) (e : Edge) : Nat → SlotMap Kind
+  | 0 => s
+  | fuel + 1 =>
+    let d : Node := s.get e EdgeF.dst
+    let q : PtrN Kind.edge := s.get e EdgeF.next
+    let v : UInt32 := s.get d NodeF.label
+    let s := s.set d NodeF.label (v + 1)
+    if q.raw = 0 then s else smBumpEdges s ⟨q.raw⟩ fuel
+
+def sumDirect (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (s.get p NodeF.label).toUInt64
+    let q : PtrN Kind.edge := s.get p NodeF.firstEdge
+    if q.raw = 0 then pure () else acc := acc + smSumEdges s ⟨q.raw⟩ 8 0
+  return acc
+
+def bumpDirect (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run do
+  let mut s := s₀
+  for p in ns do
+    let q : PtrN Kind.edge := s.get p NodeF.firstEdge
+    if q.raw = 0 then pure () else s := smBumpEdges s ⟨q.raw⟩ 8
+  return s
+
+end Example

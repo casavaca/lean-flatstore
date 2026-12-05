@@ -1,5 +1,6 @@
 import Bench.Workload
 import Bench.Hand
+import Test.OwnGraph
 
 /-!
 # Benchmark driver
@@ -10,7 +11,10 @@ that runs after another one in the same process starts with memory the first one
 and freed, and is measured faster than it is. The first run of a process pays for mapping fresh
 memory; later runs reuse it.
 
-Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `hashmap`, `hand`, `model`.
+Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `hashmap`, `hand`,
+`model`, `direct`. `direct` is the slot map with the same tail-recursive traversal as `own`, so
+that the two differ only in the liveness checks. `own` is the slot map with the edge list owned, walked through `LivePtr` with no
+liveness check.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
@@ -24,6 +28,17 @@ readings around the call. -/
   pure (bumpAllSM s ns)
 @[noinline] def runSumSM (s : @& SlotMap Kind) (ns : @& Array Node) : IO UInt64 :=
   pure (sumAllSM s ns)
+
+@[noinline] def runBumpDirect (s : SlotMap Kind) (ns : Array Node) : IO (SlotMap Kind) :=
+  pure (bumpDirect s ns)
+@[noinline] def runSumDirect (s : @& SlotMap Kind) (ns : @& Array Node) : IO UInt64 :=
+  pure (sumDirect s ns)
+
+@[noinline] def runBuildOwn (n : Nat) : IO (Array ONode × OwnMap OKind) := pure (buildOwn n)
+@[noinline] def runBumpOwn (u : OwnMap OKind) (ns : Array ONode) : IO (OwnMap OKind) :=
+  pure (bumpOwn u ns)
+@[noinline] def runSumOwn (u : @& OwnMap OKind) (ns : @& Array ONode) : IO UInt64 :=
+  pure (sumOwn u ns)
 
 @[noinline] def runBuildHM (n : Nat) : IO (Array Nat × HGraph) := pure (buildHM n)
 @[noinline] def runBumpHM (g : HGraph) (ns : Array Nat) : IO HGraph := pure (bumpAllHM g ns)
@@ -60,6 +75,26 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let r ← runSumSM s ns
     let t3 ← IO.monoNanosNow
     release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "direct" =>
+    let (ns, s) ← runBuildSM n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpDirect s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumDirect s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "own" =>
+    let (ns, u) ← runBuildOwn n
+    let t1 ← IO.monoNanosNow
+    let u ← runBumpOwn u ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumOwn u ns
+    let t3 ← IO.monoNanosNow
+    release u ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t2, t3, t4], r)
   | "hashmap" =>

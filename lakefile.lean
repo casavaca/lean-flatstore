@@ -32,3 +32,7 @@ lean_exe difftest where
 @[default_target]
 lean_exe bench where
   root := `Bench.Bench
+
+@[default_target]
+lean_exe owndiff where
+  root := `Test.OwnDiff
