@@ -171,7 +171,14 @@ The implementation keeps one `Table` per class — a header array, one word per 
 array, the class's slot width per slot — in an `Array Table` indexed by the class. A write goes
 through `Array.modify`, which takes the table out of the array first, so the byte arrays inside it
 are not shared and the write is in place. The class of a kind is a literal wherever `get` and
-`set` are inlined, so reaching the table is one array read. An array grows in steps of at
+`set` are inlined, so reaching the table is one array read.
+
+Reading a byte array out of an array hands back an owned reference, which the compiler cannot
+borrow, so every access pays a reference-count increment and decrement that a store whose arrays
+are record fields does not: on the ring workload, whose kinds are all of one width, that is 30% to
+70%. Splitting the table into per-component arrays, and giving class `0` its arrays as record
+fields, both measured worse. What removes it is generating the store type per schema, with one
+pair of fields per class, which is what the schema macro is for. An array grows in steps of at
 least 512 words and writes only the bytes of the step; the array's capacity, which the runtime grows
 geometrically, leaves the rest of the memory untouched, so a program faults in only the memory it
 uses. Offsets are computed in `UInt64`.
