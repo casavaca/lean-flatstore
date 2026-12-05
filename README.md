@@ -52,9 +52,49 @@ and `getA` takes a proof that the pointer is alive and skips the check:
 if h : s.alive p then s.getA p NodeF.label h else 0
 ```
 
+## Ownership
+
+`OwnMap K` is the slot map where the schema marks some pointer fields as **own fields**. Every
+object has at most one owner, and an object is freed through its owner, so an own field of a live
+object always holds a live object. `OwnMap` carries that invariant.
+
+```lean
+-- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
+def addEdge (u : OwnMap OKind) (a b : ONode) : OwnMap OKind :=
+  let (old, u) := u.take a ONodeO.firstEdge          -- detach the old head: ownership moves
+  let (e, u) := u.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
+    | OEdgeF.src => a
+    | OEdgeF.dst => b
+  match old.toOption with
+  | some o => u.put e OEdgeO.next o                  -- the old head is now owned by the new edge
+  | none => u
+```
+
+`LivePtr u k` is a pointer with a proof that it is alive in the store `u` — one field at run time,
+the pointer. `getL` reads a field through one with no liveness check, and `childN` walks an own
+field with none either, because the invariant already gives the result's liveness:
+
+```lean
+def sumEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → UInt64 → UInt64
+  | 0, acc => acc
+  | fuel + 1, acc =>
+    let d := u.getL e OEdgeF.dst                     -- no check
+    let acc := acc + (u.get d ONodeF.label).toUInt64  -- checked: `dst` is a weak pointer
+    let q := u.childN e OEdgeO.next                  -- no check
+    if h : q.raw = 0 then acc
+    else sumEdges u (u.live e OEdgeO.next h) fuel acc
+```
+
+`put` does nothing to an object that already has an owner, and `free` does nothing to an owned
+object: `freeAt n o` takes the object out of the field and frees it. What the freed object's own
+fields held stays alive and loses its owner, so forgetting to move it out leaks it rather than
+leaving a dangling pointer. A weak pointer is an ordinary field of type `Ptr` or `PtrN`: many may
+point at one object, and reading through one is checked.
+
 ## The laws
 
-Fourteen laws, no `sorry`, depending only on `propext`, `Classical.choice` and `Quot.sound`:
+Fourteen laws for the slot map and ten more for ownership, no `sorry`, depending only on
+`propext`, `Classical.choice` and `Quot.sound`:
 
 | Law | What it says |
 |---|---|
@@ -68,6 +108,16 @@ Fourteen laws, no `sorry`, depending only on `propext`, `Classical.choice` and `
 | `free_dead` | after `free` the pointer is dead and nothing else changed |
 | `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` | a pointer that has been freed reads as dead in every store reached from there, however many operations later |
 
+| Law | What it says (ownership) |
+|---|---|
+| `alive_childN` | what an own field of a live object holds is alive — this is what removes the check |
+| `child_put`, `child_take`, `take_fst` | `put` fills an empty own field, `take` empties it and returns what it held |
+| `owned_take` | what `take` returns has no owner, so `free` accepts it |
+| `free_dead`, `free_owned` | `free` kills an unowned live object and does nothing to an owned one |
+| `alloc_fresh` | a new object is alive, unowned, with empty own fields |
+| `alive_set`, `alive_put`, `alive_take`, `alive_free` | which objects are alive changes only at `free` and `alloc` |
+| `freed_*`, `not_alive_of_freed` | a freed pointer reads as dead for good, as in the plain slot map |
+
 They hold for every pointer, live or dead, and carry no invariant for the client to thread
 through. `Test/Graph.lean` proves a client fact (`addEdge` puts the new edge at the head of the
 list) from the laws alone.
@@ -77,12 +127,15 @@ list) from the laws alone.
 ```
 lake build
 ./.lake/build/bin/difftest 20000     # the implementation and the model on one operation sequence
+./.lake/build/bin/owndiff 20000      # the same for the ownership operations
 ./.lake/build/bin/bench slotmap 100000 6   # one variant, six runs, timed per phase
 ```
 
-`bench VARIANT N REPS` runs one variant in its own process: `slotmap`, `hand` (the same workload
-written by hand on the same byte arrays), `hashmap` (`Std.HashMap` records with an id counter),
-`model`, and `hot-slotmap`, `hot-hand`, `hot-hashmap`, `words`. Run each variant in a separate
+`bench VARIANT N REPS` runs one variant in its own process: `slotmap`, `own` (the edge list owned,
+walked through `LivePtr`), `direct` (the plain slot map with the same traversal as `own`, so that
+the two differ only in the liveness checks), `hand` (the same workload written by hand on the same
+byte arrays), `hashmap` (`Std.HashMap` records with an id counter), `model`, and `hot-slotmap`,
+`hot-hand`, `hot-hashmap`, `churn-slotmap` (batched free and reuse), `words`. Run each variant in a separate
 process: one that runs after another in the same process reuses memory the first one mapped and
 is measured faster than it is.
 
@@ -103,34 +156,51 @@ and `c/verify/santest.c` runs them over the offsets around the array bounds unde
 ## Numbers (Ryzen 7 3700X, Lean v4.37.0-rc1, one core)
 
 The ring workload builds `n` nodes with two edges each (`build`), walks every edge list writing as
-it goes (`bump`), then reads every node and its neighbours (`sum`). The hot workload allocates `n`
-nodes and then does `10 * n` reads and writes at pseudorandom nodes. *First run* is the median of
-eight fresh processes: the memory comes fresh from the kernel, and its cost moves with how much
-free memory the kernel has, so compare numbers from one batch only. *Later runs* is the minimum of
-runs 2–6 in one process. All numbers in ms, from one batch.
+it goes (`bump`), then reads every node and its neighbours (`sum`). *Later runs* is the minimum of
+runs 2–6 in one process, over five processes; *first run* is the median of the first runs. The
+first run faults in memory fresh from the kernel, and its cost moves with how much free memory the
+kernel has, so compare numbers from one batch only. All numbers in ms, from one batch.
 
-| ring | slot map | by hand | `Std.HashMap` |
-|---|---|---|---|
-| n = 10⁵, first run | 59 | 37 | 53 |
-| n = 10⁵, later runs | 37 (build 23, bump 6.1, sum 7.8) | 21 (8.6, 5.4, 6.9) | 32 (15.9, 5.6, 10.2) |
-| n = 10⁶, first run | 619 | 471 | 691 |
-| n = 10⁶, later runs | 378 (build 229, bump 65, sum 81) | 216 (93, 53, 69) | 404 (196, 58, 146) |
+Only variants with the same loop shape can be compared phase by phase: `own` and `direct` both walk
+the edge list as a tail recursion, `slotmap` builds the list of neighbours first, and `hand` uses
+nested `for` loops.
+
+| ring, later runs | own | direct | slot map | by hand | `Std.HashMap` |
+|---|---|---|---|---|---|
+| n = 10⁵ total | 34.6 | 27.6 | 34.6 | 20.5 | 30.6 |
+| build | 28.7 | 20.2 | 20.6 | 8.8 | 15.6 |
+| bump | 3.3 | 3.9 | 6.2 | 4.9 | 5.4 |
+| sum | 2.4 | 3.2 | 7.4 | 6.4 | 9.4 |
+| n = 10⁶ total | 348 | 282 | 360 | 206 | 375 |
+| build | 282 | 209 | 216 | 95 | 185 |
+| bump | 36.7 | 39.9 | 63.8 | 46.3 | 54.9 |
+| sum | 26.3 | 32.7 | 73.8 | 63.0 | 136 |
 
 | hot, n = 10⁵ | slot map | by hand | `Std.HashMap` |
 |---|---|---|---|
 | first run | 55 | 59 | 90 |
 | later runs | 47 | 47 | 71 |
 
-- **The byte layout is faster than `Std.HashMap` in every phase**, written by hand. Following
-  pointers through a million objects (`sum`, n = 10⁶) takes 69 ms against 146.
-- **The slot map beats `Std.HashMap` on the hot workload and at n = 10⁶, and is behind at n = 10⁵.**
-  Its whole gap to the hand version is in `build`, plus the liveness check: `get` and `set` read
-  the slot's header word to check the pointer, which the hand version skips. With that check
-  removed (an experiment, not a valid implementation) `bump` and `sum` at n = 10⁵ take 3.4 and
-  5.0 ms, faster than by hand.
+| batched free and reuse, n = 10⁵ | n = 10⁶ |
+|---|---|
+| 24.2 (later runs), 28.8 (first run) | 265, 405 |
+
+- **Removing the liveness checks on an own chain is worth 8% of `bump` and 20% of `sum`** (`own`
+  against `direct` at n = 10⁶). It is not more because `dst` is a weak pointer, so reading a
+  neighbour's label is still checked: of the three reads per step, ownership removes the check on
+  two.
+- **Ownership costs 35% more in `build`** (282 against 209 ms at n = 10⁶): pushing an edge on a
+  list is `take`, `allocInto`, `put` — three operations, each writing the back-pointer word —
+  against the plain store's `alloc` and `set`.
+- **The traversal is faster than the hand-written byte version**, which performs no checks at all
+  (`sum` 26 against 63 ms at n = 10⁶). The hand version walks with nested `Id.run do` loops, so
+  this measures the loop shape rather than the store: a tail recursion compiles to a tighter loop
+  than the range iterators do.
+- **The byte layout beats `Std.HashMap` in every traversal phase**, and `direct` beats it overall
+  at both sizes.
 - **`build` pays for `alloc` walking the schema's field list**, calling each codec through the
   schema's dictionary. An experiment that writes the field words at literal offsets, as a
-  schema-specific `alloc` would, takes the slot map's `build` from 28 to 18 ms at n = 10⁵.
+  schema-specific `alloc` would, takes `build` from 28 to 18 ms at n = 10⁵.
 
 ## Limitations
 
@@ -144,9 +214,12 @@ runs 2–6 in one process. All numbers in ms, from one batch.
   aborts the process, as Lean's runtime does for an array capacity it cannot represent.
 - **A slot is retired after `2^20` uses.** Its memory stays allocated and is not handed out again.
   A program that allocates and frees in a tight loop retires one slot per million reuses of it.
-- **`Refine.lean` covers `empty`, `alive`, `get` and `set`.** The same for `alloc` and `free` is
-  not proved yet, so for those two the differential test is the only check that the byte
-  implementation computes what the model does.
+- **`Refine.lean` covers `empty`, `alive`, `get` and `set`.** The same for `alloc` and `free`, and
+  for every ownership operation, is not proved yet, so for those the differential test is the only
+  check that the byte implementation computes what the model does.
+- **A `LivePtr` belongs to one store value.** Code that writes in a loop moves it to the new store
+  with `afterSet` and friends, which is free at run time but shows in the source; a store that has
+  freed anything invalidates its live pointers, which are then read again from the store.
 - **Linearity is checked at run time, not in the types.** A record that holds a store must be
   destructured before a write, or it keeps a second reference to the memory and every write copies
   it. The operations of `Impl.lean` and the `Run` record of `Test/DiffTest.lean` are written that
@@ -165,8 +238,13 @@ Bytestore/SlotMap/Spec.lean    the user's whole view: the operations and the law
 Bytestore/SlotMap/Model.lean   the unbounded model the laws are proved on
 Bytestore/SlotMap/Impl.lean    the byte implementation
 Bytestore/SlotMap/Refine.lean  the implementation agrees with the model
+Bytestore/SlotMap/OwnModel.lean  ownership: the model, its invariant and the laws' proofs
+Bytestore/SlotMap/OwnImpl.lean   ownership: the byte implementation
+Bytestore/SlotMap/OwnSpec.lean   ownership: OwnMap, LivePtr and the laws
 Test/Graph.lean              a graph schema, a client proof, and the workload
+Test/OwnGraph.lean           the same graph with the edge list owned, and a pass that deletes an edge
 Test/DiffTest.lean           the differential test
+Test/OwnDiff.lean            the differential test for the ownership operations
 Bench/Workload.lean          the workloads on the slot map, on Std.HashMap and on the model
 Bench/Hand.lean              the same workloads by hand on two byte arrays, and words with no slots
 Bench/Bench.lean             the driver: one variant per process, timed per phase

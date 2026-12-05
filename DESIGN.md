@@ -25,7 +25,10 @@ bytestore/
 │       ├── Spec.lean          the user-facing type, its operations and laws
 │       ├── Model.lean         the unbounded model the laws are proved on
 │       ├── Impl.lean          the byte implementation
-│       └── Refine.lean        the byte implementation agrees with the model
+│       ├── Refine.lean        the byte implementation agrees with the model
+│       ├── OwnModel.lean      ownership: the model and its invariant
+│       ├── OwnImpl.lean       ownership: the byte implementation
+│       └── OwnSpec.lean       ownership: `OwnMap`, `LivePtr` and the laws
 ├── Test/                      differential tests, one per structure
 └── Bench/                     benchmarks against the Std structure the user would otherwise write
 ```
@@ -109,15 +112,27 @@ per `2^20` reuses of it.
 
 A slot takes at least 16 bytes (one header word, at least one field word), and Linux gives a
 process `2^47` bytes of address space by default, so a process holds fewer than `2^43` slots.
-`alloc` aborts the process when the store would need slot `2^43`. Reaching that limit means memory
+`alloc` aborts the process when the store would need slot `2^43 - 1`, one below that, so that
+every free-list link — a slot number plus one — stays below `2^43`. Reaching that limit means memory
 is already exhausted, so this abort is the same event as an out-of-memory abort, and it is handled
 the way Lean's own runtime handles an array capacity that cannot be represented
 (`lean_mk_empty_array_with_capacity` in `lean.h`): it calls `lean_internal_panic_out_of_memory`.
 
+### The free list
+
+A freed slot goes on a list whose head the store keeps and whose links live in the dead slots
+themselves: a dead header keeps the next slot number plus one in the bits a live header uses for
+the kind (1 to 31) and the twelve top bits (52 to 63), while bit 0 stays `0` and the generation
+keeps bits 32 to 51. Freeing and reusing a slot therefore allocates nothing. A header is still
+even exactly when the slot is dead, which is all the liveness test reads.
+
 ### Model
 
-The model is a pure description with unbounded naturals: the next fresh slot, the free list, and
-for each slot its header and field words as `Nat`. The laws are proved on the model.
+The model is a pure description with unbounded naturals: the next fresh slot, the free list as a
+`List Nat`, and for each slot its header and field words as `Nat`. The laws are proved on the
+model. The refinement relation maps the chain in the dead headers to that list, and relates header
+words exactly only for live slots: a dead header holds a link on the byte side, so for those only
+its parity is related.
 
 ### Implementation
 
@@ -155,6 +170,73 @@ model applied to the decoded state, whenever the store holds fewer than `2^43` s
   of a field, satisfies this; `Ptr.ofWord` builds one from a word. `Ptr.mk` takes any `Nat`, and a
   store that a larger one was written to is outside what `Refine.lean` covers.
 
+## Ownership
+
+A schema may mark pointer fields as **own fields**. `OwnMap K` is the slot map with them, and it
+keeps one more word per slot: a back-pointer to the own field that owns the object in it, the
+field's word index plus one, or `0` when nothing owns it.
+
+The invariant `Wf` is that every own field of a live object is empty or holds a live object of the
+field's target kind, whose back-pointer names that field. `OwnMap` carries `Wf` in the type, so
+every law below holds with no hypothesis, and every operation is proved to keep it.
+
+### What the operations do
+
+```lean
+alloc     : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × OwnMap K
+allocInto : OwnMap K → Ptr k → (o : Own k) → (init) → Ptr (target o) × OwnMap K
+put       : OwnMap K → Ptr k → (o : Own k) → Ptr (target o) → OwnMap K
+take      : OwnMap K → Ptr k → (o : Own k) → PtrN (target o) × OwnMap K
+free      : OwnMap K → Ptr k → OwnMap K
+freeAt    : OwnMap K → Ptr k → (o : Own k) → OwnMap K
+child     : OwnMap K → Ptr k → (o : Own k) → PtrN (target o)
+owned     : OwnMap K → Ptr k → Bool
+```
+
+`alloc` gives an object with empty own fields and no owner. `put` fills an empty own field with a
+live unowned object and records the back-pointer; it does nothing otherwise, so an object never
+gets a second owner. `take` empties the field and clears the back-pointer, which is how ownership
+moves from one field to another. `free` does nothing to an owned object: an object is freed through
+its owner, with `freeAt` (`take` then `free`). What the freed object's own fields held stays alive
+and loses its owner — one level, not recursive — so a program that frees an object holding others
+without moving them out first leaks them; it never reads a dangling pointer.
+
+`set` writes data fields only; own fields change only through `put` and `take`. A **weak** pointer
+is an ordinary data field of type `Ptr` or `PtrN`: it may point anywhere, there may be many of
+them, and reading through one is checked, so after the object it names is freed it reads the
+default value.
+
+### Live pointers
+
+`LivePtr u k` is a pointer together with a proof that it is alive in the store `u`. It is one field
+at run time — the pointer — because the proof is erased.
+
+```lean
+getL   : (u : OwnMap K) → LivePtr u k → (f : Field k) → Ty f      -- no liveness check
+childN : (u : OwnMap K) → LivePtr u k → (o : Own k) → PtrN (target o)   -- no liveness check
+live   : (u : OwnMap K) → (x : LivePtr u k) → (o : Own k) → (u.childN x o).raw ≠ 0 →
+           LivePtr u (target o)
+```
+
+`childN` needs no check because `Wf` already says the object an own field of a live object holds is
+alive; `alive_childN` is that step, and `live` packages it. So a walk down a chain of own fields
+reads one word per step and nothing else, and allocates nothing: the `Option` is avoided by testing
+`raw ≠ 0`, which is why `childN` returns a `PtrN` rather than an `Option (LivePtr …)`.
+
+A `LivePtr` is tied to one store value. `afterSet`, `afterPut`, `afterTake` and `afterAlloc` move
+one to the store an operation returns — each is the identity on the pointer — and `afterFree` does
+too, given that the pointer is not the freed one. Indexing a `LivePtr` by a count of frees instead
+of by the store would be unsound: two stores derived from the same parent can have freed the same
+number of objects and different ones.
+
+### What ownership trusts
+
+The ownership operations are linked to their byte implementation by `@[implemented_by]` and
+`unsafeCast`, as the plain slot map's are, and `OwnMap`'s constructor and field are private, so at
+run time every `OwnMap` is an `OwnImpl`. `Refine.lean` does **not** cover them: the byte
+implementation of `put`, `take`, `free`, `freeAt`, `alloc` and `allocInto`, and of the
+back-pointer array, is checked by the differential test only.
+
 ## 64-bit memory access
 
 `Mem.lean` defines `read64` and `write64` in Lean by assembling and splitting eight bytes in little
@@ -175,7 +257,9 @@ byte-by-byte definition. The functions have no loops, so the check covers every 
 ## Testing
 
 - **Differential test**: random sequences of operations run on the model and on the
-  implementation; every observation (`get`, `alive`, returned pointers) must agree.
+  implementation; every observation (`get`, `alive`, returned pointers) must agree. `difftest`
+  covers the plain slot map, `owndiff` the ownership operations, including the owner bits and
+  reads through pointers freed earlier.
 - **No copies**: the store is marked with `markLinear` and the tests run with
   `LEAN_ABORT_ON_NONLINEAR=1`, so a write that would copy the store aborts the test.
 - **C**: the differential test also runs with `mem.c` built with `-fsanitize=undefined,address`,
@@ -183,11 +267,16 @@ byte-by-byte definition. The functions have no loops, so the check covers every 
 
 ## Benchmarks
 
-Each benchmark runs the same program on the slot map, on the model, written by hand on the same
-two byte arrays without schema or codec (the ceiling), and as the code a user would write without
-this library, `Std.HashMap Id Record` with a counter for ids (the baseline to beat). Each variant
-runs in its own process and is reported per phase, for the first run of the process (memory fresh
-from the kernel) and for later runs (memory reused).
+Each benchmark runs the same program on the slot map, on the owning slot map, on the model, written
+by hand on the same two byte arrays without schema or codec, and as the code a user would write
+without this library, `Std.HashMap Id Record` with a counter for ids (the baseline to beat). Each
+variant runs in its own process and is reported per phase, for the first run of the process (memory
+fresh from the kernel) and for later runs (memory reused).
+
+Two variants must have the same loop shape to be compared: `direct` is the plain slot map with the
+same tail-recursive traversal the owning one uses, so `own` against `direct` isolates what the
+liveness checks cost, while `slotmap` builds a list of neighbours first and `hand` uses nested
+`for` loops.
 
 ## Later structures
 
