@@ -1,0 +1,153 @@
+import Bytestore.MemPrim.Bits
+import Bytestore.SlotMap.Schema
+
+/-!
+# The slot map, written once
+
+One definition per operation, in `Nat` arithmetic on `Mem`, with the layout a machine uses: per
+size class a header memory of one word per slot and a field memory of `slotWidth` words per slot,
+slots contiguous. This is both what runs and what the laws of `Spec.lean` are proved about: there
+is no second definition and no refinement.
+
+The schema comes from `SlotMap/Schema.lean` unchanged — kinds, fields, field codecs, size classes
+and slot widths are the same as the two-level version uses.
+-/
+
+namespace Bytestore
+namespace MemPrim
+open Schema
+
+variable {K : Type} [Schema K]
+
+/-- One class's table. `next` is the first slot never used; `freeHead` is the first free slot plus
+one, or `0` when the free list is empty. -/
+structure Table where
+  hdr : Mem
+  fld : Mem
+  next : Nat
+  freeHead : Nat
+
+/-- A table with no slots. -/
+def Table.empty : Table := ⟨Mem.empty, Mem.empty, 0, 0⟩
+
+instance : Inhabited Table := ⟨Table.empty⟩
+
+/-- How many size classes there are, as `Schema.cls` numbers them. -/
+def numCls : Nat := 32
+
+/-- A slot map: one table per size class. -/
+structure Store (K : Type) [Schema K] where
+  tabs : Array Table
+
+/-- A slot map with no objects. -/
+def Store.empty : Store K := ⟨Array.replicate numCls Table.empty⟩
+
+instance : Inhabited (Store K) := ⟨Store.empty⟩
+
+@[inline] def Store.tab (st : Store K) (c : Nat) : Table := st.tabs[c]!
+
+/-- Replace the table of class `c`. `Array.modify` takes the table out of the array before `f`
+runs, so the memories inside it are not shared and the write is in place. -/
+@[inline] def Store.modifyTab (st : Store K) (c : Nat) (f : Table → Table) : Store K :=
+  match st with
+  | ⟨tabs⟩ => ⟨tabs.modify c f⟩
+
+/-! ## Reading -/
+
+/-- Whether slot `slotOf r` of this table holds an object of kind number `kd` at `r`'s
+generation. A pointer whose slot was never used reads a zero header, which is not alive. -/
+@[inline] def aliveRaw (t : Table) (kd r : Nat) : Bool :=
+  t.hdr.read (slotOf r) == mkHdr kd (genOf r)
+
+/-- Whether `p` points at a live object. -/
+@[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
+  aliveRaw (st.tab (cls k)) (kindIdx k) p.raw
+
+/-- The address of word `j` of the slot of `r`, in a table of slot width `w`. -/
+@[inline] def off (w r j : Nat) : Nat := slotOf r * w + j
+
+/-- The words of field `f` of the object `r`. -/
+@[inline] def readF (t : Table) (w r : Nat) {k : K} (f : Field k) : Fin (codec f).words → UInt64 :=
+  fun i => t.fld.readU64 (off w r (index f + i))
+
+/-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
+@[inline] def Store.get (st : Store K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
+  if st.alive p then (codec f).decW (readF (st.tab (cls k)) (slotWidth k) p.raw f)
+  else dflt f
+
+/-- `get` for a pointer known to be alive: it does not test liveness. -/
+@[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
+    (_h : st.alive p) : Ty f :=
+  (codec f).decW (readF (st.tab (cls k)) (slotWidth k) p.raw f)
+
+/-! ## Writing -/
+
+/-- Write `ws i` at address `o + i` for every `i < n`: the words of one field. -/
+def writeWords (m : Mem) (o : Nat) (n : Nat) (ws : Fin n → UInt64) : Mem :=
+  go m 0
+where
+  go (m : Mem) (i : Nat) : Mem :=
+    if h : i < n then go (m.writeU64 (o + i) (ws ⟨i, h⟩)) (i + 1) else m
+
+/-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
+@[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=
+  if st.alive p then
+    st.modifyTab (cls k) fun t =>
+      match t with
+      | ⟨hdr, fld, next, head⟩ =>
+        ⟨hdr, writeWords fld (off (slotWidth k) p.raw (index f)) (codec f).words
+          ((codec f).encW v), next, head⟩
+  else st
+
+/-! ## Allocating and freeing -/
+
+/-- Take a slot and mark it live: the first on the free list, or the next never-used one. The
+generation of the slot is one more than the one its header holds. -/
+@[inline] def claim (t : Table) (kd : Nat) : Nat × Table :=
+  match t with
+  | ⟨hdr, fld, next, head⟩ =>
+    if head == 0 then
+      let g := genOfH (hdr.read next) + 1
+      (mkRaw next g, ⟨hdr.write next (mkHdr kd g), fld, next + 1, 0⟩)
+    else
+      let s := head - 1
+      let h := hdr.read s
+      let g := genOfH h + 1
+      (mkRaw s g, ⟨hdr.write s (mkHdr kd g), fld, next, linkOf h⟩)
+
+/-- Write the initial words of every field in `fs`. -/
+def initFields (fld : Mem) (w r : Nat) {k : K} (init : (f : Field k) → Ty f) :
+    List (Field k) → Mem
+  | [] => fld
+  | f :: fs =>
+    initFields (writeWords fld (off w r (index f)) (codec f).words ((codec f).encW (init f)))
+      w r init fs
+
+/-- A new object of kind `k` with fields `init`. -/
+@[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
+    Ptr k × Store K :=
+  match st with
+  | ⟨tabs⟩ =>
+    -- The table is taken out of the array before it is written, so nothing is shared.
+    match tabs.swapAt! (cls k) Table.empty with
+    | (t, tabs) =>
+      match claim t (kindIdx k) with
+      | (r, ⟨hdr, fld, next, head⟩) =>
+        (⟨r⟩, ⟨tabs.set! (cls k)
+          ⟨hdr, initFields (K := K) fld (slotWidth k) r init (fields k), next, head⟩⟩)
+
+/-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
+at its last generation is retired instead and stays off the list. -/
+@[inline] def freeAt (t : Table) (r : Nat) : Table :=
+  match t with
+  | ⟨hdr, fld, next, head⟩ =>
+    if genOf r < maxGen then
+      ⟨hdr.write (slotOf r) (deadHdr head (genOf r)), fld, next, slotOf r + 1⟩
+    else ⟨hdr.write (slotOf r) (deadHdr 0 (genOf r)), fld, next, head⟩
+
+/-- Free the object `p`. Freeing a dead pointer changes nothing. -/
+@[inline] def Store.free (st : Store K) {k : K} (p : Ptr k) : Store K :=
+  if st.alive p then st.modifyTab (cls k) (freeAt · p.raw) else st
+
+end MemPrim
+end Bytestore

@@ -62,6 +62,12 @@ lean_exe lincheck where
 lean_exe widebench where
   root := `Bench.Wide
 
+/-- The one-definition slot map on `Mem`, against the model. -/
+@[default_target]
+lean_exe memdiff where
+  root := `Test.MemDiff
+  exeName := "memdiff"
+
 /-- The store `slot_schema` generates, against the model. -/
 @[default_target]
 lean_exe gendiff where
