@@ -1,4 +1,5 @@
 import Test.Graph
+import Bytestore.MemPrim.Spec
 
 /-!
 # A store value cannot be taken apart
@@ -16,6 +17,37 @@ that does not compile.
 
 namespace Example
 open Bytestore
+
+/-! ## A memory cannot be taken apart either
+
+`MemPrim.Mem` holds its function in a `Sealed` for the same reason, and this is the attempt that
+made it necessary. While the function was the structure's own field, this was accepted:
+
+```lean
+def peek (m : Mem) : Nat := Mem.casesOn (motive := fun _ => Nat) m (fun f => f 0)
+theorem peek_eq : peek (Mem.empty.write 0 7) = 7 := rfl   -- checks
+#eval peek (Mem.empty.write 0 7)                          -- prints 0
+```
+
+The logic read the written value out of the field while the compiled program read the `ByteArray`
+as a closure and answered `0`: a proof and a program disagreeing about the same expression. With
+the function sealed, `fun f => f 0` no longer typechecks — the field is a `Sealed (Nat → Nat)`,
+which is not a function — and no `Nat`-valued function of a `Mem` can be written at all, since
+eliminating a `Sealed` gives a predicate, a proof and a `Squash` of an opaque type.
+
+What a program can do is read through the primitives, and there the logic and the run time agree.
+-/
+
+/-- The value written is the value read, as `Mem.read_write` says. -/
+example : Mem.read (Mem.write Mem.empty 0 7) 0 = 7 := by simp
+
+/-- And the compiled program reads the same value. -/
+example : Mem.read (Mem.write Mem.empty 0 7) 0 = 7 := by native_decide
+
+/-- A field written through the slot map reads back, in the compiled program. -/
+example : (let (p, u) := MemPrim.MemMap.alloc (MemPrim.MemMap.empty : MemPrim.MemMap Kind)
+             Kind.node (fun | NodeF.label => (7 : UInt32) | NodeF.firstEdge => .nil)
+           MemPrim.MemMap.get u p NodeF.label) = (7 : UInt32) := by native_decide
 
 /-! ## A pointer larger than a word
 

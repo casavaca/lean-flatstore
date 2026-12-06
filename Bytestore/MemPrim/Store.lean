@@ -16,6 +16,7 @@ and slot widths are the same as the two-level version uses.
 namespace Bytestore
 namespace MemPrim
 open Schema
+open Mem (Res)
 
 variable {K : Type} [Schema K]
 
@@ -86,22 +87,25 @@ below hold with no bound on a field's value. -/
 
 /-! ## Writing -/
 
-/-- One word of a field.
+/-- One word of a field, into a block there is room for.
 
 A field whose words can reach `2^64` — only a pointer's can — goes in as a `Nat`, which aborts at
 run time if it no longer fits a word rather than storing a pointer that reads back as another one.
 Every other word goes in as the word itself, which is the same `Nat` and never aborts. -/
-@[inline] def writeOne (m : Mem) (a v : Nat) (wide : Bool) : Mem :=
-  if wide then m.write a v else m.writeU64 a v.toUInt64
+@[inline] def writeOneIn {n : Nat} (r : Res n) (a : Nat) (h : a < n) (v : Nat) (wide : Bool) :
+    Res n :=
+  if wide then r.writeIn a h v else r.writeU64In a h v.toUInt64
 
-/-- Write `w i` at address `o + i` for every `i < n`, the last word first.
+/-- Write `w i` at address `o + i` for every `i < cnt`, the last word first.
 
 The memory goes into the recursive call through the write, not around it: a parameter that a
 function only passes along and returns is compiled as borrowed, and then the caller still holds it
 while the write happens, so every write copies the whole memory. -/
-@[specialize] def writeRange (m : Mem) (o : Nat) (w : Nat → Nat) (wide : Bool) : Nat → Mem
-  | 0 => m
-  | n + 1 => writeRange (writeOne m (o + n) (w n) wide) o w wide n
+@[specialize] def writeRangeIn {n : Nat} (r : Res n) (o : Nat) (w : Nat → Nat) (wide : Bool) :
+    (cnt : Nat) → o + cnt ≤ n → Res n
+  | 0, _ => r
+  | cnt + 1, h =>
+    writeRangeIn (writeOneIn r (o + cnt) (by omega) (w cnt) wide) o w wide cnt (by omega)
 
 /-- The words of `v` as a function on every `Nat`, so that a run of writes needs no index proof. -/
 @[inline] def wordsOf {k : K} (f : Field k) (v : Ty f) : Nat → Nat :=
@@ -109,10 +113,22 @@ while the write happens, so every write copies the whole memory. -/
 
 /-- Write the words of field `f` from address `o` on. A field of one word — most of them — is a
 single write, with no loop and no closure. -/
-@[inline] def writeField (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) : Mem :=
-  if h : (codec f).words = 1 then
-    writeOne m o ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
-  else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
+@[inline, specialize] def writeFieldIn {n : Nat} (r : Res n) (o : Nat) {k : K} (f : Field k)
+    (v : Ty f) (h : o + (codec f).words ≤ n) : Res n :=
+  if hw : (codec f).words = 1 then
+    writeOneIn r (o + 0) (by omega) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
+  else writeRangeIn r o (wordsOf f v) (codec f).wide (codec f).words h
+
+/-- The address of the word after the slot of `r` in a table of slot width `w`: what a write to
+any of that slot's fields needs room for. -/
+@[inline] def slotEnd (w r : Nat) : Nat := slotOf r * w + w
+
+/-- Writing one field of the slot of `r` stays inside that slot. -/
+theorem fit_of_index {w r : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ w) :
+    off w r (index f) + (codec f).words ≤ slotEnd w r := by
+  have h := index_fit (K := K) f
+  unfold off slotEnd
+  omega
 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
 @[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=
@@ -120,7 +136,9 @@ single write, with no loop and no closure. -/
     st.modifyTab (cls k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
-        ⟨hdr, writeField fld (off (slotWidth k) p.raw (index f)) f v, next, head⟩
+        ⟨hdr, (writeFieldIn (Res.reserve fld (slotEnd (slotWidth k) p.raw))
+          (off (slotWidth k) p.raw (index f)) f v
+          (fit_of_index f (Nat.le_refl _))).release, next, head⟩
   else st
 
 /-! ## Allocating and freeing -/
@@ -139,12 +157,20 @@ generation of the slot is one more than the one its header holds. -/
       let g := genOfH h + 1
       (mkRaw s g, ⟨hdr.write s (mkHdr kd g), fld, next, linkOf h⟩)
 
-/-- Write the initial words of every field in `fs`. -/
-def initFields (fld : Mem) (w r : Nat) {k : K} (init : (f : Field k) → Ty f) :
-    List (Field k) → Mem
-  | [] => fld
+/-- Write the initial words of every field in `fs`, into a block there is room for.
+
+`@[specialize]` is what keeps `init` from being reached through a closure: without it the compiler
+passes the schema's dictionary along and calls `init` through `lean_apply_1`, boxing the value and
+freeing it again once per field. It works on the memory rather than on the table, so the table is
+not rebuilt once per field, and on a reserved block, so the room for the slot is made once rather
+than once per word. -/
+@[specialize] def initFieldsIn {n : Nat} (r : Res n) (w rr : Nat) {k : K}
+    (init : (f : Field k) → Ty f) (hw : slotWidth k ≤ w) (hn : slotEnd w rr ≤ n) :
+    List (Field k) → Res n
+  | [] => r
   | f :: fs =>
-    initFields (writeField fld (off w r (index f)) f (init f)) w r init fs
+    initFieldsIn (writeFieldIn r (off w rr (index f)) f (init f)
+      (Nat.le_trans (fit_of_index f hw) hn)) w rr init hw hn fs
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
@@ -157,7 +183,9 @@ def initFields (fld : Mem) (w r : Nat) {k : K} (init : (f : Field k) → Ty f) :
       match claim t (kindIdx k) with
       | (r, ⟨hdr, fld, next, head⟩) =>
         (⟨r⟩, ⟨tabs.set! (cls k)
-          ⟨hdr, initFields (K := K) fld (slotWidth k) r init (fields k), next, head⟩⟩)
+          ⟨hdr, (initFieldsIn (K := K) (Res.reserve fld (slotEnd (slotWidth k) r))
+            (slotWidth k) r init (Nat.le_refl _) (Nat.le_refl _) (fields k)).release,
+            next, head⟩⟩)
 
 /-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
 at its last generation is retired instead and stays off the list. -/
