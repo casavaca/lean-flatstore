@@ -1,3 +1,4 @@
+import Bytestore.Bits
 import Bytestore.MemPrim.Mem
 
 /-!

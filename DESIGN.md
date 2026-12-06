@@ -1,6 +1,6 @@
 # bytestore design
 
-bytestore is a Lean library of mutable data structures whose contents live in flat byte arrays.
+bytestore is a Lean library of mutable data structures whose contents live in flat arrays of 64-bit words.
 User code is pure: it passes a store value in and gets a new one back, the way it would use
 `Std.HashMap`. The store is updated in place because user code holds the only reference to it.
 
@@ -10,7 +10,7 @@ B-tree) reuse the same memory and schema layers.
 
 **There is one definition of each operation.** The slot map is written once, as ordinary Lean, over
 a memory of unbounded naturals; its laws are proved about that definition; and the same definition
-is what runs, because the memory underneath it is a growable byte array at run time. Nothing is
+is what runs, because the memory underneath it is a growable array of words at run time. Nothing is
 written twice and nothing has to be shown to agree with anything.
 
 ## What is trusted
@@ -34,7 +34,7 @@ empty.read i = 0
 (m.write i v).read j = if j = i then v else m.read j
 ```
 
-At run time a `Mem` is a growable `ByteArray` of 64-bit words, and each of the five is an
+At run time a `Mem` is a `Words`, a growable array of 64-bit words, and each of the five is an
 `@[implemented_by]` wrapper that casts, calls into `c/mem.c`, and casts back. **That is the whole
 trusted surface**: that these five compute what their definitions say, as long as a value fits a
 word and an address fits the address space. Above them the library is ordinary verified Lean —
@@ -48,25 +48,20 @@ every address, every header, every free-list link is `Nat` arithmetic the kernel
   (`lean_internal_panic_out_of_memory`): the program stops, and never reads back a value the logic
   disagrees with.
 - `read` and `readU64` **answer `0`** past the end of the array, and an address too large to be
-  one is past the end. They have to: the byte offset of word `i` is `i * 8`, which in a machine
-  word wraps at an address of `2^61` and is truncated by a conversion at `2^64`, and the load
-  would then land on another word of the array. Answering `0` is what the logic says, because an
-  array holds only words that were written and the writes abort at `addrLimit`.
+  one is past the end. Answering `0` is what the logic says, because an array holds only words
+  that were written and the writes abort at `addrLimit`.
 
-  The test is in `c/mem.c`, in `bytestore_read64n`, which takes the word index as the Lean `Nat` it
-  already is — nothing is converted on the Lean side — compares it against the array's size *in
-  words* before scaling it, and treats an index too large to be a machine word (a Lean bignum) as
-  past the end. So no multiplication and no conversion can wrap, and the compiled read needs no
-  test of its own. `Test/Wrap.lean` checks this in the logic and in the compiled program, and
-  `c/verify/harness.c` has two CBMC harnesses for it, one for a scalar index and one for a bignum.
-
-Below the limit there is nothing else to reason about: `c/mem.c` compares `o <= size && size - o >= 8`
-rather than `o + 8 <= size`, so no addition of an offset can overflow either. A load past the end
-reads `0` and a store that does not fit entirely leaves the array alone, which is what the Lean
-definitions of `readN` and `writeN` say.
+  The test is in `c/mem.c`, in `bytestore_words_read`, which takes the word index as the Lean `Nat`
+  it already is — nothing is converted on the Lean side — compares it against the array's size in
+  words, and treats an index too large to be a machine word (a Lean bignum) as past the end. No
+  index is scaled or converted before that comparison, so nothing can wrap, and the compiled read
+  needs no test of its own. `Test/Wrap.lean` checks this in the logic and in the compiled program,
+  and `c/verify/harness.c` has two CBMC harnesses for it, one for a scalar index and one for a
+  bignum.
 
 Also trusted, as for any Lean program: the kernel, the compiler, the runtime, and `c/mem.c`, whose
-load and store CBMC checks against their Lean definitions for every input (see below).
+read and write CBMC checks against what the five primitives need of them (see below). On the Lean
+side they are `opaque` declarations in `Bytestore/Mem.lean`, with no body: no proof sees them.
 `abortOutOfMemory` is an `@[extern]` declaration trusted to abort the process and nothing else; it
 asks for `Nonempty α` rather than `Inhabited α`, because the call never returns and requiring a
 value would mean every type an abort can occur in needs a public way to produce an arbitrary one.
@@ -86,7 +81,7 @@ theorem peek_eq : peek (Mem.empty.write 0 7) = 7 := rfl   -- checks
 ```
 
 — a proof and a program disagreeing about one expression, because the compiled code reads the
-`ByteArray` as a closure. Through a `Sealed`, eliminating a `Mem` yields a predicate and a proof,
+array of words as a closure. Through a `Sealed`, eliminating a `Mem` yields a predicate and a proof,
 which the compiler erases, and a `Squash`, which only a function into a subsingleton can consume;
 reading the function is `Sealed.val`, which goes through `Classical.choose` and is noncomputable.
 The `Squash` of an opaque type is also what makes the compiler represent a `Mem` as a
@@ -103,12 +98,12 @@ Because of the seal, the laws depend on `Classical.choice`, with `propext` and `
 ```
 bytestore/
 ├── c/
-│   ├── mem.c                  the 64-bit loads and store, and the capacity abort
+│   ├── mem.c                  the word array: read, write, growth, and the capacity abort
 │   └── verify/                CBMC harnesses and the sanitizer test for mem.c
 ├── Bytestore.lean
 ├── Bytestore/
 │   ├── Sealed.lean            the seal: a predicate, its proof, and a Squash
-│   ├── Mem.lean               what the primitives call: words in a ByteArray, growth
+│   ├── Mem.lean               the opaque declarations of c/mem.c: Words and its functions
 │   ├── Bits.lean              arithmetic lemmas
 │   ├── Codec.lean             encoding a field value as words
 │   ├── Schema/
@@ -352,22 +347,29 @@ friends, which is free at run time but shows in the source.
 
 ## 64-bit memory access
 
-`c/mem.c` holds the two functions the primitives call — a load and a store of a 64-bit word at a
-byte offset — and the out-of-memory abort. `Bytestore/Mem.lean` defines each of them in Lean as the
-eight bytes little-endian, and the `@[extern]` is what connects the two.
+A memory is a Lean scalar array with 8-byte elements, and `c/mem.c` reads and writes its elements
+as `uint64_t`, the way `lean.h` reads a `FloatArray` as `double`: word `i` is element `i`, with no
+bytes to assemble. `c/mem.c` holds the three functions the primitives call — the empty array, a
+read, a write — and the out-of-memory abort; `Bytestore/Mem.lean` declares them `opaque`, so the
+logic knows nothing about them, and `MemPrim/Mem.lean` states what they are trusted to compute.
 
-CBMC verifies both against those definitions for every input:
+A scalar array is the carrier because it is what the runtime already knows how to share, copy and
+free, and `lean_sarray_ensure_exclusive` gives the in-place write when the array is not shared,
+exactly as for `FloatArray.uset`.
+
+CBMC verifies the read and the write for every input up to a bound:
 
 ```
 cbmc --bounds-check --pointer-check --conversion-check --unsigned-overflow-check \
-     --unwind 30 --function verify_read64 c/verify/harness.c
+     --unwind 30 -I c/verify/stub --function verify_write c/verify/harness.c
 ```
 
-and `c/verify/santest.c` runs them over the offsets around the array bounds under UBSan and ASan.
+and `c/verify/santest.c` runs them over the indices around the array bounds and across a growth
+under UBSan and ASan.
 
-A memory grows in steps of at least 512 words and writes only the bytes of the step; the array's
-capacity, which the runtime grows geometrically, leaves the rest untouched, so a program faults in
-only the memory it uses.
+A write past the end grows the array to reach it and zeroes only the new words. When the capacity
+is exceeded the array moves to one of at least twice the capacity (and at least 512 words), and the
+rest of that capacity is left untouched, so a program faults in only the memory it uses.
 
 ## Testing
 
@@ -388,8 +390,8 @@ The store and the models pack a pointer differently — the models have no 19-bi
 each side keeps its own pointers, and the tests hash what a pointer *leads to* (whether a field is
 empty, the label of the object a pointer names) rather than its value.
 
-Run them with `LEAN_ABORT_ON_NONLINEAR=1`: the byte arrays are marked with `ByteArray.markLinear`,
-so a write that copies one instead of updating it in place aborts rather than quietly costing a
+Run them with `LEAN_ABORT_ON_NONLINEAR=1`: the word arrays are marked linear when they
+grow, so a write that copies one instead of updating it in place aborts rather than quietly costing a
 copy. That is the check that found the one soundness-relevant bug of the memory layer, a write loop
 whose memory argument the compiler passed *borrowed* because the caller still held it.
 
@@ -403,7 +405,7 @@ the liveness test sits in `alive` rather than at each use of a word.
 in the same process reuses memory the first one mapped and is measured faster than it is. The ring
 workload builds `n` nodes with two edges each, walks every edge list writing as it goes, then reads
 every node and its neighbours. `README.md` has the numbers, against `hand` (the same workload
-written directly on byte arrays, no store and no proofs), `direct` (the same traversal with no
+written directly on word arrays, no store and no proofs), `direct` (the same traversal with no
 ownership checks) and `Std.HashMap`.
 
 What they show, in one line: an access is one borrowed array get and a load with no dictionary call

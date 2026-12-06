@@ -1,4 +1,5 @@
-import Bytestore.Mem
+import Std.Data.HashMap
+import Bytestore.Bits
 import Bytestore.Schema.Class
 
 /-!
@@ -23,7 +24,7 @@ namespace Bytestore
 /-! ## The memories the model is kept in
 
 Words indexed by `Nat`, each holding a `Nat`: what the model stores. Only the model uses them —
-the library's own memory is `MemPrim.Mem`, five primitives over a `ByteArray`.
+the library's own memory is `MemPrim.Mem`, five primitives over an array of words.
 -/
 
 /-- Words indexed by `Nat`, each a `Nat`; missing words read as `0`. -/

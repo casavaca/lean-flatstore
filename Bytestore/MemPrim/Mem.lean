@@ -8,9 +8,9 @@ import Bytestore.Sealed
 written reads `0`. In the logic it is a function, so there is no capacity and no limit, and the
 laws of everything built on it hold unconditionally.
 
-At run time it is a growable `ByteArray` of 64-bit words, and the five functions below are the
-only ones that know this. Everything above them is ordinary Lean code, the way `Array` is a `List`
-in the logic with a handful of primitives under it.
+At run time it is a `Words`, a growable array of 64-bit words (`Bytestore/Mem.lean`, `c/mem.c`),
+and the five functions below are the only ones that know this. Everything above them is ordinary
+Lean code, the way `Array` is a `List` in the logic with a handful of primitives under it.
 
 ## What is trusted
 
@@ -35,7 +35,7 @@ The function is **sealed**, so no program can take a memory apart: eliminating a
 predicate, a proof and a `Squash` of an opaque type, none of which a compiled program can read
 (see `Sealed.lean`). Without the seal, `Mem.casesOn` reaches the field, and then a program and the
 logic disagree about it: `Mem.casesOn m (fun f => f 0)` is `7` in the logic for a memory whose
-address `0` holds `7`, while the compiled program reads the `ByteArray` as a closure and answers
+address `0` holds `7`, while the compiled program reads the array of words as a closure and answers
 `0`. `Test/Sealed.lean` keeps that attempt as one that no longer typechecks.
 
 It is a structure rather than the function type itself because a definition whose result type is a
@@ -58,17 +58,15 @@ namespace Mem
 
 /-- The largest address the words of a memory can have at run time: `2^43` words is `64 TiB`.
 
-It bounds reads as well as writes, and it has to. The byte offset of word `i` is `i * 8` in a
-machine word, so an address of `2^61` or more wraps and an address of `2^64` or more is truncated
-by the conversion — either way a read would land on some *other* word of the array. A read at or
-above the limit answers `0` instead, which is what the logic says: a run that has not aborted has
-written nothing there, because `write` and `writeU64` abort at this address. -/
+`write` and `writeU64` abort at this address and above, so a run that has not aborted has written
+nothing there, and a read there answers `0`, which is what the logic says: the array never reaches
+that far, and an address too large to be a machine word is past its end by definition. -/
 def addrLimit : Nat := 8796093022208
 
 /-- The value at or above which a word can no longer hold the value. -/
 def valLimit : Nat := 9223372036854775808
 
-private unsafe def emptyImpl : Mem := unsafeCast ByteArray.empty
+private unsafe def emptyImpl : Mem := unsafeCast (Words.empty ())
 
 /-- The memory that is zero everywhere. -/
 @[implemented_by emptyImpl] def empty : Mem := ofFun fun _ => 0
@@ -76,28 +74,28 @@ private unsafe def emptyImpl : Mem := unsafeCast ByteArray.empty
 instance : Inhabited Mem := ⟨empty⟩
 
 @[inline] private unsafe def readImpl (m : @& Mem) (i : Nat) : Nat :=
-  (read64n (unsafeCast m) i).toNat
+  (Words.read (unsafeCast m) i).toNat
 
 /-- The value at address `i`. -/
 @[implemented_by readImpl] def read (m : @& Mem) (i : Nat) : Nat := m.toFun i
 
 @[inline] private unsafe def writeImpl (m : Mem) (i v : Nat) : Mem :=
   if i ≥ addrLimit || v ≥ valLimit then abortOutOfMemory ()
-  else unsafeCast (wrW (growW (unsafeCast m) (i + 1)) i.toUInt64 v.toUInt64)
+  else unsafeCast (Words.write (unsafeCast m) i.toUInt64 v.toUInt64)
 
 /-- The memory with `v` at address `i`. At run time a value that no longer fits a word aborts. -/
 @[implemented_by writeImpl] def write (m : Mem) (i v : Nat) : Mem :=
   ofFun fun j => if j = i then v else m.toFun j
 
 @[inline] private unsafe def readU64Impl (m : @& Mem) (i : Nat) : UInt64 :=
-  read64n (unsafeCast m) i
+  Words.read (unsafeCast m) i
 
 /-- The value at address `i` as a word. -/
 @[implemented_by readU64Impl] def readU64 (m : @& Mem) (i : Nat) : UInt64 := (m.toFun i).toUInt64
 
 @[inline] private unsafe def writeU64Impl (m : Mem) (i : Nat) (w : UInt64) : Mem :=
   if i ≥ addrLimit then abortOutOfMemory ()
-  else unsafeCast (wrW (growW (unsafeCast m) (i + 1)) i.toUInt64 w)
+  else unsafeCast (Words.write (unsafeCast m) i.toUInt64 w)
 
 /-- The memory with the word `w` at address `i`. -/
 @[implemented_by writeU64Impl] def writeU64 (m : Mem) (i : Nat) (w : UInt64) : Mem :=

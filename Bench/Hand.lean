@@ -3,9 +3,9 @@ import Bytestore
 /-!
 # The workloads written by hand
 
-The ring and hot workloads of `Bench.Workload`, written directly on two `ByteArray`s: the same slot
+The ring and hot workloads of `Bench.Workload`, written directly on two `Words`: the same slot
 layout and header words as the slot map, but no schema and no codec, so a field access is a
-`rdW`/`wrW` and nothing else. It is the ceiling the slot map can reach.
+`Words.read`/`Words.write` and nothing else. It is the ceiling the slot map can reach.
 -/
 
 namespace Example
@@ -13,8 +13,8 @@ open Bytestore Bytestore.MemPrim
 
 /-- Nodes have 2 words (label, firstEdge), edges 3 (src, dst, next); `width` is 3. -/
 structure Hand where
-  hdr : ByteArray
-  fld : ByteArray
+  hdr : Words
+  fld : Words
   next : UInt64
 
 @[inline] def Hand.off (r : UInt64) (j : UInt64) : UInt64 := (r >>> 20) * 3 + j
@@ -22,19 +22,18 @@ structure Hand where
 @[inline] def Hand.claim (h : Hand) (kd : UInt64) : UInt64 × Hand :=
   match h with
   | ⟨hdr, fld, next⟩ =>
-    let hdr := growW hdr (next.toNat + 1)
-    let fld := growW fld ((next.toNat + 1) * 3)
-    let g : UInt64 := (rdW hdr next >>> 32) + 1
-    ((next <<< 20) ||| g, ⟨wrW hdr next (1 + 2 * kd + g * 4294967296), fld, next + 1⟩)
+    let g : UInt64 := (hdr.read next.toNat >>> 32) + 1
+    ((next <<< 20) ||| g, ⟨hdr.write next (1 + 2 * kd + g * 4294967296), fld, next + 1⟩)
 
-@[inline] def Hand.rd (h : Hand) (r : UInt64) (j : UInt64) : UInt64 := rdW h.fld (Hand.off r j)
+@[inline] def Hand.rd (h : Hand) (r : UInt64) (j : UInt64) : UInt64 :=
+  h.fld.read (Hand.off r j).toNat
 
 @[inline] def Hand.wr (h : Hand) (r : UInt64) (j : UInt64) (w : UInt64) : Hand :=
   match h with
-  | ⟨hdr, fld, next⟩ => ⟨hdr, wrW fld (Hand.off r j) w, next⟩
+  | ⟨hdr, fld, next⟩ => ⟨hdr, fld.write (Hand.off r j) w, next⟩
 
 def handBuild (n : Nat) : Array UInt64 × Hand := Id.run do
-  let mut h : Hand := ⟨.empty, .empty, 0⟩
+  let mut h : Hand := ⟨Words.empty (), Words.empty (), 0⟩
   let mut ns : Array UInt64 := Array.emptyWithCapacity n
   for i in [:n] do
     let (p, h') := h.claim 0
@@ -77,7 +76,7 @@ def handWorkload (n : Nat) : UInt64 :=
 
 /-- The hot workload: `n` slots, `10 * n` read-write pairs at pseudorandom slots. -/
 def handHot (n : Nat) : UInt64 := Id.run do
-  let mut h : Hand := ⟨.empty, .empty, 0⟩
+  let mut h : Hand := ⟨Words.empty (), Words.empty (), 0⟩
   let mut ns : Array UInt64 := Array.emptyWithCapacity n
   for i in [:n] do
     let (p, h') := h.claim 0
@@ -95,11 +94,11 @@ def handHot (n : Nat) : UInt64 := Id.run do
 
 /-- Words only: write and read one array in a loop, with no slots. -/
 def wordsOnly (n : Nat) : UInt64 := Id.run do
-  let mut b := growW ByteArray.empty 64
+  let mut b := Words.empty ()
   let mut acc : UInt64 := 0
   for i in [:n] do
-    b := wrW b (i.toUInt64 % 64) i.toUInt64
-    acc := acc + rdW b (i.toUInt64 % 64)
+    b := b.write (i.toUInt64 % 64) i.toUInt64
+    acc := acc + b.read (i.toUInt64 % 64).toNat
   return acc
 
 end Example

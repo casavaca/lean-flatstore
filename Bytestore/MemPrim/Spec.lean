@@ -820,7 +820,9 @@ theorem tab_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f)
     unfold Store.alloc
     by_cases hc' : cls k < tabs.size
     · simp [Array.swapAt!, Array.swapAt, dite_eq_left hc', Array.set!_eq_setIfInBounds]
-    · simp [Array.swapAt!, Array.swapAt, Array.set!_eq_setIfInBounds, dite_eq_right hc']
+    · -- `swapAt!` panics with `(v, tabs)` as its default, so the size is unchanged.
+      simp [Array.swapAt!, Array.swapAt, Array.set!_eq_setIfInBounds, dite_eq_right hc']
+      rfl
 
 /-- What a table keeps true depends on its header, `next` and free-list head, not on its fields. -/
 theorem tabWf_of_hdr {t t' : Table} (h : TabWf t) (hh : t'.hdr = t.hdr) (hn : t'.next = t.next)

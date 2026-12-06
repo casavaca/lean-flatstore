@@ -1,6 +1,6 @@
 # bytestore
 
-Mutable data structures in Lean whose contents live in flat byte arrays. User code stays pure: it
+Mutable data structures in Lean whose contents live in flat arrays of 64-bit words. User code stays pure: it
 passes the store in and gets a new one back, the way it uses `Std.HashMap`. The store is updated
 in place because user code holds the only reference to it.
 
@@ -10,7 +10,7 @@ laws proved.
 
 **One definition, proved and run.** The slot map is written once as ordinary Lean, over a memory of
 unbounded naturals; the laws are proved about that definition; and the same definition is what runs,
-because the memory underneath it is a growable byte array at run time.
+because the memory underneath it is a growable array of words at run time.
 
 What is trusted is **five functions**, and nothing else: `empty`, `read`, `write`, `readU64` and
 `writeU64` on a memory, in `Bytestore/MemPrim/Mem.lean`. Everything above them — every address,
@@ -181,25 +181,26 @@ imports them.
 `bench VARIANT N REPS` runs one variant in its own process: `gen` (the generated store), `own-gen`
 (the generated owning store, walked with the unchecked reads), `slotmap` and `own` (the same two
 through the generic API), `direct` (the same traversal as `own` with the liveness checks, so that
-the two differ only in the checks), `hand` (the same workload written by hand on byte arrays, with
+the two differ only in the checks), `hand` (the same workload written by hand on word arrays, with
 no store, no schema and no proofs), `hashmap` (`Std.HashMap` records with an id counter), `model`,
 and `hot-slotmap`, `hot-hand`, `hot-hashmap`, `churn-slotmap` (batched free and reuse), `words`.
 Run each variant in a separate process: one that runs after another in the same process reuses
 memory the first one mapped and is measured faster than it is.
 
-Run the tests with `LEAN_ABORT_ON_NONLINEAR=1`: the byte arrays are marked with
-`ByteArray.markLinear`, so a write that copies one instead of updating it in place aborts rather
-than quietly costing a copy.
+Run the tests with `LEAN_ABORT_ON_NONLINEAR=1`: the word arrays are marked linear
+when they grow (`c/mem.c`), so a write that copies one instead of updating it in place aborts
+rather than quietly costing a copy.
 
-The C of `c/mem.c` is checked two ways. CBMC verifies both functions against their Lean
-definitions for every input:
+The C of `c/mem.c` is checked two ways. CBMC verifies the read and the write against what
+`MemPrim/Mem.lean` trusts them to do, for every input up to a bound:
 
 ```
 cbmc --bounds-check --pointer-check --conversion-check --unsigned-overflow-check \
-     --unwind 30 --function verify_read64 c/verify/harness.c
+     --unwind 30 -I c/verify/stub --function verify_write c/verify/harness.c
 ```
 
-and `c/verify/santest.c` runs them over the offsets around the array bounds under UBSan and ASan.
+and `c/verify/santest.c` runs them over the indices around the array bounds and across a growth
+under UBSan and ASan. `c/verify/run.sh` runs both.
 
 ## Numbers (Ryzen 7 3700X, Lean v4.37.0-rc1, one core)
 
@@ -288,10 +289,10 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 ## Layout
 
 ```
-c/mem.c                       the 64-bit loads and store, and the out-of-memory abort
+c/mem.c                       the word array: read, write, growth, and the out-of-memory abort
 c/verify/                     the CBMC harnesses and the sanitizer test
 Bytestore/Sealed.lean         the seal that keeps a memory's contents out of a program's reach
-Bytestore/Mem.lean            what the primitives call: words in a ByteArray, growth
+Bytestore/Mem.lean            the opaque declarations of c/mem.c: Words and its three functions
 Bytestore/Bits.lean           arithmetic lemmas
 Bytestore/Codec.lean          Codec and the instances for the scalar types
 Bytestore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
@@ -317,7 +318,7 @@ Test/Sealed.lean              what a program cannot do to a memory, and where th
 Test/AbortCheck.lean          that the two aborts of `Mem.write` really stop the process
 Test/Wrap.lean                that an address too large for a word reads 0, not another word
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
-Bench/Hand.lean               the same workloads by hand on two byte arrays, and words with no slots
+Bench/Hand.lean               the same workloads by hand on two word arrays, and words with no slots
 Bench/Bench.lean              the driver: one variant per process, timed per phase
 Bench/Linear.lean             lincheck: the ring at n and 2n, which a silent copy would make quadratic
 Bench/Wide.lean               widebench: a one-word kind and a sixteen-word kind, time and peak memory

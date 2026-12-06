@@ -3,10 +3,10 @@ import Bytestore
 /-!
 # An address that does not fit a machine word
 
-The byte offset of word `i` is `i * 8` in a machine word, so an address of `2^61` or more wraps
-and an address of `2^64` or more is truncated by the conversion to a word. Either way a read would
-land on some *other* word of the array, and the logic would disagree with the program: this is the
-check that it does not.
+A read takes its address as a `Nat`. Were it scaled to a byte offset in a machine word it would
+wrap at `2^61`, and were it converted to a word it would be truncated at `2^64`; either way the read
+would land on some *other* word of the array, and the logic would disagree with the program. This
+is the check that it does not.
 
 A read at or above `Mem.addrLimit` answers `0`, which is what the logic says, because `write` and
 `writeU64` abort there — so no run that did not abort has written anything at such an address.
@@ -19,7 +19,7 @@ which runs the compiled primitives.
 namespace Wrap
 open Bytestore
 
-/-! ## `2 ^ 61`: where the byte offset wraps
+/-! ## `2 ^ 61`: where a byte offset would wrap
 
 Without the address test this read answered `7` in the compiled program and `0` in the logic.
 -/
@@ -32,7 +32,7 @@ example : (Mem.empty.write 0 7).read 2305843009213693952 = 0 := by native_decide
 
 example : (Mem.empty.write 0 7).readU64 2305843009213693952 = 0 := by native_decide
 
-/-! ## `2 ^ 64`: where the conversion truncates -/
+/-! ## `2 ^ 64`: where a conversion would truncate -/
 
 example : (Mem.empty.write 0 7).read 18446744073709551616 = 0 := by
   rw [Mem.read_write]

@@ -26,7 +26,7 @@ theorem peek_eq : peek (Mem.empty.write 0 7) = 7 := rfl   -- checks
 #eval peek (Mem.empty.write 0 7)                          -- prints 0
 ```
 
-The logic read the written value out of the field while the compiled program read the `ByteArray`
+The logic read the written value out of the field while the compiled program read the array of words
 as a closure and answered `0`: a proof and a program disagreeing about the same expression. With
 the function sealed, `fun f => f 0` no longer typechecks — the field is a `Sealed (Nat → Nat)`,
 which is not a function — and no `Nat`-valued function of a `Mem` can be written at all, since
