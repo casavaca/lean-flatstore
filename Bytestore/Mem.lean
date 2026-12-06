@@ -18,18 +18,18 @@ namespace Bytestore
 /-- Little-endian 64-bit load at byte offset `o`; bytes past the end read as `0`. Written with `+`
 and `*` by powers of two so that `omega` can prove the round trip. -/
 def readN (b : ByteArray) (o : Nat) : UInt64 :=
-  b[o]!.toUInt64 + b[o+1]!.toUInt64 * 256 + b[o+2]!.toUInt64 * 65536 +
-  b[o+3]!.toUInt64 * 16777216 + b[o+4]!.toUInt64 * 4294967296 +
-  b[o+5]!.toUInt64 * 1099511627776 + b[o+6]!.toUInt64 * 281474976710656 +
-  b[o+7]!.toUInt64 * 72057594037927936
+  b[o]!.toUInt64 + b[o+1]!.toUInt64 * 2^8 + b[o+2]!.toUInt64 * 2^16 +
+  b[o+3]!.toUInt64 * 2^24 + b[o+4]!.toUInt64 * 2^32 +
+  b[o+5]!.toUInt64 * 2^40 + b[o+6]!.toUInt64 * 2^48 +
+  b[o+7]!.toUInt64 * 2^56
 
 /-- The eight bytes of `v` written from `o` on. `set!` leaves an index past the end alone, so
 this is used only where all eight are in range. -/
 def writeBytes (b : ByteArray) (o : Nat) (v : UInt64) : ByteArray :=
-  (((((((b.set! o v.toUInt8).set! (o+1) (v / 256).toUInt8).set! (o+2) (v / 65536).toUInt8).set!
-    (o+3) (v / 16777216).toUInt8).set! (o+4) (v / 4294967296).toUInt8).set!
-    (o+5) (v / 1099511627776).toUInt8).set! (o+6) (v / 281474976710656).toUInt8).set!
-    (o+7) (v / 72057594037927936).toUInt8
+  (((((((b.set! o v.toUInt8).set! (o+1) (v / 2^8).toUInt8).set! (o+2) (v / 2^16).toUInt8).set!
+    (o+3) (v / 2^24).toUInt8).set! (o+4) (v / 2^32).toUInt8).set!
+    (o+5) (v / 2^40).toUInt8).set! (o+6) (v / 2^48).toUInt8).set!
+    (o+7) (v / 2^56).toUInt8
 
 /-- Little-endian 64-bit store at byte offset `o`. The word is written when all eight of its bytes
 are in the array, and nothing is written otherwise: a partial write would leave a word that is
@@ -65,13 +65,21 @@ opaque abortOutOfMemory {α : Type} [Nonempty α] (u : Unit) : α
   unfold writeN; split <;> simp
 
 theorem bytes_roundtrip (v : UInt64) :
-    v % 256 + v / 256 % 256 * 256 + v / 65536 % 256 * 65536 + v / 16777216 % 256 * 16777216 +
-          v / 4294967296 % 256 * 4294967296 + v / 1099511627776 % 256 * 1099511627776 +
-        v / 281474976710656 % 256 * 281474976710656 +
-      v / 72057594037927936 % 256 * 72057594037927936 = v := by
+    v % 256 + v / 2^8 % 256 * 2^8 + v / 2^16 % 256 * 2^16 + v / 2^24 % 256 * 2^24 +
+          v / 2^32 % 256 * 2^32 + v / 2^40 % 256 * 2^40 +
+        v / 2^48 % 256 * 2^48 +
+      v / 2^56 % 256 * 2^56 = v := by
   have := v.toNat_lt
+  have p8 : ((2 : UInt64) ^ 8).toNat = 2 ^ 8 := rfl
+  have p16 : ((2 : UInt64) ^ 16).toNat = 2 ^ 16 := rfl
+  have p24 : ((2 : UInt64) ^ 24).toNat = 2 ^ 24 := rfl
+  have p32 : ((2 : UInt64) ^ 32).toNat = 2 ^ 32 := rfl
+  have p40 : ((2 : UInt64) ^ 40).toNat = 2 ^ 40 := rfl
+  have p48 : ((2 : UInt64) ^ 48).toNat = 2 ^ 48 := rfl
+  have p56 : ((2 : UInt64) ^ 56).toNat = 2 ^ 56 := rfl
   simp only [← UInt64.toNat_inj, UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div,
-    UInt64.toNat_mod, UInt64.toNat_ofNat, Nat.reducePow, Nat.reduceMod] at *
+    UInt64.toNat_mod, UInt64.toNat_ofNat, p8, p16, p24, p32, p40, p48, p56,
+    Nat.reducePow, Nat.reduceMod] at *
   omega
 
 theorem getElem!_writeBytes_out (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat)
@@ -93,11 +101,11 @@ theorem readN_writeN_disjoint (b : ByteArray) (o o' : Nat) (v : UInt64)
 
 theorem getElem!_writeN (b : ByteArray) (o : Nat) (v : UInt64) (j : Nat) (h : o + 8 ≤ b.size) :
     (writeN b o v)[j]! =
-      if o + 7 = j then (v / 72057594037927936).toUInt8 else
-      if o + 6 = j then (v / 281474976710656).toUInt8 else
-      if o + 5 = j then (v / 1099511627776).toUInt8 else if o + 4 = j then (v / 4294967296).toUInt8 else
-      if o + 3 = j then (v / 16777216).toUInt8 else if o + 2 = j then (v / 65536).toUInt8 else
-      if o + 1 = j then (v / 256).toUInt8 else if o = j then v.toUInt8 else b[j]! := by
+      if o + 7 = j then (v / 2^56).toUInt8 else
+      if o + 6 = j then (v / 2^48).toUInt8 else
+      if o + 5 = j then (v / 2^40).toUInt8 else if o + 4 = j then (v / 2^32).toUInt8 else
+      if o + 3 = j then (v / 2^24).toUInt8 else if o + 2 = j then (v / 2^16).toUInt8 else
+      if o + 1 = j then (v / 2^8).toUInt8 else if o = j then v.toUInt8 else b[j]! := by
   simp only [writeN, ite_eq_left h, writeBytes]
   repeat rw [ByteArray.getElem!_set! _ _ _ _ (by first | omega | (simp only [ByteArray.size_set!]; omega))]
 
