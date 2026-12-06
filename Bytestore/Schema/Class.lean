@@ -109,18 +109,13 @@ structure Ptr {K : Type} (k : K) where
   raw : Nat
   deriving BEq, Hashable, DecidableEq, Inhabited, Repr
 
-/-- Aborts the process: a pointer whose `raw` does not fit in 63 bits is being written into a
-field (`c/mem.c`). -/
-@[never_extract, extern "bytestore_panic_pointer_range"]
-opaque panicPointerRange (raw : @& Nat) : UInt64
+/-- The word a pointer would be stored as, which is the `Nat` itself when it fits.
 
-@[inline] def ptrWordImpl (n : Nat) : UInt64 :=
-  if n ≤ 9223372036854775807 then n.toUInt64 else panicPointerRange n
-
-/-- The word a pointer is stored as. In the logic it is `n.toUInt64`; at run time an `n` that does
-not fit in 63 bits aborts instead of being truncated, so a field never reads back a different
-pointer from the one written. `alloc` returns no such pointer before the slot limit aborts. -/
-@[implemented_by ptrWordImpl] def ptrWord (n : Nat) : UInt64 := n.toUInt64
+A pointer field is `wide`, so the store writes its `Nat` with `Mem.write` and never this word: a
+pointer of `2^63` or more aborts there rather than being truncated, so a field never reads back a
+different pointer from the one written. `alloc` returns no such pointer before the slot limit
+aborts, and only a pointer built by hand with `Ptr.mk` can reach it. -/
+@[inline] def ptrWord (n : Nat) : UInt64 := n.toUInt64
 
 /-- The pointer with the given word. -/
 @[inline] def Ptr.ofWord {K : Type} {k : K} (w : UInt64) : Ptr k := ⟨w.toNat⟩

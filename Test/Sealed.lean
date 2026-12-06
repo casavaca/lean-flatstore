@@ -46,33 +46,6 @@ example : (let (p, u) := MemPrim.MemMap.alloc (MemPrim.MemMap.empty : MemPrim.Me
              Kind.node (fun | NodeF.label => (7 : UInt32) | NodeF.firstEdge => .nil)
            MemPrim.MemMap.get u p NodeF.label) = (7 : UInt32) := by native_decide
 
-/-! ## A reserved block cannot be conjured
-
-`Mem.Res n` says there is room for `n` words, which is a property of the `ByteArray` behind it, so
-only `Mem.reserve` can establish it. Any other way to produce one hands a caller the room's proof
-obligation already discharged with nothing behind it. Neither of these compiles, and a file cannot
-hold code that does not compile:
-
-```lean
-def bad : Nat := ((default : Mem.Res 10).writeU64In 5 (by decide) 7).release.read 5
-theorem bad_eq : bad = 7 := by simp [bad]   -- checked in the logic, printed 0 when run
-def worse : Mem.Res 10 := panic! "no room"  -- the same hole through `panic!`
-def byHand : Mem.Res 10 := ⟨Mem.empty⟩      -- the constructor is private
-```
-
-`abortOutOfMemory` asks for `Nonempty α` rather than `Inhabited α` so that the aborting writes need
-no such value — a `Nonempty` instance is a proof, and a proof cannot be run. A *private* `Inhabited`
-instance would not do: instance resolution finds a private instance from another module, so the
-first line above compiled while the instance existed at all.
--/
-
-/-- A reserved block writes and reads back, in the logic. -/
-example : ((Mem.reserve Mem.empty 10).writeU64In 5 (by decide) 7).release.read 5 = 7 := by simp
-
-/-- And in the compiled program, where the room is real. -/
-example : ((Mem.reserve Mem.empty 10).writeU64In 5 (by decide) 7).release.read 5 = 7 := by
-  native_decide
-
 /-! ## A pointer larger than a word
 
 `Ptr.mk` is public, so any `Nat` can be a pointer. The byte implementation turns a pointer of

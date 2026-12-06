@@ -14,48 +14,45 @@ out of memory the way `Array`'s do.
 namespace Bytestore
 namespace MemPrim
 open Schema
-open Mem (Res)
 
 variable {K : Type} [Schema K]
 
 /-! ## A run of writes
 
-The writes go into a block `reserve` made room for, so what the laws talk about is the memory the
-block gives back: `Mem.Res.release_writeIn` and its two companions say that is the memory, written.
+The writes are the memory's own, so these say what a field write reads back and what it leaves
+alone.
 -/
 
-theorem release_writeOneIn {n : Nat} (r : Res n) (a : Nat) (h : a < n) (v : Nat) (wide : Bool) :
-    (writeOneIn r a h v wide).release =
-      if wide then r.release.write a v else r.release.writeU64 a v.toUInt64 := by
-  unfold writeOneIn
+theorem writeOne_eq (m : Mem) (a : Nat) (v : Nat) (wide : Bool) :
+    writeOne m a v wide = if wide then m.write a v else m.writeU64 a v.toUInt64 := by
+  unfold writeOne
   split <;> simp
 
-theorem read_writeRangeIn {n : Nat} (o : Nat) (w : Nat → Nat) (wide : Bool) (j : Nat) :
-    ∀ (cnt : Nat), (∀ i, i < cnt → wide = true ∨ w i < 2 ^ 64) → ∀ (r : Res n) (h : o + cnt ≤ n),
-      ((writeRangeIn r o w wide cnt h).release).read j =
-        if o ≤ j ∧ j < o + cnt then w (j - o) else r.release.read j := by
+theorem read_writeRange (o : Nat) (w : Nat → Nat) (wide : Bool) (j : Nat) :
+    ∀ (cnt : Nat), (∀ i, i < cnt → wide = true ∨ w i < 2 ^ 64) → ∀ (m : Mem),
+      (writeRange m o w wide cnt).read j =
+        if o ≤ j ∧ j < o + cnt then w (j - o) else m.read j := by
   intro cnt
   induction cnt with
   | zero =>
-    intro _ r _
+    intro _ m
     rw [ite_eq_right (by omega)]
     rfl
   | succ n' ih =>
-    intro hw r h
+    intro hw m
     -- The last word, then the rest.
-    show ((writeRangeIn (writeOneIn r (o + n') _ (w n') wide) o w wide n' _).release).read j = _
-    rw [ih (fun i hi => hw i (by omega)) _ (by omega), release_writeOneIn]
-    have hself : (if wide then r.release.write (o + n') (w n')
-        else r.release.writeU64 (o + n') (w n').toUInt64).read (o + n') = w n' := by
+    show (writeRange (writeOne m (o + n') (w n') wide) o w wide n').read j = _
+    rw [ih (fun i hi => hw i (by omega)) _, writeOne_eq]
+    have hself : (if wide then m.write (o + n') (w n')
+        else m.writeU64 (o + n') (w n').toUInt64).read (o + n') = w n' := by
       by_cases hd : wide = true
       · rw [ite_eq_left hd, Mem.read_write_self]
-      · rw [ite_eq_right (by simpa using hd), Mem.read_writeU64, ite_eq_left rfl,
-          Nat.toUInt64_eq, UInt64.toNat_ofNat']
+      · rw [ite_eq_right (by simpa using hd), Mem.read_writeU64, ite_eq_left rfl, Nat.toUInt64_eq, UInt64.toNat_ofNat']
         rcases hw n' (by omega) with hd' | hlt
         · exact absurd hd' hd
         · exact Nat.mod_eq_of_lt hlt
-    have hother : ∀ a, a ≠ o + n' → (if wide then r.release.write (o + n') (w n')
-        else r.release.writeU64 (o + n') (w n').toUInt64).read a = r.release.read a := by
+    have hother : ∀ a, a ≠ o + n' → (if wide then m.write (o + n') (w n')
+        else m.writeU64 (o + n') (w n').toUInt64).read a = m.read a := by
       intro a ha
       by_cases hd : wide = true
       · rw [ite_eq_left hd]; exact Mem.read_write_of_ne _ _ ha
@@ -65,37 +62,35 @@ theorem read_writeRangeIn {n : Nat} (o : Nat) (w : Nat → Nat) (wide : Bool) (j
     · rw [ite_eq_right hin]
       by_cases hj : j = o + n'
       · subst hj
-        rw [ite_eq_left (show o ≤ o + n' ∧ o + n' < o + (n' + 1) from ⟨by omega, by omega⟩),
-          show o + n' - o = n' from by omega, hself]
+        rw [ite_eq_left (show o ≤ o + n' ∧ o + n' < o + (n' + 1) from ⟨by omega, by omega⟩), show o + n' - o = n' from by omega, hself]
       · have hne : ¬ (o ≤ j ∧ j < o + (n' + 1)) := by
           intro ⟨ha, hb⟩
           exact hin ⟨ha, by omega⟩
         rw [ite_eq_right hne, hother j hj]
 
 /-- The one-word fast path writes what the loop writes. -/
-theorem writeFieldIn_eq {n : Nat} (r : Res n) (o : Nat) {k : K} (f : Field k) (v : Ty f)
-    (h : o + (codec f).words ≤ n) :
-    writeFieldIn r o f v h = writeRangeIn r o (wordsOf f v) (codec f).wide (codec f).words h := by
-  unfold writeFieldIn
+theorem writeField_eq (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) :
+    writeField m o f v = writeRange m o (wordsOf f v) (codec f).wide (codec f).words := by
+  unfold writeField
   by_cases hw : (codec f).words = 1
   · rw [dite_eq_left hw]
     -- One word: the loop is that one write.
-    have hl : ∀ (c : Nat) (hc : o + c ≤ n), c = 1 →
-        writeRangeIn r o (wordsOf f v) (codec f).wide c hc =
-        writeOneIn r (o + 0) (by omega) (wordsOf f v 0) (codec f).wide := by
-      intro c hc hc1
+    have hl : ∀ c : Nat, c = 1 →
+        writeRange m o (wordsOf f v) (codec f).wide c =
+        writeOne m (o + 0) (wordsOf f v 0) (codec f).wide := by
+      intro c hc1
       subst hc1
       rfl
-    rw [hl _ h hw]
+    rw [hl _ hw]
     unfold wordsOf
     rw [dite_eq_left (show 0 < (codec f).words from by omega)]
   · rw [dite_eq_right hw]
 
 /-- Every word of a field reads back what was written. -/
-theorem read_writeFieldIn_self {n : Nat} (r : Res n) (o : Nat) {k : K} (f : Field k) (v : Ty f)
-    (hn : o + (codec f).words ≤ n) {j : Nat} (h1 : o ≤ j) (h2 : j < o + (codec f).words) :
-    ((writeFieldIn r o f v hn).release).read j = (codec f).encN v ⟨j - o, by omega⟩ := by
-  rw [writeFieldIn_eq, read_writeRangeIn o _ _ j _ (fun i hi => ?_) r hn, ite_eq_left ⟨h1, h2⟩]
+theorem read_writeField_self (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f)
+    {j : Nat} (h1 : o ≤ j) (h2 : j < o + (codec f).words) :
+    (writeField m o f v).read j = (codec f).encN v ⟨j - o, by omega⟩ := by
+  rw [writeField_eq, read_writeRange o _ _ j _ (fun i hi => ?_) m, ite_eq_left ⟨h1, h2⟩]
   · unfold wordsOf
     rw [dite_eq_left (show j - o < (codec f).words by omega)]
   · unfold wordsOf
@@ -104,12 +99,10 @@ theorem read_writeFieldIn_self {n : Nat} (r : Res n) (o : Nat) {k : K} (f : Fiel
     · exact Or.inl hd
     · exact Or.inr ((codec f).encN_lt (by simpa using hd) v _)
 
-/-- Writing a field leaves every address outside it alone. -/
-theorem read_writeFieldIn_other {n : Nat} (r : Res n) (o : Nat) {k : K} (f : Field k) (v : Ty f)
-    (hn : o + (codec f).words ≤ n) {j : Nat}
+theorem read_writeField_other (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) {j : Nat}
     (h : ¬ (o ≤ j ∧ j < o + (codec f).words)) :
-    ((writeFieldIn r o f v hn).release).read j = r.release.read j := by
-  rw [writeFieldIn_eq, read_writeRangeIn o _ _ j _ (fun i hi => ?_) r hn, ite_eq_right h]
+    (writeField m o f v).read j = m.read j := by
+  rw [writeField_eq, read_writeRange o _ _ j _ (fun i hi => ?_) m, ite_eq_right h]
   unfold wordsOf
   rw [dite_eq_left hi]
   by_cases hd : (codec f).wide = true
@@ -145,9 +138,7 @@ theorem tab_modifyTab_self (st : Store K) (c : Nat) (hc : c < st.tabs.size) (g :
   cases st with
   | mk tabs =>
     simp only
-    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-      Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_left rfl,
-      Array.getElem?_eq_getElem hc]
+    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_left rfl, Array.getElem?_eq_getElem hc]
     rfl
 
 theorem tab_modifyTab_other (st : Store K) (c c' : Nat) (hne : c ≠ c') (g : Table → Table) :
@@ -156,8 +147,7 @@ theorem tab_modifyTab_other (st : Store K) (c c' : Nat) (hne : c ≠ c') (g : Ta
   cases st with
   | mk tabs =>
     simp only
-    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-      Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_right hne]
+    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_right hne]
 
 @[simp] theorem size_modifyTab (st : Store K) (c : Nat) (g : Table → Table) :
     (st.modifyTab c g).tabs.size = st.tabs.size := by
@@ -172,7 +162,8 @@ alone, and a write to one field's words leaves every other field's reads alone.
 theorem alive_iff (st : Store K) {k : K} (p : Ptr k) :
     st.alive p = true ↔
       (st.tab (cls k)).hdr.read (slotOf p.raw) = mkHdr (kindIdx k) (genOf p.raw) := by
-  unfold Store.alive aliveRaw
+  unfold Store.alive
+  unfold aliveRaw
   exact beq_iff_eq
 
 /-- Two live objects of one class at one slot are the same object of the same kind. -/
@@ -193,7 +184,8 @@ theorem alive_set (st : Store K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
   case neg => rw [ite_eq_right (by simpa using hp)]
   case pos =>
     rw [ite_eq_left hp]
-    unfold Store.alive aliveRaw
+    unfold Store.alive
+    unfold aliveRaw
     by_cases hc : cls k' = cls k
     · rw [hc, tab_modifyTab_self st (cls k) hsize _]
     · rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
@@ -218,9 +210,7 @@ theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
   rw [ite_eq_left halive]
   have hfit := index_fit (K := K) f
   have htab : ((st.set p f v).tab (cls k)).fld =
-      (writeFieldIn (Res.reserve (st.tab (cls k)).fld (slotEnd (slotWidth k) p.raw))
-        (slotBase (slotWidth k) p.raw + index f) f v
-        (fit_of_index f (Nat.le_refl _))).release := by
+      writeField (st.tab (cls k)).fld (slotBase (slotWidth k) p.raw + index f) f v := by
     unfold Store.set
     rw [ite_eq_left h, tab_modifyTab_self st (cls k) hsize _]
   -- A field's words sit at the field's address and on from it.
@@ -232,9 +222,8 @@ theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     funext i
     unfold readF
     rw [htab, hoff i.val]
-    rw [read_writeFieldIn_self (Res.reserve (st.tab (cls k)).fld (slotEnd (slotWidth k) p.raw))
-      (slotBase (slotWidth k) p.raw + index f) f v (fit_of_index f (Nat.le_refl _))
-      (by omega) (by have := i.isLt; omega)]
+    rw [read_writeField_self (st.tab (cls k)).fld
+      (slotBase (slotWidth k) p.raw + index f) f v (by omega) (by have := i.isLt; omega)]
     congr 1
     apply Fin.ext
     simp
@@ -262,11 +251,10 @@ theorem read_fld_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
         rcases hj with h | h
         · exact absurd rfl h
         · exact h
-      show ((writeFieldIn (Res.reserve (st.tab (cls k)).fld (slotEnd (slotWidth k) p.raw))
-        (slotBase (slotWidth k) p.raw + index f) f v _).release).read j = _
-      rw [read_writeFieldIn_other (Res.reserve (st.tab (cls k)).fld
-        (slotEnd (slotWidth k) p.raw)) (slotBase (slotWidth k) p.raw + index f) f v
-        (fit_of_index f (Nat.le_refl _)) hjj, Mem.Res.release_reserve]
+      show (writeField (st.tab (cls k)).fld
+        (slotBase (slotWidth k) p.raw + index f) f v).read j = _
+      rw [read_writeField_other (st.tab (cls k)).fld
+        (slotBase (slotWidth k) p.raw + index f) f v hjj]
 
 /-- Writing one location leaves every other location unchanged.
 
@@ -305,18 +293,16 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
     case pos =>
     have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
     have htab : ((st.set p f v).tab (cls k')).fld =
-        (writeFieldIn (Res.reserve (st.tab (cls k)).fld (slotEnd (slotWidth k) p.raw))
-          (slotBase (slotWidth k) p.raw + index f) f v
-          (fit_of_index f (Nat.le_refl _))).release := by
+        writeField (st.tab (cls k)).fld
+          (slotBase (slotWidth k) p.raw + index f) f v := by
       unfold Store.set
       rw [ite_eq_left hp, hc, tab_modifyTab_self st (cls k) hsize _]
     have hfld : (st.tab (cls k')).fld = (st.tab (cls k)).fld := by rw [hc]
     funext i
     unfold readF
     rw [htab, hfld]
-    rw [read_writeFieldIn_other (Res.reserve (st.tab (cls k)).fld (slotEnd (slotWidth k) p.raw))
-      (slotBase (slotWidth k) p.raw + index f) f v (fit_of_index f (Nat.le_refl _)) ?_,
-      Mem.Res.release_reserve]
+    rw [read_writeField_other (st.tab (cls k)).fld
+      (slotBase (slotWidth k) p.raw + index f) f v ?_]
     intro ⟨h1, h2⟩
     -- The two addresses are in one slot's window, so the slots and the offsets meet.
     have hfitf := index_fit (K := K) f
@@ -422,12 +408,10 @@ theorem tab_empty (c : Nat) : (Store.empty (K := K)).tab c = Table.empty := by
   unfold Store.tab Store.empty
   by_cases hc : c < numCls
   · simp only
-    rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-      Array.getElem?_eq_getElem (by simpa using hc), Array.getElem_replicate]
+    rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem (by simpa using hc), Array.getElem_replicate]
     rfl
   · simp only
-    rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-      Array.getElem?_eq_none (by simp; omega)]
+    rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getElem?_eq_none (by simp; omega)]
     rfl
 
 theorem wf_empty : Wf (Store.empty (K := K)) := by
@@ -439,8 +423,7 @@ theorem wf_empty : Wf (Store.empty (K := K)) := by
 theorem alive_empty {k : K} (x : Ptr k) : (Store.empty (K := K)).alive x = false := by
   rw [← Bool.not_eq_true]
   intro ha
-  rw [alive_iff, tab_empty (cls k),
-    show Table.empty.hdr.read (slotOf x.raw) = 0 from Mem.read_empty _] at ha
+  rw [alive_iff, tab_empty (cls k), show Table.empty.hdr.read (slotOf x.raw) = 0 from Mem.read_empty _] at ha
   exact absurd ha.symm (by unfold mkHdr; omega)
 
 /-- A live slot is a slot in use: a slot never used holds a zero header, which is not alive. -/
@@ -553,8 +536,9 @@ changed, and a pointer dead on both sides reads the default on both sides. -/
 theorem same_of_tab_eq {st st' : Store K} {k' : K} (q : Ptr k')
     (ht : st'.tab (cls k') = st.tab (cls k')) :
     st'.alive q = st.alive q ∧ ∀ g : Field k', st'.get q g = st.get q g := by
-  refine ⟨by unfold Store.alive aliveRaw; rw [ht], fun g => ?_⟩
-  unfold Store.get Store.alive aliveRaw readF
+  refine ⟨by unfold Store.alive; unfold aliveRaw; rw [ht], fun g => ?_⟩
+  unfold Store.get Store.alive readF
+  unfold aliveRaw
   rw [ht]
 
 theorem same_of_dead {st st' : Store K} {k' : K} (q : Ptr k')
@@ -628,9 +612,9 @@ theorem free_dead {st : Store K} {k : K} (p : Ptr k) (hsize : cls k < st.tabs.si
     · exact hne hraw.symm
   · -- Another slot: its header and its words are untouched.
     refine ⟨?_, fun g => ?_⟩
-    · unfold Store.alive aliveRaw
+    · unfold Store.alive; unfold aliveRaw
       rw [hc, htab, hhdr _ hs]
-    · unfold Store.get Store.alive aliveRaw readF
+    · unfold Store.get Store.alive readF; unfold aliveRaw
       rw [hc, htab, hhdr _ hs, hfld]
 
 /-! ## Allocating
@@ -765,9 +749,7 @@ say what it leaves behind, by the table of each class.
 def allocTab (t : Table) (k : K) (init : (f : Field k) → Ty f) : Table :=
   match claim t (kindIdx k) with
   | (r, ⟨hdr, fld, next, head⟩) =>
-    ⟨hdr, (initFieldsIn (K := K) (Res.reserve fld (slotEnd (slotWidth k) r))
-      (slotBase (slotWidth k) r) (slotWidth k) init (Nat.le_refl _) (Nat.le_refl _)
-      (fields k)).release, next, head⟩
+    ⟨hdr, initFields (K := K) fld (slotBase (slotWidth k) r) init (fields k), next, head⟩
 
 theorem fst_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f)
     (hc : cls k < st.tabs.size) :
@@ -807,16 +789,12 @@ theorem tab_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f)
     · rw [ite_eq_left e, e]
       unfold Store.tab
       simp only
-      rw [Array.set!_eq_setIfInBounds, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
-        Array.getElem?_setIfInBounds]
+      rw [Array.set!_eq_setIfInBounds, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds]
       simp [hc']
     · rw [ite_eq_right e]
       unfold Store.tab
       simp only
-      rw [Array.set!_eq_setIfInBounds, Array.getElem!_eq_getD, Array.getElem!_eq_getD,
-        Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds,
-        ite_eq_right (fun x => e x.symm), Array.getElem?_set_ne (ne := fun x => e x.symm),
-        Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?]
+      rw [Array.set!_eq_setIfInBounds, Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds, ite_eq_right (fun x => e x.symm), Array.getElem?_set_ne (ne := fun x => e x.symm), Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?]
 
 @[simp] theorem size_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
     (st.alloc k init).2.tabs.size = st.tabs.size := by
@@ -876,33 +854,32 @@ theorem window_disj {w r : Nat} {k : K} {f g : Field k} (hfg : f ≠ g) :
   · exact Or.inr (by omega)
 
 /-- A run of field writes leaves alone every address outside the fields it writes. -/
-theorem read_initFieldsIn_other {n : Nat} (w r : Nat) {k : K} (init : (f : Field k) → Ty f)
-    (hw : slotWidth k ≤ w) (hn : slotEnd w r ≤ n) (fs : List (Field k)) (j : Nat)
+theorem read_initFields_other (w r : Nat) {k : K} (init : (f : Field k) → Ty f)
+    (fs : List (Field k)) (j : Nat)
     (hj : ∀ f ∈ fs, ¬ (off w r (index f) ≤ j ∧ j < off w r (index f) + (codec f).words))
-    (res : Res n) :
-    ((initFieldsIn (K := K) res (slotBase w r) w init hw hn fs).release).read j = res.release.read j := by
-  induction fs generalizing res with
+    (m : Mem) :
+    (initFields (K := K) m (slotBase w r) init fs).read j = m.read j := by
+  induction fs generalizing m with
   | nil => rfl
   | cons g gs ih =>
-    show ((initFieldsIn (K := K) (writeFieldIn res (off w r (index g)) g (init g) _)
-      (slotBase w r) w init hw hn gs).release).read j = _
+    show (initFields (K := K) (writeField m (off w r (index g)) g (init g))
+      (slotBase w r) init gs).read j = _
     rw [ih (fun f hf => hj f (List.mem_cons_of_mem _ hf))]
-    rw [read_writeFieldIn_other res (off w r (index g)) g (init g)
-      (Nat.le_trans (fit_of_index g hw) hn) (hj g List.mem_cons_self)]
+    rw [read_writeField_other m (off w r (index g)) g (init g) (hj g List.mem_cons_self)]
 
 /-- A run of field writes reads back what it wrote, for every field in the list. -/
-theorem read_initFieldsIn {n : Nat} (w r : Nat) {k : K} (init : (f : Field k) → Ty f)
-    (hw : slotWidth k ≤ w) (hn : slotEnd w r ≤ n) (fs : List (Field k)) {f : Field k}
-    (hf : f ∈ fs) (i : Fin (codec f).words) (res : Res n) :
-    ((initFieldsIn (K := K) res (slotBase w r) w init hw hn fs).release).read (off w r (index f + i.val)) =
+theorem read_initFields (w r : Nat) {k : K} (init : (f : Field k) → Ty f)
+    (fs : List (Field k)) {f : Field k}
+    (hf : f ∈ fs) (i : Fin (codec f).words) (m : Mem) :
+    (initFields (K := K) m (slotBase w r) init fs).read (off w r (index f + i.val)) =
       (codec f).encN (init f) i := by
   have hoff : ∀ (h : Field k) (j : Nat), off w r (index h + j) = off w r (index h) + j := by
     intro h j; unfold off; omega
-  induction fs generalizing res with
+  induction fs generalizing m with
   | nil => exact absurd hf (by simp)
   | cons g gs ih =>
-    show ((initFieldsIn (K := K) (writeFieldIn res (off w r (index g)) g (init g) _)
-      (slotBase w r) w init hw hn gs).release).read _ = _
+    show (initFields (K := K) (writeField m (off w r (index g)) g (init g))
+      (slotBase w r) init gs).read _ = _
     by_cases hin : f ∈ gs
     · exact ih hin _
     · -- The last write of this field: the rest of the run writes other fields only.
@@ -911,9 +888,9 @@ theorem read_initFieldsIn {n : Nat} (w r : Nat) {k : K} (init : (f : Field k) �
         · exact he
         · exact absurd hm hin
       subst he
-      rw [read_initFieldsIn_other w r init hw hn gs _ (fun f' hf' => ?_) _, hoff f i.val]
-      rw [read_writeFieldIn_self res (off w r (index f)) f (init f)
-        (Nat.le_trans (fit_of_index f hw) hn) (by omega) (by have := i.isLt; omega)]
+      rw [read_initFields_other w r init gs _ (fun f' hf' => ?_) _, hoff f i.val]
+      rw [read_writeField_self m (off w r (index f)) f (init f)
+        (by omega) (by have := i.isLt; omega)]
       · congr 1
         apply Fin.ext
         simp
@@ -949,7 +926,8 @@ theorem alive_alloc_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
         (mkHdr (kindIdx k) (claimGen (st.tab (cls k)))) := by
     unfold allocTab
     rw [claim_eq (st.tab (cls k)) (kindIdx k)]
-  unfold Store.alive aliveRaw
+  unfold Store.alive
+  unfold aliveRaw
   by_cases hc : cls k' = cls k
   case neg => rw [tab_alloc st k init hsize (cls k'), ite_eq_right hc]
   case pos =>
@@ -970,8 +948,7 @@ theorem alive_alloc_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
         rw [e, mkHdr_alive] at hdead
         exact absurd hdead (by simp)
       rw [show ((mkHdr (kindIdx k) (claimGen (st.tab (cls k)))) ==
-          mkHdr (kindIdx k') (genOf q.raw)) = false from by simpa using hqd,
-        show (((st.tab (cls k)).hdr.read (claimSlot (st.tab (cls k)))) ==
+          mkHdr (kindIdx k') (genOf q.raw)) = false from by simpa using hqd, show (((st.tab (cls k)).hdr.read (claimSlot (st.tab (cls k)))) ==
           mkHdr (kindIdx k') (genOf q.raw)) = false from by simpa using hqd']
     · rw [Mem.read_write_of_ne _ _ hs]
 
@@ -1008,11 +985,9 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
     unfold allocTab
     rw [claim_eq (st.tab (cls k)) (kindIdx k)]
   have hafld : (allocTab (st.tab (cls k)) k init).fld =
-      (initFieldsIn (K := K)
-        (Res.reserve (st.tab (cls k)).fld
-          (slotEnd (slotWidth k) (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k))))))
+      (initFields (K := K) (st.tab (cls k)).fld
         (slotBase (slotWidth k) (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k)))))
-        (slotWidth k) init (Nat.le_refl _) (Nat.le_refl _) (fields k)).release := by
+        init (fields k)) := by
     unfold allocTab
     rw [claim_eq (st.tab (cls k)) (kindIdx k)]
   -- Alive after, dead before.
@@ -1032,7 +1007,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
       funext i
       unfold readF
       rw [htab, hafld, hraw]
-      exact read_initFieldsIn _ _ init _ _ (fields k) (mem_fields f) i _
+      exact read_initFields _ _ init (fields k) (mem_fields f) i _
     rw [hread, (codec f).decN_encN]
   -- Every other object is as it was.
   by_cases hc : cls k' = cls k
@@ -1061,15 +1036,16 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
         (st.tab (cls k')).hdr.read (slotOf q.raw) := by
       rw [hc, htab, hahdr]
       exact Mem.read_write_of_ne _ _ hs
-    refine ⟨by unfold Store.alive aliveRaw; rw [hhdr], fun g => ?_⟩
-    unfold Store.get Store.alive aliveRaw
+    refine ⟨by unfold Store.alive; unfold aliveRaw; rw [hhdr], fun g => ?_⟩
+    unfold Store.get Store.alive
+    unfold aliveRaw
     rw [hhdr]
     have hreadeq : readF ((st.alloc k init).2.tab (cls k')) (slotBase (slotWidth k') q.raw) g =
         readF (st.tab (cls k')) (slotBase (slotWidth k') q.raw) g := by
       funext i
       unfold readF
       rw [hc, htab, hafld]
-      refine read_initFieldsIn_other _ _ init _ _ (fields k) _ (fun f' hf' => ?_) _
+      refine read_initFields_other _ _ init (fields k) _ (fun f' hf' => ?_) _
       -- A word of another slot is not a word of this one.
       intro ⟨h1, h2⟩
       have hfitf := index_fit (K := K) f'
@@ -1082,7 +1058,8 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
           slotOf q.raw * slotWidth k + (index g + i.val) := by
         unfold slotBase; rw [hw]
       rw [hj] at h1 h2
-      unfold off slotBase at h1 h2
+      unfold off at h1 h2
+      unfold slotBase at h1 h2
       rw [slotOf_mkRaw _ hgle] at h1 h2
       obtain ⟨he, -, -⟩ :=
         slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index g + i.val)
@@ -1139,13 +1116,14 @@ theorem read_fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k)
     rw [hraw, slotBase, slotEnd, slotBase, slotOf_mkRaw _ hgle] at hjj
     unfold allocTab
     rw [claim_eq (st.tab (cls k)) (kindIdx k)]
-    rw [read_initFieldsIn_other (slotWidth k)
-      (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k)))) init (Nat.le_refl _)
-      (Nat.le_refl _) (fields k) j (fun f hf => ?_) _, Mem.Res.release_reserve]
+    rw [read_initFields_other (slotWidth k)
+      (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k)))) init
+      (fields k) j (fun f hf => ?_) _]
     -- A field of the claimed slot is inside that slot, which `j` is outside.
     intro ⟨h1, h2⟩
     have hfit := index_fit (K := K) f
-    unfold off slotBase at h1 h2
+    unfold off at h1 h2
+    unfold slotBase at h1 h2
     rw [slotOf_mkRaw _ hgle] at h1 h2
     omega
 

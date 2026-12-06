@@ -15,10 +15,8 @@ written twice and nothing has to be shown to agree with anything.
 
 ## What is trusted
 
-**Ten functions**: nine on the memory and one on a pointer's word. Each is a definition in the
-logic with an `@[implemented_by]` wrapper that runs instead, and that pairing is the trust.
-
-Five are the memory itself:
+**Five functions.** Each is a definition in the logic with an `@[implemented_by]` wrapper that runs
+instead, and that pairing is the whole of the trust:
 
 ```lean
 Mem.empty    : Mem
@@ -47,54 +45,12 @@ every address, every header, every free-list link is `Nat` arithmetic the kernel
 capacity it cannot represent (`lean_internal_panic_out_of_memory`): the program stops, and never
 reads back a value the logic disagrees with.
 
-Also trusted, as for any Lean program: the kernel, the compiler, the runtime, and `c/mem.c`, which
-CBMC checks against its Lean definitions for every input (see below). `abortOutOfMemory` and
-`panicPointerRange` are `@[extern]` declarations trusted to abort the process and nothing else.
-
-### Room for a run of writes — four more
-
-A write has to make room for the address it writes, which is a test and a possible growth per
-write. `Mem.Res n` makes that test once for a block:
-
-```lean
-Mem.reserve      : Mem → (n : Nat) → Res n
-Res.release      : Res n → Mem
-Res.writeU64In   : Res n → (i : Nat) → i < n → UInt64 → Res n
-Res.writeIn      : Res n → (i : Nat) → i < n → Nat → Res n
-```
-
-The precondition is an argument of the write, so the caller's proof discharges it and nothing above
-has to be trusted for it. What is trusted is one more sentence: `reserve m n` makes room for the
-words below `n`, and a `Res n` keeps that room. The three equations that say a `Res` is the memory
-written (`release_reserve`, `release_writeIn`, `release_writeU64In`) hold by `rfl`.
-
-These four buy shape, not speed: measured, `alloc` was 1.38× master's before them and 1.40× after,
-inside the run-to-run spread, because the per-word test they remove is a size shift and a scalar
-compare on an array that grows geometrically. What they are worth is that the precondition is
-stated once, on the primitive that has it, instead of every write carrying a capacity side
-condition upward.
-
-**The room is a run-time property, so only `reserve` may establish it.** `Res.mk` and its field are
-private, and there is no `Inhabited (Res n)`: with one, `(default : Res 10).writeU64In 5 (by decide)
-7` type-checked with the obligation discharged and nothing behind it — a write past the end of the
-array, where the logic read back `7` and the compiled program `0`. A *private* instance is not
-enough either, since instance resolution finds one from another module. `abortOutOfMemory`
-therefore asks for `Nonempty α`, not `Inhabited α`: the aborting writes need no value of the result
-type, because the call does not return, and a `Nonempty` instance is a proof, which cannot be run.
-That also closes `panic! : Res n`. `Test/Sealed.lean` records it.
-
-### And one on a pointer's word
-
-```lean
-ptrWord : Nat → UInt64        -- `n.toUInt64` in the logic; aborts above `2^63` at run time
-```
-
-A one-word field is written with `writeU64In`, which takes a `UInt64`, so a pointer field needs its
-`Nat` as a word. `n.toUInt64` would truncate and the field would read back a different pointer than
-was written, so the run-time version aborts instead — the same out-of-memory event as the others,
-since `alloc` returns no pointer that large before the slot limit aborts, and only a pointer built
-by hand with `Ptr.mk` can reach it. What it buys is that pointer fields take the single-word write
-path like every other one-word field; without it they would have to go through the `Nat` write.
+Also trusted, as for any Lean program: the kernel, the compiler, the runtime, and `c/mem.c`, whose
+load and store CBMC checks against their Lean definitions for every input (see below).
+`abortOutOfMemory` is an `@[extern]` declaration trusted to abort the process and nothing else; it
+asks for `Nonempty α` rather than `Inhabited α`, because the call never returns and requiring a
+value would mean every type an abort can occur in needs a public way to produce an arbitrary one.
+`Test/AbortCheck.lean` spawns itself to check that both aborts really stop the process.
 
 ### Sealing the memory
 
@@ -140,7 +96,7 @@ bytestore/
 │   │   ├── Macro.lean         a field's width, and how a slot is laid out
 │   │   └── Syntax.lean        the `slot_schema` command
 │   └── MemPrim/
-│       ├── Mem.lean           the five primitives, Res, and the laws
+│       ├── Mem.lean           the five trusted primitives and their laws
 │       ├── Bits.lean          the header word and how a pointer is packed
 │       ├── Store.lean         the slot map: every operation, written once
 │       ├── Spec.lean          its invariant, its laws, and MemMap
@@ -306,13 +262,12 @@ list and is never reused, which is what makes `freed_dead_forever` hold with no 
 of operations. A retired slot keeps its memory; a program that allocates and frees in a tight loop
 retires one slot per `2^19 - 1` uses of it.
 
-### alloc, and the one place a precondition appears
+### alloc
 
 `alloc` takes the first slot on the class's free list, or the next never-used one, writes the
-header, and then writes the fields through a `Res`: it reserves the slot's words once and writes
-each field with the proof that its index is inside the slot, which comes from the schema's
-`index_fit`. So the room test happens once per object rather than once per word, and the
-preconditions stay on the one primitive that has them.
+header, and then writes each field at its own address. A write makes room for the address it
+writes, so nothing above the memory carries a capacity condition: that is what keeps the laws
+below free of one.
 
 ## Ownership
 

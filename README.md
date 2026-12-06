@@ -12,14 +12,11 @@ laws proved.
 unbounded naturals; the laws are proved about that definition; and the same definition is what runs,
 because the memory underneath it is a growable byte array at run time.
 
-What is trusted is **ten functions**, and nothing else. Nine are the memory, in
-`Bytestore/MemPrim/Mem.lean`: `empty`, `read`, `write`, `readU64`, `writeU64`, and then `reserve`,
-`release`, `writeU64In` and `writeIn`, which make the room for a run of writes once rather than
-once per word — the precondition `i < n` is an argument of the two writes, so the slot map
-discharges it from the schema and no law above carries it. The tenth is `ptrWord`
-(`Bytestore/Schema/Class.lean`), which turns a pointer's `Nat` into the word a one-word field is
-written as, and aborts rather than truncate above `2^63`; without it a pointer field could not take
-the single-word write path at all. `DESIGN.md` says exactly what is trusted about each.
+What is trusted is **five functions**, and nothing else: `empty`, `read`, `write`, `readU64` and
+`writeU64` on a memory, in `Bytestore/MemPrim/Mem.lean`. Everything above them — every address,
+every header word, every free-list link — is `Nat` arithmetic the kernel checks. `DESIGN.md` says
+exactly what is trusted about the five, and `abortcheck` is the test that the two aborts they
+promise really stop the process.
 
 ## Usage
 
@@ -170,6 +167,7 @@ lake build
 ./.lake/build/bin/shapetest 20 5000  # kinds of different sizes, fields of one, two and four words
 ./.lake/build/bin/gendiff 20 5000    # a generated store against the model
 ./.lake/build/bin/owngendiff 20 3000 # a generated owning store against the ownership model
+./.lake/build/bin/abortcheck         # the two aborts of Mem.write really stop the process
 ./.lake/build/bin/lincheck 100000 3  # the ring at n and 2n: a silent copy would show as n^2
 ./.lake/build/bin/widebench 1000000  # a one-word kind and a sixteen-word kind: time and peak memory
 ./.lake/build/bin/bench gen 100000 6 # one variant, six runs, timed per phase
@@ -232,8 +230,15 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
   at n = 10⁶; in time it is 770 against 440 ms, the smaller factor because both are partly waiting
   on memory. The cost is uniform across the phases — reads, writes and allocation all pay it —
   which is what identifies it; there is no boxing, no bignum, no dictionary call and no reference
-  counting on a table in the generated code. Addresses as `UInt64` would remove it, at the price
-  of a precondition on the memory primitives.
+  counting on a table in the generated code. **A proved fast path inside ordinary Lean does not
+  close it**: computing the slot address and the header to compare in one 64-bit word, with a
+  theorem that the branch equals the `Nat` formula, measured 9% *worse* (8.54·10⁹ against
+  7.83·10⁹), and 1.8% worse when kept only where the slow path is longest. The reason is visible in
+  the generated C: `Nat → UInt64` is a call (`lean_uint64_of_nat`), `UInt64 → Nat` is another, and
+  the guard that the pointer fits a word is a third, while the `lean_nat_*` operations they replace
+  are cheap calls on tagged scalars — and since `Mem` takes `Nat` addresses, every fast path has to
+  convert back at the boundary. Closing it means `Mem` taking `UInt64` addresses, which moves a
+  bound into the trusted interface.
 - **The generated store and the generic one are the same store.** `gen` against `slotmap` is the
   difference between typed accessors and the generic API on two different loop shapes, not two
   implementations.
@@ -256,22 +261,20 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
   words has to live in a side table. `Char` has no codec yet: it needs a proof about valid code
   points.
 - **An address is a `Nat`, which costs 2.4× the instructions of hand-written code** (see the
-  numbers). The lever that would close it is a memory whose addresses are `UInt64`, which means a
-  precondition on the primitives rather than arithmetic the kernel checks; it has not been taken.
+  numbers, where a proved `UInt64` fast path in ordinary Lean is measured and is worse). The lever
+  that would close it is a memory whose addresses are `UInt64`, which means a bound inside the
+  trusted interface rather than arithmetic the kernel checks; it has not been taken.
 - **A store holds fewer than `2^43` words of memory per table.** A write past that aborts the
   process, as Lean's runtime does for an array capacity it cannot represent — `64 TiB` of words,
   so reaching it means memory is exhausted. Nothing in the laws mentions it.
 - **A slot is retired after `2^19 - 1` uses.** Its memory stays allocated and is not handed out
   again. A program that allocates and frees in a tight loop retires one slot per half-million
   reuses of it.
-- **Ten functions are trusted**: the nine memory primitives and `ptrWord`. They are the only place
-  where the logic's definition and the compiled code are different programs; everything above them
-  is checked. The differential tests (`difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff`,
-  `owngendiff`) are what stands behind them in practice, together with CBMC on `c/mem.c`.
-  The four reserved-block primitives buy shape rather than speed: they were measured at 1.38×
-  before and 1.40× after, inside the run-to-run spread, because the per-word test they remove is a
-  shift and a compare on a geometrically grown array. What they buy is that the precondition is
-  stated once, on the primitive that needs it.
+- **Five functions are trusted**: the memory primitives. They are the only place where the logic's
+  definition and the compiled code are different programs; everything above them is checked. The
+  differential tests (`difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff`, `owngendiff`) are
+  what stands behind them in practice, together with CBMC on `c/mem.c` and `abortcheck` on the two
+  aborts.
 - **A `LivePtr` belongs to one store value.** Code that writes in a loop moves it to the new store
   with `afterSet` and friends, which is free at run time but shows in the source; a store that has
   freed anything invalidates its live pointers, which are then read again from the store.
@@ -293,7 +296,7 @@ Bytestore/Codec.lean          Codec and the instances for the scalar types
 Bytestore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
 Bytestore/Schema/Macro.lean   a field's width, and how a slot is laid out
 Bytestore/Schema/Syntax.lean  the slot_schema command: the schema, the stores, the accessors
-Bytestore/MemPrim/Mem.lean    the five trusted primitives, reserved blocks, and the laws
+Bytestore/MemPrim/Mem.lean    the five trusted primitives and their laws
 Bytestore/MemPrim/Bits.lean   the header word and how a pointer is packed
 Bytestore/MemPrim/Store.lean  the slot map: every operation, written once
 Bytestore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
@@ -310,6 +313,7 @@ Test/Shapes.lean              kinds of different sizes, with one-, two- and four
 Test/GenDiff.lean             the generated store against the model
 Test/OwnGenDiff.lean          the generated owning store against the ownership model
 Test/Sealed.lean              what a program cannot do to a memory, and where the seal has to be
+Test/AbortCheck.lean          that the two aborts of `Mem.write` really stop the process
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
 Bench/Hand.lean               the same workloads by hand on two byte arrays, and words with no slots
 Bench/Bench.lean              the driver: one variant per process, timed per phase

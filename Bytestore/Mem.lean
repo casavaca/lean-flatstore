@@ -49,10 +49,10 @@ def write64 (b : ByteArray) (o : UInt64) (v : UInt64) : ByteArray := writeN b o.
 the way Lean's own runtime does when an array capacity cannot be represented.
 
 It asks for `Nonempty α` rather than `Inhabited α` on purpose. The call never returns, so a *value*
-of the result type is not needed, and requiring one would mean every type an abort can occur in has
-a public way to produce an arbitrary value of itself — which for `Mem.Res n`, whose whole content
-is a run-time property of the memory behind it, is a value with the property missing. `Nonempty` is
-a proof, and a proof cannot be run. -/
+of the result type is not needed, and requiring one would mean every type an abort can occur in
+needs a public way to produce an arbitrary value of itself — which for a type whose contents are a
+property of the memory behind it is a value with the property missing. `Nonempty` is a proof, and a
+proof cannot be run. -/
 @[never_extract, extern "bytestore_panic_out_of_memory"]
 opaque abortOutOfMemory {α : Type} [Nonempty α] (u : Unit) : α
 

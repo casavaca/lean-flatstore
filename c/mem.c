@@ -57,18 +57,11 @@ LEAN_EXPORT lean_obj_res bytestore_write64(lean_obj_arg a, uint64_t o, uint64_t 
 }
 
 /* The slot limit has been reached, which means the address space is exhausted. Aborts the way
- * Lean's own runtime aborts when an array capacity cannot be represented. Takes the arguments of
- * a polymorphic Lean function with an `Inhabited` instance, like `lean_panic_fn`. */
-LEAN_EXPORT lean_object * bytestore_panic_out_of_memory(lean_object * def_val, lean_object * unit) {
-    (void)def_val;
+ * Lean's own runtime aborts when an array capacity cannot be represented.
+ *
+ * One argument: the Lean side asks for `Nonempty α`, not `Inhabited α`, and a proof is erased, so
+ * the unit is all that is passed. */
+LEAN_EXPORT lean_object * bytestore_panic_out_of_memory(lean_object * unit) {
     (void)unit;
     lean_internal_panic_out_of_memory();
-}
-
-/* A pointer whose `raw` does not fit in 63 bits is being written into a field. `alloc` never
- * returns one before the slot limit aborts, so only a pointer built by hand gets here, and the
- * word could not hold it. Aborts rather than store a truncated value. */
-LEAN_EXPORT uint64_t bytestore_panic_pointer_range(b_lean_obj_arg raw) {
-    (void)raw;
-    lean_internal_panic("bytestore: a pointer written into a field does not fit in 63 bits");
 }

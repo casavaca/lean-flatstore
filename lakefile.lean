@@ -9,7 +9,10 @@ lean_lib Bytestore where
   -- So that `#eval` and other interpreted code can call the functions of `c/mem.c`.
   precompileModules := true
 
-/-- The differential test and the example schema it uses. -/
+/-- The differential tests, the models they compare against, and the example schemas. A default
+target so that every file under `Test/` is checked by `lake build`, including the ones no
+executable imports. -/
+@[default_target]
 lean_lib Test
 
 /-- The benchmarks. -/
@@ -71,3 +74,10 @@ lean_exe gendiff where
 @[default_target]
 lean_exe owngendiff where
   root := `Test.OwnGenDiff
+
+/-- Checks that the out-of-memory abort really aborts: a write past the address limit, and one of a
+value too wide for a word, must each stop the process rather than return. It spawns itself, so it
+exits `0` when both children aborted. -/
+@[default_target]
+lean_exe abortcheck where
+  root := `Test.AbortCheck
