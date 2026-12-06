@@ -66,28 +66,46 @@ generation. A pointer whose slot was never used reads a zero header, which is no
 /-- The address of word `j` of the slot of `r`, in a table of slot width `w`. -/
 @[inline] def off (w r j : Nat) : Nat := slotOf r * w + j
 
-/-- The words of field `f` of the object `r`. -/
-@[inline] def readF (t : Table) (w r : Nat) {k : K} (f : Field k) : Fin (codec f).words → UInt64 :=
-  fun i => t.fld.readU64 (off w r (index f + i))
+/-- The words of field `f` of the object `r`, as the memory holds them.
+
+The words are the codec's `Nat` words, not its `UInt64` words: a pointer field holds a whole `Nat`
+and so reads back the pointer that was written, whatever its size, which is what lets the laws
+below hold with no bound on a field's value. -/
+@[inline] def readF (t : Table) (w r : Nat) {k : K} (f : Field k) : Fin (codec f).words → Nat :=
+  fun i => t.fld.read (off w r (index f + i))
 
 /-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
 @[inline] def Store.get (st : Store K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if st.alive p then (codec f).decW (readF (st.tab (cls k)) (slotWidth k) p.raw f)
+  if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotWidth k) p.raw f)
   else dflt f
 
 /-- `get` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (_h : st.alive p) : Ty f :=
-  (codec f).decW (readF (st.tab (cls k)) (slotWidth k) p.raw f)
+  (codec f).decN (readF (st.tab (cls k)) (slotWidth k) p.raw f)
 
 /-! ## Writing -/
 
-/-- Write `ws i` at address `o + i` for every `i < n`: the words of one field. -/
-def writeWords (m : Mem) (o : Nat) (n : Nat) (ws : Fin n → UInt64) : Mem :=
-  go m 0
-where
-  go (m : Mem) (i : Nat) : Mem :=
-    if h : i < n then go (m.writeU64 (o + i) (ws ⟨i, h⟩)) (i + 1) else m
+/-- One word of a field.
+
+A field whose words can reach `2^64` — only a pointer's can — goes in as a `Nat`, which aborts at
+run time if it no longer fits a word rather than storing a pointer that reads back as another one.
+Every other word goes in as the word itself, which is the same `Nat` and never aborts. -/
+@[inline] def writeOne (m : Mem) (a v : Nat) (wide : Bool) : Mem :=
+  if wide then m.write a v else m.writeU64 a v.toUInt64
+
+/-- Write `w i` at address `o + i` for every `i < n`. -/
+def writeRange (m : Mem) (o : Nat) (w : Nat → Nat) (wide : Bool) : Nat → Mem
+  | 0 => m
+  | n + 1 => writeOne (writeRange m o w wide n) (o + n) (w n) wide
+
+/-- The words of `v` as a function on every `Nat`, so that a run of writes needs no index proof. -/
+@[inline] def wordsOf {k : K} (f : Field k) (v : Ty f) : Nat → Nat :=
+  fun i => if h : i < (codec f).words then (codec f).encN v ⟨i, h⟩ else 0
+
+/-- Write the words of field `f` from address `o` on. -/
+@[inline] def writeField (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) : Mem :=
+  writeRange m o (wordsOf f v) (codec f).wide (codec f).words
 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
 @[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=
@@ -95,8 +113,7 @@ where
     st.modifyTab (cls k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
-        ⟨hdr, writeWords fld (off (slotWidth k) p.raw (index f)) (codec f).words
-          ((codec f).encW v), next, head⟩
+        ⟨hdr, writeField fld (off (slotWidth k) p.raw (index f)) f v, next, head⟩
   else st
 
 /-! ## Allocating and freeing -/
@@ -120,8 +137,7 @@ def initFields (fld : Mem) (w r : Nat) {k : K} (init : (f : Field k) → Ty f) :
     List (Field k) → Mem
   | [] => fld
   | f :: fs =>
-    initFields (writeWords fld (off w r (index f)) (codec f).words ((codec f).encW (init f)))
-      w r init fs
+    initFields (writeField fld (off w r (index f)) f (init f)) w r init fs
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
