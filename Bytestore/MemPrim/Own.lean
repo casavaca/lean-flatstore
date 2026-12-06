@@ -197,6 +197,469 @@ owner. -/
   match u with
   | ⟨s, pars⟩ => ⟨s.set p f v, pars⟩
 
+/-! ## What an owning store keeps true -/
+
+/-- Every own field of a live object is empty, or holds a live object of the field's target kind
+whose back-pointer names the field. -/
+structure OWf (u : OwnStore K) : Prop where
+  store : Wf u.s
+  size : u.pars.size = numCls
+  own : ∀ {k : K} (x : Ptr k) (o : Own k), u.s.alive x = true →
+    u.ownW x o = 0 ∨
+      (u.s.alive (⟨u.ownW x o⟩ : Ptr (target o)) = true ∧
+        u.parW (⟨u.ownW x o⟩ : Ptr (target o)) = ownerCode x o + 1)
+
+/-! ### One code, one field
+
+The argument every frame step rests on: two live objects whose own fields have the same code are
+the same object, and the fields are the same field.
+-/
+
+theorem cls_of_ownerCode {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k} {o' : Own k'}
+    (h : ownerCode x o = ownerCode y o') : cls k = cls k' ∧ oaddr x o = oaddr y o' := by
+  have h1 := cls_lt k
+  have h2 := cls_lt k'
+  unfold ownerCode at h
+  omega
+
+theorem owner_unique {u : OwnStore K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k}
+    {o' : Own k'} (hx : u.s.alive x = true) (hy : u.s.alive y = true)
+    (h : ownerCode x o = ownerCode y o') :
+    kindIdx k = kindIdx k' ∧ x.raw = y.raw ∧ oindex o = oindex o' := by
+  obtain ⟨hc, ha⟩ := cls_of_ownerCode h
+  have hw : slotWidth k' = slotWidth k := slotWidth_cls hc.symm
+  have ho := oindex_lt o
+  have ho' := oindex_lt o'
+  -- One class, one window: the slots and the field indices meet.
+  have ha' : slotOf x.raw * slotWidth k + oindex o = slotOf y.raw * slotWidth k + oindex o' := by
+    unfold oaddr slotBase at ha
+    rw [hw] at ha
+    exact ha
+  obtain ⟨hs, hb1, hb2⟩ :=
+    slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o)
+      (s' := slotOf y.raw) (b := oindex o') (n := 1) (by omega) (by omega)
+      (by omega) (by omega)
+  obtain ⟨hk, hraw⟩ :=
+    eq_of_alive_same_slot (p := x) (q := y) hc.symm hx hy hs.symm
+  exact ⟨hk, hraw, by omega⟩
+
+/-- Two own fields of live objects are the same field when their codes agree. -/
+theorem own_eq_of_code {u : OwnStore K} {k : K} {x y : Ptr k} {o o' : Own k}
+    (hx : u.s.alive x = true) (hy : u.s.alive y = true) (h : ownerCode x o = ownerCode y o') :
+    x.raw = y.raw ∧ o = o' := by
+  obtain ⟨-, hraw, hidx⟩ := owner_unique hx hy h
+  exact ⟨hraw, oindex_inj hidx⟩
+
+/-! ### What each write touches
+
+`setOwnW` writes one word of one class's field memory and nothing else; `setPar` writes one word
+of one class's back-pointer memory and nothing else. Everything below is a frame step on one of
+the two.
+-/
+
+theorem fld_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (hsize : cls k < u.s.tabs.size) :
+    ((u.setOwnW x o v).s.tab (cls k)).fld = (u.s.tab (cls k)).fld.write (oaddr x o) v := by
+  cases u with
+  | mk s pars =>
+    show ((s.modifyTab (cls k) _).tab (cls k)).fld = _
+    rw [tab_modifyTab_self s (cls k) hsize _]
+    cases s.tab (cls k)
+    rfl
+
+theorem tab_setOwnW_other (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) (c : Nat)
+    (hc : c ≠ cls k) : (u.setOwnW x o v).s.tab c = u.s.tab c := by
+  cases u with
+  | mk s pars =>
+    show (s.modifyTab (cls k) _).tab c = _
+    exact tab_modifyTab_other s (cls k) c (fun e => hc e.symm) _
+
+theorem hdr_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) (c : Nat)
+    (hsize : cls k < u.s.tabs.size) :
+    ((u.setOwnW x o v).s.tab c).hdr = (u.s.tab c).hdr := by
+  cases u with
+  | mk s pars =>
+    show ((s.modifyTab (cls k) _).tab c).hdr = _
+    by_cases hc : c = cls k
+    · subst hc
+      rw [tab_modifyTab_self s (cls k) hsize _]
+    · rw [tab_modifyTab_other s (cls k) c (fun e => hc e.symm) _]
+
+@[simp] theorem pars_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    (u.setOwnW x o v).pars = u.pars := by cases u; rfl
+
+@[simp] theorem size_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    (u.setOwnW x o v).s.tabs.size = u.s.tabs.size := by
+  cases u with
+  | mk s pars => exact size_modifyTab s (cls k) _
+
+@[simp] theorem s_setPar (u : OwnStore K) (k' : K) (w v : Nat) : (u.setPar k' w v).s = u.s := by
+  cases u; rfl
+
+@[simp] theorem size_pars_setPar (u : OwnStore K) (k' : K) (w v : Nat) :
+    (u.setPar k' w v).pars.size = u.pars.size := by
+  cases u with
+  | mk s pars => simp [setPar, modifyPar]
+
+theorem par_setPar_self (u : OwnStore K) (k' : K) (w v : Nat)
+    (hsize : cls k' < u.pars.size) :
+    (u.setPar k' w v).par (cls k') = (u.par (cls k')).write (slotOf w) v := by
+  cases u with
+  | mk s pars =>
+    unfold setPar modifyPar par
+    simp only
+    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
+      Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_left rfl,
+      Array.getElem?_eq_getElem (by simpa using hsize)]
+    rfl
+
+theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Nat) (hc : c ≠ cls k') :
+    (u.setPar k' w v).par c = u.par c := by
+  cases u with
+  | mk s pars =>
+    unfold setPar modifyPar par
+    simp only
+    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
+      Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_right (fun e => hc e.symm)]
+
+/-! ### Reading after a write -/
+
+theorem alive_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (q : Ptr k') (hsize : cls k < u.s.tabs.size) :
+    (u.setOwnW x o v).s.alive q = u.s.alive q := by
+  unfold Store.alive aliveRaw
+  rw [hdr_setOwnW u x o v (cls k') hsize]
+
+@[simp] theorem alive_setPar (u : OwnStore K) {k' : K} (k'' : K) (w v : Nat) (q : Ptr k') :
+    (u.setPar k'' w v).s.alive q = u.s.alive q := by rw [s_setPar]
+
+@[simp] theorem ownW_setPar (u : OwnStore K) {k : K} (k'' : K) (w v : Nat) (x : Ptr k)
+    (o : Own k) : (u.setPar k'' w v).ownW x o = u.ownW x o := by
+  unfold ownW
+  rw [s_setPar]
+
+@[simp] theorem parW_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (q : Ptr k') : (u.setOwnW x o v).parW q = u.parW q := by
+  unfold parW par
+  rw [pars_setOwnW]
+
+theorem ownW_setOwnW_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (hsize : cls k < u.s.tabs.size) : (u.setOwnW x o v).ownW x o = v := by
+  unfold ownW
+  rw [fld_setOwnW u x o v hsize, Mem.read_write_self]
+
+theorem ownW_setOwnW_other (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (y : Ptr k') (o' : Own k') (hsize : cls k < u.s.tabs.size)
+    (hne : cls k' ≠ cls k ∨ oaddr y o' ≠ oaddr x o) :
+    (u.setOwnW x o v).ownW y o' = u.ownW y o' := by
+  unfold ownW
+  by_cases hc : cls k' = cls k
+  case neg => rw [tab_setOwnW_other u x o v (cls k') hc]
+  case pos =>
+    have ha : oaddr y o' ≠ oaddr x o := by
+      rcases hne with h | h
+      · exact absurd hc h
+      · exact h
+    rw [hc, fld_setOwnW u x o v hsize, Mem.read_write_of_ne _ _ ha]
+
+theorem parW_setPar_self (u : OwnStore K) (k' : K) (q : Ptr k') (v : Nat)
+    (hsize : cls k' < u.pars.size) : (u.setPar k' q.raw v).parW q = v := by
+  unfold parW
+  rw [par_setPar_self u k' q.raw v hsize, Mem.read_write_self]
+
+theorem parW_setPar_other (u : OwnStore K) (k' k'' : K) (w v : Nat) (q : Ptr k'')
+    (hsize : cls k' < u.pars.size)
+    (hne : cls k'' ≠ cls k' ∨ slotOf q.raw ≠ slotOf w) :
+    (u.setPar k' w v).parW q = u.parW q := by
+  unfold parW
+  rcases hne with hc | hs
+  · rw [par_setPar_other u k' w v (cls k'') hc]
+  · by_cases hc : cls k'' = cls k'
+    · rw [hc, par_setPar_self u k' w v hsize, Mem.read_write_of_ne _ _ hs]
+    · rw [par_setPar_other u k' w v (cls k'') hc]
+
+/-! ### A data write touches no own word and no back-pointer -/
+
+@[simp] theorem s_set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (u.set p f v).s = u.s.set p f v := by cases u; rfl
+
+@[simp] theorem pars_set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (u.set p f v).pars = u.pars := by cases u; rfl
+
+@[simp] theorem parW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (q : Ptr k') : (u.set p f v).parW q = u.parW q := by
+  unfold parW par
+  rw [pars_set]
+
+theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (x : Ptr k')
+    (o : Own k') (hx : u.s.alive x = true) (hsize : cls k < u.s.tabs.size) :
+    (u.set p f v).ownW x o = u.ownW x o := by
+  unfold ownW
+  by_cases hp : u.s.alive p = true
+  case neg =>
+    -- A write through a dead pointer changes nothing.
+    have hst : u.s.set p f v = u.s := by unfold Store.set; rw [ite_eq_right hp]
+    rw [s_set, hst]
+  case pos =>
+  rw [s_set]
+  refine read_fld_set u.s p f v (cls k') (oaddr x o) hsize ?_
+  by_cases hc : cls k' = cls k
+  case neg => exact Or.inl hc
+  case pos =>
+  refine Or.inr ?_
+  intro ⟨h1, h2⟩
+  -- One class: either another slot, whose words are other words, or the same slot, where a data
+  -- field's words are never an own field's word.
+  have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
+  have hfit := index_fit (K := K) f
+  have ho := oindex_lt o
+  have hoa : oaddr x o = slotOf x.raw * slotWidth k + oindex o := by
+    unfold oaddr slotBase; rw [hw]
+  rw [hoa] at h1 h2
+  unfold off slotBase at h1 h2
+  obtain ⟨hs, hb1, hb2⟩ :=
+    slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o)
+      (s' := slotOf p.raw) (b := index f) (n := (codec f).words) (by omega) hfit h1 h2
+  -- One slot and both live: one object of one kind, where `oindex_ne` forbids the meeting.
+  obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot (p := p) (q := x) hc hp hx hs
+  have hkk : k = k' := kindIdx_inj hk
+  subst hkk
+  exact oindex_ne (K := K) f o (oindex o - index f) (by omega) (by omega)
+
+/-! ### The invariant is kept
+
+Each step is the same shape: the write lands on one word, and every own field other than the one
+written is framed by `owner_unique`.
+-/
+
+theorem owf_empty : OWf (empty : OwnStore K) := by
+  refine ⟨wf_empty, by simp [empty, numCls], fun x o hx => ?_⟩
+  rw [show (empty : OwnStore K).s = Store.empty from rfl, alive_empty x] at hx
+  exact absurd hx (by simp)
+
+theorem owf_set {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    OWf (u.set p f v) := by
+  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
+  refine ⟨by rw [s_set]; exact wf_set hw.store p f v, by rw [pars_set]; exact hw.size,
+    fun x o hx => ?_⟩
+  rw [s_set, alive_set _ p f v _ hsize] at hx
+  rw [ownW_set u p f v x o hx hsize, parW_set, s_set, alive_set _ p f v _ hsize]
+  exact hw.own x o hx
+
+/-! ### `put` and `take`
+
+Both write one own word and one back-pointer. The frame step for every *other* own field is
+`owner_unique`: if that field's child were the one whose back-pointer moved, the two codes would
+agree and the fields would be the same field.
+-/
+
+/-- Two own fields of live objects with the same address in the same class are the same field. -/
+theorem code_eq_of_addr {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k}
+    {o' : Own k'} (hc : cls k' = cls k) (ha : oaddr y o' = oaddr x o) :
+    ownerCode y o' = ownerCode x o := by
+  unfold ownerCode
+  rw [ha, hc]
+
+theorem put_eq {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (target o)}
+    (h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0) :
+    u.put n o c = (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o + 1) := by
+  unfold put
+  rw [ite_eq_left h]
+
+theorem put_eq_self {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (target o)}
+    (h : ¬ (u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0)) :
+    u.put n o c = u := by
+  unfold put
+  rw [ite_eq_right h]
+
+theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
+    (c : Ptr (target o)) : OWf (u.put n o c) := by
+  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
+  have hsizec : cls (target o) < u.pars.size := by rw [hw.size]; exact cls_lt (target o)
+  by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
+  case neg => rw [put_eq_self h]; exact hw
+  case pos =>
+  obtain ⟨⟨⟨hn, hc⟩, hpc⟩, hno⟩ := by
+    simpa [Bool.and_eq_true, beq_iff_eq] using h
+  rw [put_eq h]
+  -- Nothing about liveness or the tables' shape changed.
+  have halive : ∀ {k' : K} (q : Ptr k'),
+      ((u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o + 1)).s.alive q =
+        u.s.alive q := by
+    intro k' q
+    rw [alive_setPar, alive_setOwnW u n o c.raw q hsize]
+  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  · -- The slot map is untouched but for one field word, which `Wf` does not speak about.
+    rw [s_setPar]
+    cases u with
+    | mk st pars =>
+      refine ⟨by rw [size_setOwnW]; exact hw.store.size, fun cc => ?_⟩
+      show TabWf ((OwnStore.setOwnW ⟨st, pars⟩ n o c.raw).s.tab cc)
+      by_cases hcc : cc = cls k
+      · subst hcc
+        rw [show ((OwnStore.setOwnW ⟨st, pars⟩ n o c.raw).s.tab (cls k)) =
+            ⟨(st.tab (cls k)).hdr, ((st.tab (cls k)).fld.write (oaddr n o) c.raw),
+              (st.tab (cls k)).next, (st.tab (cls k)).freeHead⟩ from ?_]
+        · exact tabWf_fld (hw.store.tabs (cls k)) _
+        · show (st.modifyTab (cls k) _).tab (cls k) = _
+          rw [tab_modifyTab_self st (cls k) hsize _]
+          cases st.tab (cls k)
+          rfl
+      · rw [tab_setOwnW_other ⟨st, pars⟩ n o c.raw cc hcc]
+        exact hw.store.tabs cc
+  · rw [size_pars_setPar, pars_setOwnW]; exact hw.size
+  · rw [halive] at hx
+    -- The field that was written, or another one.
+    by_cases hsame : cls k' = cls k ∧ oaddr x o' = oaddr n o
+    · -- The written field: it holds `c`, which is alive and whose back-pointer names the field.
+      obtain ⟨hcl, haddr⟩ := hsame
+      have hcode : ownerCode x o' = ownerCode n o := code_eq_of_addr hcl haddr
+      obtain ⟨hk, hraw, hidx⟩ := owner_unique hx hn hcode
+      have hkk : k' = k := kindIdx_inj hk
+      subst hkk
+      have hoo : x = n := by
+        cases x
+        cases n
+        simp only [Ptr.mk.injEq]
+        exact hraw
+      have hoo' : o' = o := oindex_inj hidx
+      subst hoo
+      subst hoo'
+      have hsizec' : cls (target o') < (u.setOwnW x o' c.raw).pars.size := by
+        rw [pars_setOwnW]; exact hsizec
+      refine Or.inr ⟨?_, ?_⟩
+      · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw hsize, halive]
+        exact hc
+      · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw hsize]
+        exact parW_setPar_self (u.setOwnW x o' c.raw) (target o') c _ hsizec'
+    · -- Another field: its word is untouched, and so is its child's back-pointer.
+      have hne : cls k' ≠ cls k ∨ oaddr x o' ≠ oaddr n o := by
+        by_cases hcl : cls k' = cls k
+        · exact Or.inr (fun e => hsame ⟨hcl, e⟩)
+        · exact Or.inl hcl
+      rw [ownW_setPar, ownW_setOwnW_other u n o c.raw x o' hsize hne]
+      rcases hw.own x o' hx with hz | ⟨hal, hpar⟩
+      · exact Or.inl hz
+      refine Or.inr ⟨by rw [halive]; exact hal, ?_⟩
+      -- The child's back-pointer moved only for `c`, and `c` had none.
+      have hsizec' : cls (target o) < (u.setOwnW n o c.raw).pars.size := by
+        rw [pars_setOwnW]; exact hsizec
+      have hne2 : cls (target o') ≠ cls (target o) ∨
+          slotOf (⟨u.ownW x o'⟩ : Ptr (target o')).raw ≠ slotOf c.raw := by
+        by_cases hcl : cls (target o') = cls (target o)
+        case neg => exact Or.inl hcl
+        case pos =>
+          refine Or.inr (fun hs => ?_)
+          have hsame' : u.parW c = u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) := by
+            unfold parW
+            rw [hcl, hs]
+          rw [hsame', hpar] at hpc
+          exact absurd hpc (by omega)
+      rw [parW_setPar_other (u.setOwnW n o c.raw) (target o) (target o') c.raw
+        (ownerCode n o + 1) _ hsizec' hne2, parW_setOwnW]
+      exact hpar
+
+theorem take_eq {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k}
+    (h : u.s.alive n && u.ownW n o != 0) :
+    u.take n o = (⟨u.ownW n o⟩,
+      (u.setOwnW n o 0).setPar (target o) (u.ownW n o) 0) := by
+  unfold take
+  rw [ite_eq_left h]
+
+theorem take_eq_self {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k}
+    (h : ¬ (u.s.alive n && u.ownW n o != 0)) : u.take n o = (.nil, u) := by
+  unfold take
+  rw [ite_eq_right h]
+
+theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
+    OWf (u.take n o).2 := by
+  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
+  have hsizec : cls (target o) < u.pars.size := by rw [hw.size]; exact cls_lt (target o)
+  by_cases h : u.s.alive n && u.ownW n o != 0
+  case neg => rw [take_eq_self h]; exact hw
+  case pos =>
+  obtain ⟨hn, hwz⟩ := by simpa [Bool.and_eq_true, bne_iff_ne] using h
+  -- What the taken field held is alive, and its back-pointer named the field.
+  obtain ⟨hal, hpar⟩ : u.s.alive (⟨u.ownW n o⟩ : Ptr (target o)) = true ∧
+      u.parW (⟨u.ownW n o⟩ : Ptr (target o)) = ownerCode n o + 1 := by
+    rcases hw.own n o hn with hz | h'
+    · exact absurd hz hwz
+    · exact h'
+  rw [take_eq h]
+  simp only
+  have halive : ∀ {k' : K} (q : Ptr k'),
+      ((u.setOwnW n o 0).setPar (target o) (u.ownW n o) 0).s.alive q = u.s.alive q := by
+    intro k' q
+    rw [alive_setPar, alive_setOwnW u n o 0 q hsize]
+  have hsizec' : cls (target o) < (u.setOwnW n o 0).pars.size := by
+    rw [pars_setOwnW]; exact hsizec
+  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  · rw [s_setPar]
+    cases u with
+    | mk st pars =>
+      refine ⟨by rw [size_setOwnW]; exact hw.store.size, fun cc => ?_⟩
+      show TabWf ((OwnStore.setOwnW ⟨st, pars⟩ n o 0).s.tab cc)
+      by_cases hcc : cc = cls k
+      · subst hcc
+        rw [show ((OwnStore.setOwnW ⟨st, pars⟩ n o 0).s.tab (cls k)) =
+            ⟨(st.tab (cls k)).hdr, ((st.tab (cls k)).fld.write (oaddr n o) 0),
+              (st.tab (cls k)).next, (st.tab (cls k)).freeHead⟩ from ?_]
+        · exact tabWf_fld (hw.store.tabs (cls k)) _
+        · show (st.modifyTab (cls k) _).tab (cls k) = _
+          rw [tab_modifyTab_self st (cls k) hsize _]
+          cases st.tab (cls k)
+          rfl
+      · rw [tab_setOwnW_other ⟨st, pars⟩ n o 0 cc hcc]
+        exact hw.store.tabs cc
+  · rw [size_pars_setPar, pars_setOwnW]; exact hw.size
+  · rw [halive] at hx
+    by_cases hsame : cls k' = cls k ∧ oaddr x o' = oaddr n o
+    · -- The emptied field reads `0`.
+      obtain ⟨hcl, haddr⟩ := hsame
+      have hcode : ownerCode x o' = ownerCode n o := code_eq_of_addr hcl haddr
+      obtain ⟨hk, hraw, hidx⟩ := owner_unique hx hn hcode
+      have hkk : k' = k := kindIdx_inj hk
+      subst hkk
+      have hoo : x = n := by
+        cases x
+        cases n
+        simp only [Ptr.mk.injEq]
+        exact hraw
+      have hoo' : o' = o := oindex_inj hidx
+      subst hoo
+      subst hoo'
+      exact Or.inl (by rw [ownW_setPar, ownW_setOwnW_self u x o' 0 hsize])
+    · -- Another field: its word stands, and its child's back-pointer is not the one cleared.
+      have hne : cls k' ≠ cls k ∨ oaddr x o' ≠ oaddr n o := by
+        by_cases hcl : cls k' = cls k
+        · exact Or.inr (fun e => hsame ⟨hcl, e⟩)
+        · exact Or.inl hcl
+      rw [ownW_setPar, ownW_setOwnW_other u n o 0 x o' hsize hne]
+      rcases hw.own x o' hx with hz | ⟨hal', hpar'⟩
+      · exact Or.inl hz
+      refine Or.inr ⟨by rw [halive]; exact hal', ?_⟩
+      have hne2 : cls (target o') ≠ cls (target o) ∨
+          slotOf (⟨u.ownW x o'⟩ : Ptr (target o')).raw ≠ slotOf (u.ownW n o) := by
+        by_cases hcl : cls (target o') = cls (target o)
+        case neg => exact Or.inl hcl
+        case pos =>
+          refine Or.inr (fun hs => ?_)
+          -- Both children are live at one slot of one class, so they are one object, and then
+          -- the two codes in its back-pointer agree, so the two fields are one field.
+          have hsame' : u.parW (⟨u.ownW n o⟩ : Ptr (target o)) =
+              u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) := by
+            unfold parW
+            rw [hcl, hs]
+          rw [hpar, hpar'] at hsame'
+          have hcode : ownerCode n o = ownerCode x o' := by omega
+          obtain ⟨hk, hraw, hidx⟩ := owner_unique hn hx hcode
+          have hkk : k = k' := kindIdx_inj hk
+          subst hkk
+          exact hsame ⟨rfl, by unfold oaddr; rw [hraw, hidx]⟩
+      rw [parW_setPar_other (u.setOwnW n o 0) (target o) (target o') (u.ownW n o) 0 _
+        hsizec' hne2, parW_setOwnW]
+      exact hpar'
+
 end OwnStore
 
 end MemPrim

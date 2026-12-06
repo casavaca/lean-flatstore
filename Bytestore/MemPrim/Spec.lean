@@ -240,6 +240,34 @@ theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     simp
   rw [hread, (codec f).decN_encN]
 
+/-- What a data write leaves alone, as a read of the field memory: every address outside the
+field's own words, in any class. The ownership layer frames its own words on this. -/
+theorem read_fld_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) (c j : Nat)
+    (hsize : cls k < st.tabs.size)
+    (hj : c ≠ cls k ∨ ¬ (off (slotWidth k) p.raw (index f) ≤ j ∧
+      j < off (slotWidth k) p.raw (index f) + (codec f).words)) :
+    ((st.set p f v).tab c).fld.read j = (st.tab c).fld.read j := by
+  unfold Store.set
+  by_cases hp : st.alive p = true
+  case neg => rw [ite_eq_right hp]
+  case pos =>
+    rw [ite_eq_left hp]
+    by_cases hc : c = cls k
+    case neg => rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+    case pos =>
+      subst hc
+      rw [tab_modifyTab_self st (cls k) hsize _]
+      have hjj : ¬ (off (slotWidth k) p.raw (index f) ≤ j ∧
+          j < off (slotWidth k) p.raw (index f) + (codec f).words) := by
+        rcases hj with h | h
+        · exact absurd rfl h
+        · exact h
+      show ((writeFieldIn (Res.reserve (st.tab (cls k)).fld (slotEnd (slotWidth k) p.raw))
+        (slotBase (slotWidth k) p.raw + index f) f v _).release).read j = _
+      rw [read_writeFieldIn_other (Res.reserve (st.tab (cls k)).fld
+        (slotEnd (slotWidth k) p.raw)) (slotBase (slotWidth k) p.raw + index f) f v
+        (fit_of_index f (Nat.le_refl _)) hjj, Mem.Res.release_reserve]
+
 /-- Writing one location leaves every other location unchanged.
 
 A location is a kind, a pointer and a field index, as `Schema.loc` says. The two accesses touch
@@ -389,18 +417,31 @@ theorem tabWf_empty : TabWf Table.empty := by
   rw [hz s] at h
   exact absurd h (by simp)
 
-theorem wf_empty : Wf (Store.empty (K := K)) := by
-  refine ⟨by simp [Store.empty, numCls], fun c => ?_⟩
+/-- Every class of the empty store has the empty table. -/
+theorem tab_empty (c : Nat) : (Store.empty (K := K)).tab c = Table.empty := by
   unfold Store.tab Store.empty
   by_cases hc : c < numCls
   · simp only
     rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
       Array.getElem?_eq_getElem (by simpa using hc), Array.getElem_replicate]
-    exact tabWf_empty
+    rfl
   · simp only
     rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
       Array.getElem?_eq_none (by simp; omega)]
-    exact tabWf_empty
+    rfl
+
+theorem wf_empty : Wf (Store.empty (K := K)) := by
+  refine ⟨by simp [Store.empty, numCls], fun c => ?_⟩
+  rw [tab_empty c]
+  exact tabWf_empty
+
+/-- Nothing is alive in the empty store. -/
+theorem alive_empty {k : K} (x : Ptr k) : (Store.empty (K := K)).alive x = false := by
+  rw [← Bool.not_eq_true]
+  intro ha
+  rw [alive_iff, tab_empty (cls k),
+    show Table.empty.hdr.read (slotOf x.raw) = 0 from Mem.read_empty _] at ha
+  exact absurd ha.symm (by unfold mkHdr; omega)
 
 /-- A live slot is a slot in use: a slot never used holds a zero header, which is not alive. -/
 theorem slot_lt_next {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd r = true) :
@@ -985,6 +1026,65 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
           (s' := claimSlot (st.tab (cls k))) (b := index f') (n := (codec f').words) hwlt hfitf h1 h2
       exact hs he
     rw [hreadeq]
+
+/-! ## What `alloc` and `free` leave alone, word by word
+
+The ownership layer frames its own words on these: `alloc` writes inside the slot it claimed,
+`free` writes a header and nothing else.
+-/
+
+/-- `free` writes no field word. -/
+theorem fld_free (st : Store K) {k : K} (p : Ptr k) (c : Nat)
+    (hsize : cls k < st.tabs.size) : ((st.free p).tab c).fld = (st.tab c).fld := by
+  unfold Store.free
+  by_cases hp : st.alive p = true
+  case neg => rw [ite_eq_right hp]
+  case pos =>
+    rw [ite_eq_left hp]
+    by_cases hc : c = cls k
+    · subst hc
+      rw [tab_modifyTab_self st (cls k) hsize _]
+      unfold freeAt
+      cases st.tab (cls k)
+      dsimp only
+      split <;> rfl
+    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+
+/-- `alloc` writes only inside the slot it claimed. -/
+theorem read_fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
+    (c j : Nat)
+    (hj : c ≠ cls k ∨ ¬ (slotBase (slotWidth k) ((st.alloc k init).1).raw ≤ j ∧
+      j < slotEnd (slotWidth k) ((st.alloc k init).1).raw)) :
+    (((st.alloc k init).2).tab c).fld.read j = (st.tab c).fld.read j := by
+  have hsize : cls k < st.tabs.size := by rw [hw.size]; exact cls_lt k
+  rw [tab_alloc st k init hsize c]
+  by_cases hc : c = cls k
+  case neg => rw [ite_eq_right hc]
+  case pos =>
+    subst hc
+    rw [ite_eq_left rfl]
+    have hjj : ¬ (slotBase (slotWidth k) ((st.alloc k init).1).raw ≤ j ∧
+        j < slotEnd (slotWidth k) ((st.alloc k init).1).raw) := by
+      rcases hj with h | h
+      · exact absurd rfl h
+      · exact h
+    have hraw : ((st.alloc k init).1).raw =
+        mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k))) := by
+      rw [fst_alloc st k init hsize, claim_eq (st.tab (cls k)) (kindIdx k)]
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.tabs (cls k))
+    have hgle : claimGen (st.tab (cls k)) ≤ maxGen := by unfold claimGen; omega
+    rw [hraw, slotBase, slotEnd, slotBase, slotOf_mkRaw _ hgle] at hjj
+    unfold allocTab
+    rw [claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [read_initFieldsIn_other (slotWidth k)
+      (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k)))) init (Nat.le_refl _)
+      (Nat.le_refl _) (fields k) j (fun f hf => ?_) _, Mem.Res.release_reserve]
+    -- A field of the claimed slot is inside that slot, which `j` is outside.
+    intro ⟨h1, h2⟩
+    have hfit := index_fit (K := K) f
+    unfold off slotBase at h1 h2
+    rw [slotOf_mkRaw _ hgle] at h1 h2
+    omega
 
 /-! ## A freed pointer stays dead
 
