@@ -19,7 +19,7 @@ done
 
 if [ "${1-}" = cbmc ]; then
   cbmc=${CBMC-cbmc}
-  for f in verify_read64 verify_write64; do
+  for f in verify_read64 verify_read64n verify_read64n_big verify_write64; do
     echo "cbmc $f:"
     "$cbmc" --bounds-check --pointer-check --conversion-check --unsigned-overflow-check \
       --unwind 30 -I c/verify/stub --function "$f" c/verify/harness.c | tail -2

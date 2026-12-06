@@ -11,6 +11,7 @@
  */
 
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 
@@ -37,6 +38,34 @@ void verify_read64(void) {
     uint64_t o;
     __CPROVER_assume(a.size <= N);
     assert(bytestore_read64(&a, o) == spec_read(&a, o));
+}
+
+/* The word-index read: `readN b (i * 8)` for a scalar index that fits, and `0` for an index that
+ * is past the end or is a bignum. The spec is stated on the byte offset as a `uint64_t` product
+ * that CBMC checks for overflow, so the harness itself cannot hide a wrap. */
+void verify_read64n(void) {
+    sarray a;
+    size_t w;
+    __CPROVER_assume(a.size <= N);
+    /* A scalar index: the tagged representation of `w`. */
+    __CPROVER_assume(w <= SIZE_MAX >> 1);
+    sarray *i = (sarray *)(void *)((w << 1) | 1);
+    uint64_t got = bytestore_read64n(&a, i);
+    if (w > (size_t)a.size / 8) {
+        assert(got == 0);
+    } else {
+        assert(got == spec_read(&a, (uint64_t)w * 8));
+    }
+}
+
+/* A bignum index - anything the runtime does not tag - reads `0`: it is past the end of any
+ * array, since an array holds at most `SIZE_MAX` bytes. */
+void verify_read64n_big(void) {
+    sarray a;
+    size_t p;
+    __CPROVER_assume(a.size <= N);
+    __CPROVER_assume((p & 1) == 0);
+    assert(bytestore_read64n(&a, (sarray *)(void *)p) == 0);
 }
 
 void verify_write64(void) {

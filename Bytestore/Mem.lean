@@ -231,6 +231,15 @@ Word `i` occupies bytes `[8i, 8i+8)`. Indices are `UInt64`; every index used is 
 @[inline] def capW (b : ByteArray) : Nat := b.size / 8
 
 @[inline] def rdW (b : @& ByteArray) (i : UInt64) : UInt64 := read64 b (i * 8)
+
+/-- `readN` at a word index, which is where a load of word `i` goes.
+
+The byte offset is `i * 8` as a `Nat`, so the definition is exact for every `i`; at run time
+`c/mem.c` compares the index in words before scaling it, so neither the multiplication nor a
+conversion can wrap. This is what a read of a `Mem` calls: the word index arrives as the `Nat` it
+already is, and nothing is converted on the way. -/
+@[extern "bytestore_read64n"]
+def read64n (b : @& ByteArray) (i : @& Nat) : UInt64 := readN b (i * 8)
 @[inline] def wrW (b : ByteArray) (i : UInt64) (w : UInt64) : ByteArray := write64 b (i * 8) w
 
 /-- Grow to at least `n` words, in steps of at least 512 words (one `zeroPage`). Only the bytes of

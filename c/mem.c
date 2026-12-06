@@ -20,18 +20,40 @@
 #include <string.h>
 #include <stdint.h>
 
-/* The Lean definition assembles eight bytes in little-endian order, reading `0` past the end. */
-LEAN_EXPORT uint64_t bytestore_read64(b_lean_obj_arg a, uint64_t o) {
-    size_t size = lean_sarray_size(a);
+/* The eight bytes at `o`, little-endian, reading `0` past the end: what the Lean definition of
+ * `readN` says. The bounds are compared through the distance to the end, never as `o + 8`, so no
+ * addition of an offset can overflow. */
+static inline uint64_t read64_at(const uint8_t *p, size_t size, uint64_t o) {
     uint8_t b[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     if (o <= (uint64_t)size && (uint64_t)size - o >= 8) {
-        memcpy(b, lean_sarray_cptr(a) + (size_t)o, 8);
+        memcpy(b, p + (size_t)o, 8);
     } else if (o < (uint64_t)size) {
-        memcpy(b, lean_sarray_cptr(a) + (size_t)o, (size_t)((uint64_t)size - o));
+        memcpy(b, p + (size_t)o, (size_t)((uint64_t)size - o));
     }
     return (uint64_t)b[0] | ((uint64_t)b[1] << 8) | ((uint64_t)b[2] << 16) |
            ((uint64_t)b[3] << 24) | ((uint64_t)b[4] << 32) | ((uint64_t)b[5] << 40) |
            ((uint64_t)b[6] << 48) | ((uint64_t)b[7] << 56);
+}
+
+/* `readN` at a byte offset. */
+LEAN_EXPORT uint64_t bytestore_read64(b_lean_obj_arg a, uint64_t o) {
+    return read64_at(lean_sarray_cptr(a), lean_sarray_size(a), o);
+}
+
+/* `readN b (i * 8)`, with the word index as a Lean `Nat`.
+ *
+ * The byte offset is computed here rather than in Lean, because `i * 8` in a machine word wraps
+ * at an address of `2^61` and the conversion of a `Nat` to a word truncates at `2^64`: either
+ * would make a load at a huge address land on another word of the array. Here the index is
+ * compared in words before it is scaled, so no multiplication can overflow, and a word index that
+ * does not even fit a `size_t` - a Lean bignum - is past the end by definition. Both answer `0`,
+ * which is what `readN` says, since the array holds only words that were written. */
+LEAN_EXPORT uint64_t bytestore_read64n(b_lean_obj_arg a, b_lean_obj_arg i) {
+    if (!lean_is_scalar(i)) return 0;
+    size_t w = lean_unbox(i);
+    size_t size = lean_sarray_size(a);
+    if (w > size / 8) return 0;
+    return read64_at(lean_sarray_cptr(a), size, (uint64_t)(w * 8));
 }
 
 /* The Lean definition writes each byte with `set!`, which leaves an out-of-range index alone, so

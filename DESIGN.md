@@ -40,10 +40,30 @@ trusted surface**: that these five compute what their definitions say, as long a
 word and an address fits the address space. Above them the library is ordinary verified Lean —
 every address, every header, every free-list link is `Nat` arithmetic the kernel checks.
 
-`Mem.write` aborts the process at an address of `2^43` or more (`64 TiB` of words) or a value of
-`2^63` or more. Both are out-of-memory aborts, handled the way Lean's own runtime handles an array
-capacity it cannot represent (`lean_internal_panic_out_of_memory`): the program stops, and never
-reads back a value the logic disagrees with.
+**Addresses.** `Mem.addrLimit` is `2^43` words, `64 TiB`, and it bounds every primitive:
+
+- `write` and `writeU64` **abort** the process at an address of `addrLimit` or more, and `write`
+  also aborts at a value of `2^63` or more. Both are out-of-memory aborts, handled the way Lean's
+  own runtime handles an array capacity it cannot represent
+  (`lean_internal_panic_out_of_memory`): the program stops, and never reads back a value the logic
+  disagrees with.
+- `read` and `readU64` **answer `0`** past the end of the array, and an address too large to be
+  one is past the end. They have to: the byte offset of word `i` is `i * 8`, which in a machine
+  word wraps at an address of `2^61` and is truncated by a conversion at `2^64`, and the load
+  would then land on another word of the array. Answering `0` is what the logic says, because an
+  array holds only words that were written and the writes abort at `addrLimit`.
+
+  The test is in `c/mem.c`, in `bytestore_read64n`, which takes the word index as the Lean `Nat` it
+  already is — nothing is converted on the Lean side — compares it against the array's size *in
+  words* before scaling it, and treats an index too large to be a machine word (a Lean bignum) as
+  past the end. So no multiplication and no conversion can wrap, and the compiled read needs no
+  test of its own. `Test/Wrap.lean` checks this in the logic and in the compiled program, and
+  `c/verify/harness.c` has two CBMC harnesses for it, one for a scalar index and one for a bignum.
+
+Below the limit there is nothing else to reason about: `c/mem.c` compares `o <= size && size - o >= 8`
+rather than `o + 8 <= size`, so no addition of an offset can overflow either. A load past the end
+reads `0` and a store that does not fit entirely leaves the array alone, which is what the Lean
+definitions of `readN` and `writeN` say.
 
 Also trusted, as for any Lean program: the kernel, the compiler, the runtime, and `c/mem.c`, whose
 load and store CBMC checks against their Lean definitions for every input (see below).
@@ -83,7 +103,7 @@ Because of the seal, the laws depend on `Classical.choice`, with `propext` and `
 ```
 bytestore/
 ├── c/
-│   ├── mem.c                  64-bit load and store on a ByteArray, and the capacity abort
+│   ├── mem.c                  the 64-bit loads and store, and the capacity abort
 │   └── verify/                CBMC harnesses and the sanitizer test for mem.c
 ├── Bytestore.lean
 ├── Bytestore/

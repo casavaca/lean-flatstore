@@ -15,8 +15,9 @@ because the memory underneath it is a growable byte array at run time.
 What is trusted is **five functions**, and nothing else: `empty`, `read`, `write`, `readU64` and
 `writeU64` on a memory, in `Bytestore/MemPrim/Mem.lean`. Everything above them — every address,
 every header word, every free-list link — is `Nat` arithmetic the kernel checks. `DESIGN.md` says
-exactly what is trusted about the five, and `abortcheck` is the test that the two aborts they
-promise really stop the process.
+exactly what is trusted about the five, including how each one treats an address too large for a
+machine word: the writes abort, the reads answer `0`. `abortcheck` and `Test/Wrap.lean` are the
+tests for those two halves, and CBMC covers the C that decides it.
 
 ## Usage
 
@@ -287,7 +288,7 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 ## Layout
 
 ```
-c/mem.c                       the 64-bit load and store, and the out-of-memory abort
+c/mem.c                       the 64-bit loads and store, and the out-of-memory abort
 c/verify/                     the CBMC harnesses and the sanitizer test
 Bytestore/Sealed.lean         the seal that keeps a memory's contents out of a program's reach
 Bytestore/Mem.lean            what the primitives call: words in a ByteArray, growth
@@ -314,6 +315,7 @@ Test/GenDiff.lean             the generated store against the model
 Test/OwnGenDiff.lean          the generated owning store against the ownership model
 Test/Sealed.lean              what a program cannot do to a memory, and where the seal has to be
 Test/AbortCheck.lean          that the two aborts of `Mem.write` really stop the process
+Test/Wrap.lean                that an address too large for a word reads 0, not another word
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
 Bench/Hand.lean               the same workloads by hand on two byte arrays, and words with no slots
 Bench/Bench.lean              the driver: one variant per process, timed per phase

@@ -56,7 +56,13 @@ private noncomputable def Mem.ofFun (f : Nat → Nat) : Mem := ⟨Sealed.wrap f�
 
 namespace Mem
 
-/-- The largest address the words of a memory can have at run time: `2^43` words is `64 TiB`. -/
+/-- The largest address the words of a memory can have at run time: `2^43` words is `64 TiB`.
+
+It bounds reads as well as writes, and it has to. The byte offset of word `i` is `i * 8` in a
+machine word, so an address of `2^61` or more wraps and an address of `2^64` or more is truncated
+by the conversion — either way a read would land on some *other* word of the array. A read at or
+above the limit answers `0` instead, which is what the logic says: a run that has not aborted has
+written nothing there, because `write` and `writeU64` abort at this address. -/
 def addrLimit : Nat := 8796093022208
 
 /-- The value at or above which a word can no longer hold the value. -/
@@ -69,11 +75,11 @@ private unsafe def emptyImpl : Mem := unsafeCast ByteArray.empty
 
 instance : Inhabited Mem := ⟨empty⟩
 
-@[inline] private unsafe def readImpl (m : Mem) (i : Nat) : Nat :=
-  (rdW (unsafeCast m) i.toUInt64).toNat
+@[inline] private unsafe def readImpl (m : @& Mem) (i : Nat) : Nat :=
+  (read64n (unsafeCast m) i).toNat
 
 /-- The value at address `i`. -/
-@[implemented_by readImpl] def read (m : Mem) (i : Nat) : Nat := m.toFun i
+@[implemented_by readImpl] def read (m : @& Mem) (i : Nat) : Nat := m.toFun i
 
 @[inline] private unsafe def writeImpl (m : Mem) (i v : Nat) : Mem :=
   if i ≥ addrLimit || v ≥ valLimit then abortOutOfMemory ()
@@ -83,10 +89,11 @@ instance : Inhabited Mem := ⟨empty⟩
 @[implemented_by writeImpl] def write (m : Mem) (i v : Nat) : Mem :=
   ofFun fun j => if j = i then v else m.toFun j
 
-@[inline] private unsafe def readU64Impl (m : Mem) (i : Nat) : UInt64 := rdW (unsafeCast m) i.toUInt64
+@[inline] private unsafe def readU64Impl (m : @& Mem) (i : Nat) : UInt64 :=
+  read64n (unsafeCast m) i
 
 /-- The value at address `i` as a word. -/
-@[implemented_by readU64Impl] def readU64 (m : Mem) (i : Nat) : UInt64 := (m.toFun i).toUInt64
+@[implemented_by readU64Impl] def readU64 (m : @& Mem) (i : Nat) : UInt64 := (m.toFun i).toUInt64
 
 @[inline] private unsafe def writeU64Impl (m : Mem) (i : Nat) (w : UInt64) : Mem :=
   if i ≥ addrLimit then abortOutOfMemory ()

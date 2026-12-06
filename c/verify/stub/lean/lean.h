@@ -31,6 +31,12 @@ typedef sarray *lean_obj_res;
 #define LEAN_EXPORT
 
 static inline size_t lean_sarray_size(sarray *a) { return a->size; }
+
+/* A Lean `Nat` is a tagged scalar when it is small and a pointer to a bignum otherwise. The stub
+ * models that with the same tag bit the runtime uses, so that the word-index read can be checked
+ * on both kinds of argument. */
+static inline int lean_is_scalar(sarray *o) { return ((size_t)(void *)o & 1) == 1; }
+static inline size_t lean_unbox(sarray *o) { return (size_t)(void *)o >> 1; }
 static inline uint8_t *lean_sarray_cptr(sarray *a) { return a->data; }
 static inline sarray *lean_sarray_ensure_exclusive(sarray *a) { return a; }
 __attribute__((noreturn)) static inline void lean_internal_panic_out_of_memory(void) { abort(); }

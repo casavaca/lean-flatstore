@@ -22,7 +22,7 @@ lean_lib Bench
 target «mem.o» pkg : FilePath := do
   let src ← inputTextFile <| pkg.dir / "c" / "mem.c"
   let oFile := pkg.buildDir / "c" / "mem.o"
-  buildO oFile src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC"] "cc"
+  buildO oFile src #["-I", (← getLeanIncludeDir).toString] #["-O2", "-DNDEBUG", "-fPIC"] "cc"
 
 extern_lib «bytestore-c» pkg := do
   let o ← fetch <| pkg.target ``«mem.o»
