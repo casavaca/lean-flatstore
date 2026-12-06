@@ -64,26 +64,32 @@ generation. A pointer whose slot was never used reads a zero header, which is no
 @[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
   aliveRaw (st.tab (cls k)) (kindIdx k) p.raw
 
-/-- The address of word `j` of the slot of `r`, in a table of slot width `w`. -/
-@[inline] def off (w r j : Nat) : Nat := slotOf r * w + j
+/-- The address of the first word of the slot of `r` in a table of slot width `w`.
+
+Every address in that slot is this plus a field's index, so a run of field accesses computes it
+once rather than once per field: that is a shift and a multiply saved per field. -/
+@[inline] def slotBase (w r : Nat) : Nat := slotOf r * w
+
+/-- The address of word `j` of the slot of `r`. -/
+@[inline] def off (w r j : Nat) : Nat := slotBase w r + j
 
 /-- The words of field `f` of the object `r`, as the memory holds them.
 
 The words are the codec's `Nat` words, not its `UInt64` words: a pointer field holds a whole `Nat`
 and so reads back the pointer that was written, whatever its size, which is what lets the laws
 below hold with no bound on a field's value. -/
-@[inline] def readF (t : Table) (w r : Nat) {k : K} (f : Field k) : Fin (codec f).words → Nat :=
-  fun i => t.fld.read (off w r (index f + i))
+@[inline] def readF (t : Table) (base : Nat) {k : K} (f : Field k) : Fin (codec f).words → Nat :=
+  fun i => t.fld.read (base + (index f + i))
 
 /-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
 @[inline] def Store.get (st : Store K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotWidth k) p.raw f)
+  if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
   else dflt f
 
 /-- `get` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (_h : st.alive p) : Ty f :=
-  (codec f).decN (readF (st.tab (cls k)) (slotWidth k) p.raw f)
+  (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
 
 /-! ## Writing -/
 
@@ -121,13 +127,12 @@ single write, with no loop and no closure. -/
 
 /-- The address of the word after the slot of `r` in a table of slot width `w`: what a write to
 any of that slot's fields needs room for. -/
-@[inline] def slotEnd (w r : Nat) : Nat := slotOf r * w + w
+@[inline] def slotEnd (w r : Nat) : Nat := slotBase w r + w
 
-/-- Writing one field of the slot of `r` stays inside that slot. -/
-theorem fit_of_index {w r : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ w) :
-    off w r (index f) + (codec f).words ≤ slotEnd w r := by
+/-- Writing one field of a slot stays inside that slot, wherever the slot starts. -/
+theorem fit_of_index {base w : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ w) :
+    base + index f + (codec f).words ≤ base + w := by
   have h := index_fit (K := K) f
-  unfold off slotEnd
   omega
 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
@@ -137,7 +142,7 @@ theorem fit_of_index {w r : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ w) 
       match t with
       | ⟨hdr, fld, next, head⟩ =>
         ⟨hdr, (writeFieldIn (Res.reserve fld (slotEnd (slotWidth k) p.raw))
-          (off (slotWidth k) p.raw (index f)) f v
+          (slotBase (slotWidth k) p.raw + index f) f v
           (fit_of_index f (Nat.le_refl _))).release, next, head⟩
   else st
 
@@ -164,13 +169,13 @@ passes the schema's dictionary along and calls `init` through `lean_apply_1`, bo
 freeing it again once per field. It works on the memory rather than on the table, so the table is
 not rebuilt once per field, and on a reserved block, so the room for the slot is made once rather
 than once per word. -/
-@[specialize] def initFieldsIn {n : Nat} (r : Res n) (w rr : Nat) {k : K}
-    (init : (f : Field k) → Ty f) (hw : slotWidth k ≤ w) (hn : slotEnd w rr ≤ n) :
+@[specialize] def initFieldsIn {n : Nat} (r : Res n) (base w : Nat) {k : K}
+    (init : (f : Field k) → Ty f) (hw : slotWidth k ≤ w) (hn : base + w ≤ n) :
     List (Field k) → Res n
   | [] => r
   | f :: fs =>
-    initFieldsIn (writeFieldIn r (off w rr (index f)) f (init f)
-      (Nat.le_trans (fit_of_index f hw) hn)) w rr init hw hn fs
+    initFieldsIn (writeFieldIn r (base + index f) f (init f)
+      (Nat.le_trans (fit_of_index f hw) hn)) base w init hw hn fs
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
@@ -184,8 +189,8 @@ than once per word. -/
       | (r, ⟨hdr, fld, next, head⟩) =>
         (⟨r⟩, ⟨tabs.set! (cls k)
           ⟨hdr, (initFieldsIn (K := K) (Res.reserve fld (slotEnd (slotWidth k) r))
-            (slotWidth k) r init (Nat.le_refl _) (Nat.le_refl _) (fields k)).release,
-            next, head⟩⟩)
+            (slotBase (slotWidth k) r) (slotWidth k) init (Nat.le_refl _) (Nat.le_refl _)
+            (fields k)).release, next, head⟩⟩)
 
 /-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
 at its last generation is retired instead and stays off the list. -/
