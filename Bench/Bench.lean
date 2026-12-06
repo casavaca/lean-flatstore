@@ -1,6 +1,7 @@
 import Bench.Workload
 import Bench.MemRing
 import Bench.MemOwnRing
+import Bench.MemRing32
 import Bench.Hand
 import Test.OwnGraph
 
@@ -48,6 +49,24 @@ readings around the call. -/
     IO (MemPrim.Store Kind) := pure (bumpMemDirect s ns)
 @[noinline] def runSumMemDirect (s : @& MemPrim.Store Kind) (ns : @& Array Node) : IO UInt64 :=
   pure (sumMemDirect s ns)
+
+@[noinline] def runBuild32 (n : Nat) : IO (Array Node × MemPrim.Store32 Kind) :=
+  pure (build32 n)
+@[noinline] def runBump32 (s : MemPrim.Store32 Kind) (ns : Array Node) :
+    IO (MemPrim.Store32 Kind) := pure (bumpAll32 s ns)
+@[noinline] def runSum32 (s : @& MemPrim.Store32 Kind) (ns : @& Array Node) : IO UInt64 :=
+  pure (sumAll32 s ns)
+
+@[noinline] def runBuild32G (n : Nat) : IO (Array Node × MemPrim.Store32 Kind) :=
+  pure (build32G n)
+
+@[noinline] def runBump32S (s : MemPrim.Store32 Kind) (ns : Array Node) :
+    IO (MemPrim.Store32 Kind) := pure (bumpAll32S s ns)
+
+@[noinline] def runBuild32U (n : Nat) : IO (Array Node × MemPrim.Store32 Kind) :=
+  pure (build32U n)
+@[noinline] def runBump32U (s : MemPrim.Store32 Kind) (ns : Array Node) :
+    IO (MemPrim.Store32 Kind) := pure (bumpAll32U s ns)
 
 @[noinline] def runBuildMemOwn (n : Nat) : IO (Array ONode × MemPrim.OwnMap OKind) :=
   pure (buildMemOwn n)
@@ -109,6 +128,46 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let s ← runBumpSM s ns
     let t2 ← IO.monoNanosNow
     let r ← runSumSM s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "mem32g" =>
+    let (ns, s) ← runBuild32G n
+    let t1 ← IO.monoNanosNow
+    let s ← runBump32S s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSum32 s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "mem32s" =>
+    let (ns, s) ← runBuild32 n
+    let t1 ← IO.monoNanosNow
+    let s ← runBump32S s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSum32 s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "mem32u" =>
+    let (ns, s) ← runBuild32U n
+    let t1 ← IO.monoNanosNow
+    let s ← runBump32U s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSum32 s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "mem32" =>
+    let (ns, s) ← runBuild32 n
+    let t1 ← IO.monoNanosNow
+    let s ← runBump32 s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSum32 s ns
     let t3 ← IO.monoNanosNow
     release s ns
     let t4 ← IO.monoNanosNow
