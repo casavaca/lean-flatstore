@@ -67,9 +67,9 @@ instance : OwnSchema OKind where
   kindIdx | .node => 0 | .edge => 1
   kindIdx_lt k := by cases k <;> decide
   kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
-  cls | .node => classOf 2 | .edge => classOf 3
+  cls | .node => 1 | .edge => 2
   cls_lt k := by cases k <;> decide
-  slotWidth | .node => classWidth (classOf 2) | .edge => classWidth (classOf 3)
+  slotWidth | .node => 2 | .edge => 3
   slotWidth_lt k := by cases k <;> decide
   slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
   index := oIndex

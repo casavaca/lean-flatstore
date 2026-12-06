@@ -11,9 +11,9 @@ instance : Schema K1 where
   kindIdx _ := 0
   kindIdx_lt _ := by decide
   kindIdx_inj {k k'} _ := by cases k <;> cases k' <;> rfl
-  cls _ := classOf 2
+  cls _ := 1
   cls_lt _ := by decide
-  slotWidth _ := classWidth (classOf 2)
+  slotWidth _ := 2
   slotWidth_lt _ := by decide
   slotWidth_cls _ := rfl
   index {k} f := match k, f with | .a, f => f.val

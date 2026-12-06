@@ -55,9 +55,13 @@ instance : Schema Kind where
   kindIdx | .node => 0 | .edge => 1
   kindIdx_lt k := by cases k <;> decide
   kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
-  cls | .node => classOf 2 | .edge => classOf 3
+  -- Literals, not `classOf 2`: a closed term like that is evaluated once at run time and cached
+  -- in a `lean_obj_once` cell, and a width that arrives that way makes `slot * width` a generic
+  -- multiply with an overflow check instead of a multiply by a constant. `slot_schema` emits the
+  -- numbers the same way.
+  cls | .node => 1 | .edge => 2
   cls_lt k := by cases k <;> decide
-  slotWidth | .node => classWidth (classOf 2) | .edge => classWidth (classOf 3)
+  slotWidth | .node => 2 | .edge => 3
   slotWidth_lt k := by cases k <;> decide
   slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
   index := kIndex

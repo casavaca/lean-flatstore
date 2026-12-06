@@ -91,12 +91,19 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
   for (spec, i) in specs.toList.zipIdx do
     let kindPat := mkIdent (schema ++ spec.name)
     let n := Syntax.mkNumLit (toString i)
-    let sz := Syntax.mkNumLit (toString spec.size)
     kindIdxArms := kindIdxArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => $n))
+    -- The class and its width are worked out **here**, by calling the same functions the
+    -- definitions use, and emitted as numerals. A `classOf $sz` in the instance is a closed term
+    -- the compiler evaluates once at run time and caches in a `lean_obj_once` cell, and a width
+    -- that arrives that way makes `slot * width` a generic multiply with an overflow check
+    -- instead of a multiply by a constant.
+    let c := classOf spec.size
+    let clsLit := Syntax.mkNumLit (toString c)
+    let widthLit := Syntax.mkNumLit (toString (classWidth c))
     clsArms := clsArms.push (← `(Lean.Parser.Term.matchAltExpr|
-      | $kindPat:ident => classOf $sz))
+      | $kindPat:ident => $clsLit))
     widthArms := widthArms.push (← `(Lean.Parser.Term.matchAltExpr|
-      | $kindPat:ident => classWidth (classOf $sz)))
+      | $kindPat:ident => $widthLit))
   -- The field list of each kind.
   let mut fieldsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for (spec, ft) in specs.zip fieldTypeIds do
