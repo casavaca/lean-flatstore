@@ -94,18 +94,25 @@ Every other word goes in as the word itself, which is the same `Nat` and never a
 @[inline] def writeOne (m : Mem) (a v : Nat) (wide : Bool) : Mem :=
   if wide then m.write a v else m.writeU64 a v.toUInt64
 
-/-- Write `w i` at address `o + i` for every `i < n`. -/
-def writeRange (m : Mem) (o : Nat) (w : Nat → Nat) (wide : Bool) : Nat → Mem
+/-- Write `w i` at address `o + i` for every `i < n`, the last word first.
+
+The memory goes into the recursive call through the write, not around it: a parameter that a
+function only passes along and returns is compiled as borrowed, and then the caller still holds it
+while the write happens, so every write copies the whole memory. -/
+@[specialize] def writeRange (m : Mem) (o : Nat) (w : Nat → Nat) (wide : Bool) : Nat → Mem
   | 0 => m
-  | n + 1 => writeOne (writeRange m o w wide n) (o + n) (w n) wide
+  | n + 1 => writeRange (writeOne m (o + n) (w n) wide) o w wide n
 
 /-- The words of `v` as a function on every `Nat`, so that a run of writes needs no index proof. -/
 @[inline] def wordsOf {k : K} (f : Field k) (v : Ty f) : Nat → Nat :=
   fun i => if h : i < (codec f).words then (codec f).encN v ⟨i, h⟩ else 0
 
-/-- Write the words of field `f` from address `o` on. -/
+/-- Write the words of field `f` from address `o` on. A field of one word — most of them — is a
+single write, with no loop and no closure. -/
 @[inline] def writeField (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) : Mem :=
-  writeRange m o (wordsOf f v) (codec f).wide (codec f).words
+  if h : (codec f).words = 1 then
+    writeOne m o ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
+  else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
 @[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=

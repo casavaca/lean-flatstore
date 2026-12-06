@@ -19,22 +19,20 @@ variable {K : Type} [Schema K]
 
 /-! ## A run of writes -/
 
-theorem read_writeRange (m : Mem) (o : Nat) (w : Nat → Nat) (wide : Bool) (n : Nat)
-    (hw : ∀ i, i < n → wide = true ∨ w i < 2 ^ 64) (j : Nat) :
+theorem read_writeRange (o : Nat) (w : Nat → Nat) (wide : Bool) (n : Nat)
+    (hw : ∀ i, i < n → wide = true ∨ w i < 2 ^ 64) (j : Nat) (m : Mem) :
     (writeRange m o w wide n).read j = if o ≤ j ∧ j < o + n then w (j - o) else m.read j := by
-  induction n with
+  induction n generalizing m with
   | zero =>
     rw [ite_eq_right (by omega)]
     rfl
   | succ n ih =>
-    have ihn := ih (fun i hi => hw i (by omega))
-    show (writeOne (writeRange m o w wide n) (o + n) (w n) wide).read j = _
-    unfold writeOne
-    by_cases hj : j = o + n
-    · -- The word just written.
-      subst hj
-      rw [ite_eq_left (show o ≤ o + n ∧ o + n < o + (n + 1) from ⟨by omega, by omega⟩),
-        show o + n - o = n from by omega]
+    -- The last word, then the rest.
+    show (writeRange (writeOne m (o + n) (w n) wide) o w wide n).read j = _
+    rw [ih (fun i hi => hw i (by omega))]
+    -- The word just written, or one the run did not touch.
+    have hself : (writeOne m (o + n) (w n) wide).read (o + n) = w n := by
+      unfold writeOne
       by_cases hd : wide = true
       · rw [ite_eq_left hd, Mem.read_write_self]
       · rw [ite_eq_right (by simpa using hd), Mem.read_writeU64, ite_eq_left rfl,
@@ -42,24 +40,43 @@ theorem read_writeRange (m : Mem) (o : Nat) (w : Nat → Nat) (wide : Bool) (n :
         rcases hw n (by omega) with hd' | hlt
         · exact absurd hd' hd
         · exact Nat.mod_eq_of_lt hlt
-    · -- Another address: the write leaves it, and the rest of the run gives it.
-      have hother : (if wide then (writeRange m o w wide n).write (o + n) (w n)
-          else (writeRange m o w wide n).writeU64 (o + n) (w n).toUInt64).read j =
-          (writeRange m o w wide n).read j := by
-        by_cases hd : wide = true
-        · rw [ite_eq_left hd]; exact Mem.read_write_of_ne _ _ hj
-        · rw [ite_eq_right (by simpa using hd)]; exact Mem.read_writeU64_of_ne _ _ hj
-      rw [hother, ihn]
-      by_cases hin : o ≤ j ∧ j < o + n
-      · rw [ite_eq_left hin, ite_eq_left (show o ≤ j ∧ j < o + (n + 1) from ⟨hin.1, by omega⟩)]
-      · rw [ite_eq_right hin, ite_eq_right (by omega)]
+    have hother : ∀ a, a ≠ o + n → (writeOne m (o + n) (w n) wide).read a = m.read a := by
+      intro a ha
+      unfold writeOne
+      by_cases hd : wide = true
+      · rw [ite_eq_left hd]; exact Mem.read_write_of_ne _ _ ha
+      · rw [ite_eq_right (by simpa using hd)]; exact Mem.read_writeU64_of_ne _ _ ha
+    by_cases hin : o ≤ j ∧ j < o + n
+    · rw [ite_eq_left hin, ite_eq_left (show o ≤ j ∧ j < o + (n + 1) from ⟨hin.1, by omega⟩)]
+    · rw [ite_eq_right hin]
+      by_cases hj : j = o + n
+      · subst hj
+        rw [ite_eq_left (show o ≤ o + n ∧ o + n < o + (n + 1) from ⟨by omega, by omega⟩),
+          show o + n - o = n from by omega, hself]
+      · rw [ite_eq_right (by omega), hother j hj]
+
+/-- The one-word fast path writes what the loop writes. -/
+theorem writeField_eq (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) :
+    writeField m o f v = writeRange m o (wordsOf f v) (codec f).wide (codec f).words := by
+  unfold writeField
+  by_cases h : (codec f).words = 1
+  · rw [dite_eq_left h]
+    -- One word: the loop is that one write.
+    have hw : ∀ n : Nat, n = 1 → writeRange m o (wordsOf f v) (codec f).wide n =
+        writeOne m (o + 0) (wordsOf f v 0) (codec f).wide := by
+      intro n hn
+      subst hn
+      rfl
+    rw [hw _ h, Nat.add_zero]
+    unfold wordsOf
+    rw [dite_eq_left (show 0 < (codec f).words from by omega)]
+  · rw [dite_eq_right h]
 
 /-- Every word of a field reads back what was written. -/
 theorem read_writeField_self (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f)
     {j : Nat} (h1 : o ≤ j) (h2 : j < o + (codec f).words) :
     (writeField m o f v).read j = (codec f).encN v ⟨j - o, by omega⟩ := by
-  unfold writeField
-  rw [read_writeRange m o _ _ _ (fun i hi => ?_) j, ite_eq_left ⟨h1, h2⟩]
+  rw [writeField_eq, read_writeRange o _ _ _ (fun i hi => ?_) j m, ite_eq_left ⟨h1, h2⟩]
   · unfold wordsOf
     rw [dite_eq_left (show j - o < (codec f).words by omega)]
   · unfold wordsOf
@@ -72,8 +89,7 @@ theorem read_writeField_self (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f
 theorem read_writeField_other (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f)
     {j : Nat} (h : ¬ (o ≤ j ∧ j < o + (codec f).words)) :
     (writeField m o f v).read j = m.read j := by
-  unfold writeField
-  rw [read_writeRange m o _ _ _ (fun i hi => ?_) j, ite_eq_right h]
+  rw [writeField_eq, read_writeRange o _ _ _ (fun i hi => ?_) j m, ite_eq_right h]
   unfold wordsOf
   rw [dite_eq_left hi]
   by_cases hd : (codec f).wide = true
@@ -758,7 +774,7 @@ theorem wf_alloc {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) → Ty
 /-! ### What a run of field writes reads back -/
 
 /-- Two fields of a kind write different words of a slot. -/
-theorem window_disj {w r : Nat} {k : K} {f g : Field k} (hfg : f ≠ g) (hw : slotWidth k ≤ w) :
+theorem window_disj {w r : Nat} {k : K} {f g : Field k} (hfg : f ≠ g) :
     off w r (index f) + (codec f).words ≤ off w r (index g) ∨
       off w r (index g) + (codec g).words ≤ off w r (index f) := by
   have h1 := index_fit (K := K) f
@@ -782,7 +798,7 @@ theorem read_initFields_other {m : Mem} (w r : Nat) {k : K} (init : (f : Field k
 
 /-- A run of field writes reads back what it wrote, for every field in the list. -/
 theorem read_initFields {m : Mem} (w r : Nat) {k : K} (init : (f : Field k) → Ty f)
-    (hw : slotWidth k ≤ w) (fs : List (Field k)) {f : Field k} (hf : f ∈ fs)
+    (fs : List (Field k)) {f : Field k} (hf : f ∈ fs)
     (i : Fin (codec f).words) :
     (initFields (K := K) m w r init fs).read (off w r (index f + i.val)) =
       (codec f).encN (init f) i := by
@@ -807,7 +823,7 @@ theorem read_initFields {m : Mem} (w r : Nat) {k : K} (init : (f : Field k) → 
         simp
       · -- Another field of the kind: its words are not this field's words.
         have hne : f' ≠ f := fun e => hin (by rw [← e]; exact hf')
-        have hd := window_disj (w := w) (r := r) hne hw
+        have hd := window_disj (w := w) (r := r) hne
         rw [hoff f i.val]
         have := i.isLt
         omega
@@ -865,7 +881,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
       funext i
       unfold readF
       rw [htab, hafld, hraw]
-      exact read_initFields _ _ init (Nat.le_refl _) (fields k) (mem_fields f) i
+      exact read_initFields _ _ init (fields k) (mem_fields f) i
     rw [hread, (codec f).decN_encN]
   -- Every other object is as it was.
   by_cases hc : cls k' = cls k
@@ -922,6 +938,310 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
           (s' := claimSlot (st.tab (cls k))) (b := index f') (n := (codec f').words) hwlt hfitf h1 h2
       exact hs he
     rw [hreadeq]
+
+/-! ## A freed pointer stays dead
+
+`free` establishes `Freed`, every operation preserves it, and it implies the pointer is dead. So a
+pointer that has been freed reads as dead in every store reached from there, however many
+operations later: generations are not reused, because a slot is retired when its last generation
+is freed.
+-/
+
+/-- `p` has been freed: its slot has moved past `p`'s generation, or is dead at it. -/
+def Freed (st : Store K) {k : K} (p : Ptr k) : Prop :=
+  genOf p.raw < genOfH ((st.tab (cls k)).hdr.read (slotOf p.raw)) ∨
+    (genOfH ((st.tab (cls k)).hdr.read (slotOf p.raw)) = genOf p.raw ∧
+      hdrAlive ((st.tab (cls k)).hdr.read (slotOf p.raw)) = false)
+
+theorem not_alive_of_freed {st : Store K} {k : K} (p : Ptr k) (h : Freed st p) :
+    st.alive p = false := by
+  rw [← Bool.not_eq_true]
+  intro ha
+  rw [alive_iff] at ha
+  rcases h with h | ⟨h1, h2⟩
+  · rw [ha, genOfH_mkHdr (genOf_le _)] at h
+    omega
+  · rw [ha, mkHdr_alive] at h2
+    exact absurd h2 (by simp)
+
+/-- Freeing a live pointer freezes it: the slot is dead at that generation, or has moved past it
+when the slot was at its last generation and got retired. -/
+theorem freed_free_self {st : Store K} {k : K} (p : Ptr k) (h : st.alive p)
+    (hsize : cls k < st.tabs.size) : Freed (st.free p) p := by
+  have hgen := genOf_le p.raw
+  have htab : (st.free p).tab (cls k) = freeAt (st.tab (cls k)) p.raw := by
+    unfold Store.free
+    rw [ite_eq_left h, tab_modifyTab_self st (cls k) hsize _]
+  have hhdr : (freeAt (st.tab (cls k)) p.raw).hdr.read (slotOf p.raw) =
+      deadHdr (if genOf p.raw < maxGen then (st.tab (cls k)).freeHead else 0) (genOf p.raw) := by
+    unfold freeAt
+    cases st.tab (cls k)
+    dsimp only
+    split <;> rw [Mem.read_write_self]
+  refine Or.inr ⟨?_, ?_⟩
+  · rw [htab, hhdr, genOfH_deadHdr hgen]
+  · rw [htab, hhdr, deadHdr_not_alive]
+
+/-- Writing a field leaves every header alone, so it leaves `Freed` alone. -/
+theorem freed_set {st : Store K} {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k') (v : Ty f)
+    (h : Freed st p) (hsize : cls k' < st.tabs.size) : Freed (st.set q f v) p := by
+  have hhdr : ((st.set q f v).tab (cls k)).hdr = (st.tab (cls k)).hdr := by
+    unfold Store.set
+    by_cases hq : st.alive q = true
+    · rw [ite_eq_left hq]
+      by_cases hc : cls k = cls k'
+      · rw [hc, tab_modifyTab_self st (cls k') hsize _]
+      · rw [tab_modifyTab_other st (cls k') (cls k) (fun e => hc e.symm) _]
+    · rw [ite_eq_right hq]
+  unfold Freed
+  rw [hhdr]
+  exact h
+
+/-- Freeing anything leaves `Freed` standing: a slot's generation never goes down. -/
+theorem freed_free {st : Store K} {k k' : K} (p : Ptr k) (q : Ptr k') (h : Freed st p)
+    (hsize : cls k' < st.tabs.size) : Freed (st.free q) p := by
+  by_cases hq : st.alive q = true
+  case neg =>
+    have hst : st.free q = st := by unfold Store.free; rw [ite_eq_right hq]
+    rw [hst]
+    exact h
+  case pos =>
+  have htab : (st.free q).tab (cls k') = freeAt (st.tab (cls k')) q.raw := by
+    unfold Store.free
+    rw [ite_eq_left hq, tab_modifyTab_self st (cls k') hsize _]
+  by_cases hc : cls k = cls k'
+  case neg =>
+    have ht : (st.free q).tab (cls k) = st.tab (cls k) := by
+      unfold Store.free
+      rw [ite_eq_left hq]
+      exact tab_modifyTab_other st (cls k') (cls k) (fun e => hc e.symm) _
+    unfold Freed
+    rw [ht]
+    exact h
+  case pos =>
+  by_cases hs : slotOf p.raw = slotOf q.raw
+  · -- The freed slot: it is dead at `q`'s generation, which is at least `p`'s.
+    have hqgen : genOf p.raw ≤ genOf q.raw := by
+      rcases h with h | ⟨h1, h2⟩
+      · -- `p`'s slot has moved past `p`, and `q` is live there now.
+        have hqa := (alive_iff st q).mp hq
+        rw [hc, hs] at h
+        rw [hqa, genOfH_mkHdr (genOf_le _)] at h
+        omega
+      · have hqa := (alive_iff st q).mp hq
+        rw [hc, hs] at h1
+        rw [hqa, genOfH_mkHdr (genOf_le _)] at h1
+        omega
+    have hhdr : ((st.free q).tab (cls k)).hdr.read (slotOf p.raw) =
+        deadHdr (if genOf q.raw < maxGen then (st.tab (cls k')).freeHead else 0) (genOf q.raw) := by
+      rw [hc, htab, hs]
+      unfold freeAt
+      cases st.tab (cls k')
+      dsimp only
+      split <;> rw [Mem.read_write_self]
+    unfold Freed
+    rw [hhdr, genOfH_deadHdr (genOf_le _), deadHdr_not_alive]
+    rcases Nat.lt_or_ge (genOf p.raw) (genOf q.raw) with hlt | hge
+    · exact Or.inl hlt
+    · exact Or.inr ⟨by omega, rfl⟩
+  · -- Another slot: its header is untouched.
+    have hhdr : ((st.free q).tab (cls k)).hdr.read (slotOf p.raw) =
+        (st.tab (cls k)).hdr.read (slotOf p.raw) := by
+      rw [hc, htab]
+      unfold freeAt
+      cases st.tab (cls k')
+      dsimp only
+      split <;> exact Mem.read_write_of_ne _ _ hs
+    unfold Freed
+    rw [hhdr]
+    exact h
+
+/-- Allocating leaves `Freed` standing: claiming `p`'s slot gives it a generation past `p`'s. -/
+theorem freed_alloc {st : Store K} (hwf : Wf st) {k : K} (p : Ptr k) (k' : K)
+    (init : (f : Field k') → Ty f) (h : Freed st p) : Freed (st.alloc k' init).2 p := by
+  have hsize : cls k' < st.tabs.size := by rw [hwf.size]; exact cls_lt k'
+  obtain ⟨hdead, hgen, hlt⟩ := claim_slot_dead (hwf.tabs (cls k'))
+  have hgle : claimGen (st.tab (cls k')) ≤ maxGen := by unfold claimGen; omega
+  by_cases hc : cls k = cls k'
+  case neg =>
+    have ht : (st.alloc k' init).2.tab (cls k) = st.tab (cls k) := by
+      rw [tab_alloc st k' init hsize, ite_eq_right hc]
+    unfold Freed
+    rw [ht]
+    exact h
+  case pos =>
+  have htab : (st.alloc k' init).2.tab (cls k) = allocTab (st.tab (cls k')) k' init := by
+    rw [hc, tab_alloc st k' init hsize, ite_eq_left rfl]
+  have hahdr : (allocTab (st.tab (cls k')) k' init).hdr =
+      (st.tab (cls k')).hdr.write (claimSlot (st.tab (cls k')))
+        (mkHdr (kindIdx k') (claimGen (st.tab (cls k')))) := by
+    unfold allocTab
+    rw [claim_eq (st.tab (cls k')) (kindIdx k')]
+  by_cases hs : slotOf p.raw = claimSlot (st.tab (cls k'))
+  · -- `p`'s slot was claimed: its generation went up by one, past `p`'s.
+    have hpgen : genOf p.raw ≤ genOfH ((st.tab (cls k')).hdr.read (slotOf p.raw)) := by
+      rcases h with h | ⟨h1, h2⟩
+      · rw [hc] at h; omega
+      · rw [hc] at h1; omega
+    unfold Freed
+    rw [htab, hahdr, hs, Mem.read_write_self, genOfH_mkHdr hgle]
+    refine Or.inl ?_
+    unfold claimGen
+    rw [hs] at hpgen
+    omega
+  · -- Another slot: its header is untouched.
+    unfold Freed
+    rw [htab, hahdr, Mem.read_write_of_ne _ _ hs, ← hc] at *
+    exact h
+
+/-- A live pointer is not the default pointer `⟨0⟩`. -/
+theorem raw_ne_zero {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (ha : st.alive p) :
+    p.raw ≠ 0 := by
+  refine raw_ne_zero_of_gen p ?_
+  have hhdr := (alive_iff st p).mp ha
+  have := (h.tabs (cls k)).live_gen (slotOf p.raw) (by rw [hhdr]; exact mkHdr_alive _ _)
+  rw [hhdr, genOfH_mkHdr (genOf_le _)] at this
+  exact this
+
+/-- Writing a field leaves the headers, `next` and the free list alone. -/
+theorem wf_set {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    Wf (st.set p f v) := by
+  have hsize : cls k < st.tabs.size := by rw [h.size]; exact cls_lt k
+  unfold Store.set
+  by_cases hp : st.alive p = true
+  case neg => rw [ite_eq_right hp]; exact h
+  case pos =>
+    rw [ite_eq_left hp]
+    refine ⟨by rw [size_modifyTab]; exact h.size, fun c => ?_⟩
+    by_cases hc : c = cls k
+    · subst hc
+      rw [tab_modifyTab_self st (cls k) hsize _]
+      obtain ⟨l, hl, hnd, hmem⟩ := (h.tabs (cls k)).free
+      exact ⟨⟨l, hl, hnd, hmem⟩, (h.tabs (cls k)).above, (h.tabs (cls k)).live_gen⟩
+    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+      exact h.tabs c
+
+/-! ## The slot map a user works with
+
+A store that keeps the invariant. There is no seal and no unsafe cast: the store **is** the
+implementation, so the laws below are about the memory the machine writes, and each is the
+corresponding law above with its hypotheses discharged by the invariant.
+-/
+
+structure MemMap (K : Type) [Schema K] where
+  private mk ::
+  private store : Store K
+  private wf : Wf store
+
+namespace MemMap
+
+/-- A slot map with no objects. -/
+def empty : MemMap K := ⟨Store.empty, wf_empty⟩
+
+instance : Inhabited (MemMap K) := ⟨empty⟩
+
+/-- Whether `p` points at a live object. -/
+@[inline] def alive (u : MemMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
+
+/-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
+@[inline] def get (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f := u.store.get p f
+
+/-- `get` for a pointer known to be alive: it does not check liveness at run time. -/
+@[inline] def getA (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) : Ty f :=
+  u.store.getA p f h
+
+/-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing.
+
+Each of the three operations below takes the store out of the record first. Projecting it while
+the record still holds it leaves the memory shared, and then every write copies it — the record is
+destructured so that the write is in place, which `LEAN_ABORT_ON_NONLINEAR=1` checks. -/
+@[inline] def set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : MemMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.set p f v, wf_set h p f v⟩
+
+/-- A new object of kind `k` with fields `init`. -/
+@[inline] def alloc (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × MemMap K :=
+  match u with
+  | ⟨st, h⟩ =>
+    let r := st.alloc k init
+    (r.1, ⟨r.2, wf_alloc h k init⟩)
+
+/-- Free the object `p`. Freeing a dead pointer changes nothing. -/
+@[inline] def free (u : MemMap K) {k : K} (p : Ptr k) : MemMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.free p, wf_free h p⟩
+
+/-- `p` has been freed from `u`: its slot has moved past `p`'s generation, or is dead at it. -/
+def Freed (u : MemMap K) {k : K} (p : Ptr k) : Prop := MemPrim.Freed u.store p
+
+/-! ### The laws -/
+
+private theorem size (u : MemMap K) (k : K) : cls k < u.store.tabs.size := by
+  rw [u.wf.size]; exact cls_lt k
+
+theorem get_set_self (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : (u.set p f v).get p f = v :=
+  MemPrim.get_set_self u.store p f v h (u.size k)
+
+theorem get_set_other (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k)
+    (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g) : (u.set p f v).get q g = u.get q g :=
+  MemPrim.get_set_other u.store p q f g v hne (u.size k)
+
+/-- `get_set_other` for two fields of the same object. -/
+theorem get_set_field (u : MemMap K) {k : K} (p : Ptr k) {f g : Field k} (v : Ty f)
+    (h : f ≠ g) : (u.set p f v).get p g = u.get p g :=
+  get_set_other u p p f g v fun e => h (index_inj (by simp [loc] at e; exact e))
+
+theorem get_dead (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
+    u.get p f = dflt f :=
+  MemPrim.get_dead u.store p f h
+
+theorem getA_eq_get (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
+    u.getA p f h = u.get p f :=
+  MemPrim.getA_eq_get u.store p f h
+
+theorem alive_set (u : MemMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
+    (u.set p f v).alive q = u.alive q :=
+  MemPrim.alive_set u.store p f v q (u.size k)
+
+theorem raw_ne_zero (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
+  MemPrim.raw_ne_zero u.wf p h
+
+theorem alloc_fresh (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).2.alive (u.alloc k init).1 ∧ u.alive (u.alloc k init).1 = false ∧
+    (∀ f, (u.alloc k init).2.get (u.alloc k init).1 f = init f) ∧
+    ∀ {k' : K} (q : Ptr k') (g : Field k'),
+      (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (u.alloc k init).1.raw) →
+      (u.alloc k init).2.alive q = u.alive q ∧ (u.alloc k init).2.get q g = u.get q g :=
+  MemPrim.alloc_fresh u.wf k init
+
+theorem free_dead (u : MemMap K) {k : K} (p : Ptr k) :
+    (u.free p).alive p = false ∧
+    ∀ {k' : K} (q : Ptr k') (g : Field k'), (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) →
+      (u.free p).alive q = u.alive q ∧ (u.free p).get q g = u.get q g :=
+  MemPrim.free_dead p (u.size k)
+
+theorem freed_free_self (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) :
+    (u.free p).Freed p :=
+  MemPrim.freed_free_self p h (u.size k)
+
+theorem not_alive_of_freed (u : MemMap K) {k : K} (p : Ptr k) (h : u.Freed p) :
+    u.alive p = false :=
+  MemPrim.not_alive_of_freed p h
+
+theorem freed_set (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k') (v : Ty f)
+    (h : u.Freed p) : (u.set q f v).Freed p :=
+  MemPrim.freed_set p q f v h (u.size k')
+
+theorem freed_free (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (h : u.Freed p) :
+    (u.free q).Freed p :=
+  MemPrim.freed_free p q h (u.size k')
+
+theorem freed_alloc (u : MemMap K) {k : K} (p : Ptr k) (k' : K) (init : (f : Field k') → Ty f)
+    (h : u.Freed p) : (u.alloc k' init).2.Freed p :=
+  MemPrim.freed_alloc u.wf p k' init h
+
+end MemMap
 
 end MemPrim
 end Bytestore

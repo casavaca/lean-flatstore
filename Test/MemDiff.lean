@@ -1,5 +1,5 @@
 import Test.Seq
-import Bytestore.MemPrim.Store
+import Bytestore.MemPrim.Spec
 
 /-!
 # The one-definition slot map against the model
@@ -21,11 +21,21 @@ instance : Ops (MemPrim.Store Kind) where
   alloc s k init := s.alloc k init
   free s {_} p := s.free p
 
+/-- The same operations through the type a user works with, which carries the invariant. -/
+instance : Ops (MemPrim.MemMap Kind) where
+  empty := MemPrim.MemMap.empty
+  get u {_} p f := u.get p f
+  set u {_} p f v := u.set p f v
+  alive u {_} p := u.alive p
+  alloc u k init := u.alloc k init
+  free u {_} p := u.free p
+
 def memMain (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 20000
   let ob := runSeq (Ops.empty : MemPrim.Store Kind) n
+  let ou := runSeq (Ops.empty : MemPrim.MemMap Kind) n
   let om := runSeq (Ops.empty : Model Kind) n
-  if ob == om then
+  if ob == om && ou == om then
     IO.println s!"ok: {n} steps, {ob.labels.length} label reads, {ob.neigh.length} walks, \
 {ob.deadReads.length} dead reads, {ob.aliveBits.length} alive bits agree"
     return 0
