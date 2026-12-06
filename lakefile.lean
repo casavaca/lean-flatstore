@@ -11,9 +11,10 @@ lean_lib Bytestore where
 
 /-- The differential tests, the models they compare against, and the example schemas. A default
 target so that every file under `Test/` is checked by `lake build`, including the ones no
-executable imports. -/
+executable imports, such as the `#guard_msgs` tests of `Test/Sealed.lean`. -/
 @[default_target]
-lean_lib Test
+lean_lib Test where
+  globs := #[.andSubmodules `Test]
 
 /-- The benchmarks. -/
 lean_lib Bench

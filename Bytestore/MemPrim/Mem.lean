@@ -61,10 +61,10 @@ namespace Mem
 `write` and `writeU64` abort at this address and above, so a run that has not aborted has written
 nothing there, and a read there answers `0`, which is what the logic says: the array never reaches
 that far, and an address too large to be a machine word is past its end by definition. -/
-def addrLimit : Nat := 8796093022208
+def addrLimit : Nat := 2 ^ 43
 
 /-- The value at or above which a word can no longer hold the value. -/
-def valLimit : Nat := 9223372036854775808
+def valLimit : Nat := 2 ^ 63
 
 private unsafe def emptyImpl : Mem := unsafeCast (Words.empty ())
 

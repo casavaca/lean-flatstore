@@ -85,13 +85,36 @@ array of words as a closure. Through a `Sealed`, eliminating a `Mem` yields a pr
 which the compiler erases, and a `Squash`, which only a function into a subsingleton can consume;
 reading the function is `Sealed.val`, which goes through `Classical.choose` and is noncomputable.
 The `Squash` of an opaque type is also what makes the compiler represent a `Mem` as a
-reference-counted object rather than a scalar. `Test/Sealed.lean` records the attempts.
+reference-counted object rather than a scalar.
 
 **This is the only place a seal is needed.** A store is a transparent record of tables of `Mem`s:
 taking one apart gives memories whose words can only be read through the five primitives, where the
 logic and the run time agree.
 
 Because of the seal, the laws depend on `Classical.choice`, with `propext` and `Quot.sound`.
+
+### What the seal relies on
+
+The seal is not a feature of Lean but a use of four of its behaviours, and a Lean upgrade can
+change any of them without a word: the code keeps compiling, and a program and the logic quietly
+disagree again. So each behaviour has a test in `Test/Sealed.lean` that `lake build` checks, and an
+upgrade that changes one fails the build at the test that names it:
+
+| behaviour | what it gives the seal | test |
+|---|---|---|
+| **private** constructors and fields are out of reach in other files | no other file builds a `Mem` or a `Sealed`, or reads their fields by name | `#guard_msgs` on `Mem.mk`, `m.sealed`, `Sealed.mk`, `s.pred` |
+| **elimination**: the compiler erases propositions and proofs, an `∃` eliminates only into `Prop`, and a `Squash` only into a subsingleton, over an `opaque` type | `Mem.casesOn` and `Sealed.casesOn` are public, and yield nothing a program can use | `#guard_msgs` on `peek`, deciding the predicate, taking the witness of the `∃`, lifting the handle into `Nat` |
+| **noncomputable**: code that uses `Classical.choose` is rejected by the compiler | `Sealed.val` reads the value in the logic only | `#guard_msgs` on `s.val` and `u.choose` in a compiled `def` |
+| **representation**: a structure with one relevant field is compiled as that field, and a `Squash` of an `opaque` type is kept as an object | at run time a `Mem` is the pointer to its words, which `unsafeCast` relies on | the compiled IR of a write and a read, locked by `#guard_msgs`; `native_decide` reads across many writes and many growths of the array |
+
+The errors are the exact text Lean prints, and the IR is the exact output of the compiler, so the
+tests also fail when only the wording or the code layout changes. Then read the new output, check
+the behaviour in the table still holds, and update the expected text.
+
+Lean's own mechanism for a type whose run-time form differs from its logical one is not available
+to a library: the compiler's special treatment of `Array`, `Thunk`, `Nat` and the rest comes from
+the fixed list `builtinRuntimeTypes` in `Lean/Compiler/LCNF/Util.lean`, which a user's type cannot
+join. Hence a structure, `unsafeCast` in `implemented_by` wrappers, and the tests above.
 
 ## Layout
 
