@@ -1112,6 +1112,80 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
         · exact hx' hk.symm
         · exact hx' hraw.symm
 
+/-- Clearing own fields leaves every data field of a live object alone. -/
+theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : Field k')
+    (hq : u.s.alive q = true) (hx : u.s.alive x = true) (hsize : cls k < u.s.tabs.size) :
+    ((u.clearOwns x).s).get q f = u.s.get q f := by
+  unfold Store.get
+  rw [alive_clearOwns u x q hsize, ite_eq_left hq, ite_eq_left hq]
+  congr 1
+  funext i
+  unfold readF
+  by_cases hc : cls k' = cls k
+  case neg =>
+    cases u with
+    | mk st pars =>
+      show ((st.modifyTab (cls k) _).tab (cls k')).fld.read _ = _
+      rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
+  case pos =>
+    have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
+    have hfit := index_fit (K := K) f
+    have hi := i.isLt
+    cases u with
+    | mk st pars =>
+      show ((st.modifyTab (cls k) _).tab (cls k')).fld.read _ = _
+      rw [hc, tab_modifyTab_self st (cls k) hsize _]
+      cases st.tab (cls k)
+      refine read_fld_clearOwnsIn_other (slotBase (slotWidth k) x.raw) (slotWidth k) _ _
+        (owns k) _ (fun o _ => ?_) _
+      -- One class: another slot, or the same slot, where the indices cannot meet.
+      intro he
+      have ho := oindex_lt o
+      have he' : slotOf q.raw * slotWidth k + (index f + i.val) =
+          slotOf x.raw * slotWidth k + oindex o := by
+        unfold slotBase at he
+        rw [hw] at he
+        exact he
+      obtain ⟨hs, hb1, hb2⟩ :=
+        slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index f + i.val)
+          (s' := slotOf x.raw) (b := oindex o) (n := 1) (by
+            have h4 : index f + (codec f).words ≤ slotWidth k := by rw [← hw]; exact hfit
+            omega) (by omega) (by omega) (by omega)
+      obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot (p := x) (q := q) hc hx hq hs
+      have hkk : k = k' := kindIdx_inj hk
+      subst hkk
+      exact oindex_ne (K := K) f o i.val hi (by omega)
+
+/-- A live object is not the object a claim is about to hand out: the claimed slot was dead. -/
+theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
+    {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
+    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((u.s.alloc k init).1).raw := by
+  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
+  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
+    rw [fst_alloc u.s k init hsize, claim_eq (u.s.tab (cls k)) (kindIdx k)]
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
+    exact slotOf_mkRaw _ (by unfold claimGen; omega)
+  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
+    (claim_slot_dead (hw.store.tabs (cls k))).1
+  by_cases hc : cls k' = cls k
+  case neg => exact Or.inl (fun e => hc (by rw [kindIdx_inj e]))
+  case pos =>
+    refine Or.inr (fun e => ?_)
+    have h1 := (alive_iff u.s y).mp hy
+    rw [hc, show slotOf y.raw = claimSlot (u.s.tab (cls k)) from by rw [e, hslot0]] at h1
+    rw [h1, mkHdr_alive] at hdead0
+    exact absurd hdead0 (by simp)
+
+/-- `free` leaves every other object alive. -/
+theorem alive_free (u : OwnStore K) {k k' : K} (q : Ptr k') (p : Ptr k)
+    (hne : kindIdx k ≠ kindIdx k' ∨ p.raw ≠ q.raw) (hsize : cls k' < u.s.tabs.size) :
+    (u.free q).s.alive p = u.s.alive p := by
+  by_cases h : u.s.alive q && u.parW q == 0
+  case neg => rw [free_eq_self h]
+  case pos =>
+    rw [free_eq h, s_freeSlot,
+      alive_free_other q (by rw [s_clearPars]; exact hsize) p hne, s_clearPars]
+
 /-! ## The laws
 
 What a user is told. Each one is about the definitions above, which are the ones that run.
@@ -1477,6 +1551,401 @@ theorem owned_free_other (u : OwnStore K) (hw : OWf u) {k k' : K} (p : Ptr k) (q
       parW_clearPars_other u p (owns k) q hpars (fun o _ hz => hne o hz)]
 
 end OwnStore
+
+open OwnStore
+
+/-! ## The owning slot map a user works with
+
+An owning store that keeps the invariant. As for `MemMap`, there is no seal and no unsafe cast:
+the store is the implementation, and each law below is the corresponding law above with its
+hypotheses discharged by the invariant.
+-/
+
+structure OwnMap (K : Type) [OwnSchema K] where
+  private mk ::
+  private store : OwnStore K
+  private wf : OWf store
+
+namespace OwnMap
+
+/-- An owning slot map with no objects. -/
+def empty : OwnMap K := ⟨OwnStore.empty, owf_empty⟩
+
+instance : Inhabited (OwnMap K) := ⟨empty⟩
+
+/-- Whether `p` points at a live object. -/
+@[inline] def alive (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
+
+/-- A data field of `p`; a dead pointer reads `dflt f`. -/
+@[inline] def get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f := u.store.get p f
+
+/-- A data field of a pointer known to be alive: no liveness check at run time. -/
+@[inline] def getA (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) : Ty f :=
+  u.store.getA p f h
+
+/-- The object in own field `o` of `x`; `nil` when the field is empty or `x` is dead. -/
+@[inline] def child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) : PtrN (target o) :=
+  u.store.child x o
+
+/-- `child` for a pointer known to be alive: it does not test liveness. -/
+@[inline] def childA (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) (h : u.alive x) :
+    PtrN (target o) := u.store.childA x o h
+
+/-- Whether some own field holds `p`. `free` does nothing to an owned object. -/
+@[inline] def owned (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.owned p
+
+/-- Write a data field. Writing through a dead pointer changes nothing.
+
+Each operation below takes the store out of the record first, so that the write is in place. -/
+@[inline] def set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : OwnMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.set p f v, owf_set h p f v⟩
+
+/-- A new object with the given data fields, empty own fields and no owner. -/
+@[inline] def alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × OwnMap K :=
+  match u with
+  | ⟨st, h⟩ =>
+    let r := st.alloc k init
+    (r.1, ⟨r.2, owf_alloc h k init⟩)
+
+/-- Put `c` in the own field `o` of `n`. Does nothing unless `n` and `c` are alive, `c` has no
+owner and the field is empty. -/
+@[inline] def put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
+    OwnMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.put n o c, owf_put h n o c⟩
+
+/-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
+@[inline] def take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
+    PtrN (target o) × OwnMap K :=
+  match u with
+  | ⟨st, h⟩ =>
+    let r := st.take n o
+    (r.1, ⟨r.2, owf_take h n o⟩)
+
+/-- Free `p`, unless it is dead or owned. What its own fields held stays alive and loses its
+owner. -/
+@[inline] def free (u : OwnMap K) {k : K} (p : Ptr k) : OwnMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.free p, owf_free h p⟩
+
+/-- Take the object out of own field `o` of `n` and free it. -/
+@[inline] def freeAt (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) : OwnMap K :=
+  match u.take n o with
+  | (q, u') =>
+    match q.toOption with
+    | some c => u'.free c
+    | none => u'
+
+/-- Allocate an object and put it in own field `o` of `n`. -/
+@[inline] def allocInto (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (init : (f : Field (target o)) → Ty f) : Ptr (target o) × OwnMap K :=
+  match u.alloc (target o) init with
+  | (c, u') => (c, u'.put n o c)
+
+/-! ### The laws -/
+
+private theorem size (u : OwnMap K) (k : K) : cls k < u.store.s.tabs.size := by
+  rw [u.wf.store.size]; exact cls_lt k
+
+private theorem sizep (u : OwnMap K) (k : K) : cls k < u.store.pars.size := by
+  rw [u.wf.size]; exact cls_lt k
+
+/-! The slot map's laws, on the owning store. -/
+
+theorem get_set_self (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : (u.set p f v).get p f = v :=
+  MemPrim.get_set_self u.store.s p f v h (u.size k)
+
+theorem get_set_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k)
+    (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g) :
+    (u.set p f v).get q g = u.get q g :=
+  MemPrim.get_set_other u.store.s p q f g v hne (u.size k)
+
+theorem get_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
+    u.get p f = dflt f :=
+  MemPrim.get_dead u.store.s p f h
+
+theorem getA_eq_get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
+    u.getA p f h = u.get p f :=
+  MemPrim.getA_eq_get u.store.s p f h
+
+theorem alive_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
+    (u.set p f v).alive q = u.alive q :=
+  MemPrim.alive_set u.store.s p f v q (u.size k)
+
+theorem raw_ne_zero (u : OwnMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
+  MemPrim.raw_ne_zero u.wf.store p h
+
+/-! Reading an own field. -/
+
+theorem childA_eq_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) (h : u.alive x) :
+    u.childA x o h = u.child x o := by
+  unfold childA child OwnStore.childA OwnStore.child
+  rw [ite_eq_left (show u.store.s.alive x = true from h)]
+
+/-- What a non-empty own field of a live object holds is alive. -/
+theorem alive_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) {c : Ptr (target o)}
+    (hx : u.alive x) (h : (u.child x o).toOption = some c) : u.alive c = true := by
+  have hz : u.store.ownW x o ≠ 0 := by
+    unfold child OwnStore.child at h
+    rw [ite_eq_left (show u.store.s.alive x = true from hx)] at h
+    unfold PtrN.toOption at h
+    split at h
+    · exact absurd h (by simp)
+    · rename_i hne
+      intro e
+      rw [e] at hne
+      exact hne rfl
+  have hal := OwnStore.alive_child u.store u.wf x o hx hz
+  unfold child OwnStore.child at h
+  rw [ite_eq_left (show u.store.s.alive x = true from hx)] at h
+  unfold PtrN.toOption at h
+  split at h
+  · exact absurd h (by simp)
+  · simp only [Option.some.injEq] at h
+    rw [← h]
+    exact hal
+
+/-! What each operation leaves alone. -/
+
+theorem child_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (x : Ptr k')
+    (o : Own k') : (u.set p f v).child x o = u.child x o :=
+  OwnStore.child_set u.store p f v x o (u.size k)
+
+theorem owned_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
+    (u.set p f v).owned q = u.owned q :=
+  OwnStore.owned_set u.store p f v q
+
+theorem alive_put (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (q : Ptr k') : (u.put n o c).alive q = u.alive q :=
+  OwnStore.alive_put u.store n o c q (u.size k)
+
+theorem alive_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') :
+    (u.take n o).2.alive q = u.alive q :=
+  OwnStore.alive_take u.store n o q (u.size k)
+
+theorem get_put (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (q : Ptr k') (f : Field k') (hq : u.alive q) : (u.put n o c).get q f = u.get q f :=
+  OwnStore.get_put u.store n o c q f hq (u.size k)
+
+theorem get_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') (f : Field k')
+    (hq : u.alive q) : (u.take n o).2.get q f = u.get q f :=
+  OwnStore.get_take u.store n o q f hq (u.size k)
+
+theorem child_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (x : Ptr k') (o' : Own k') (hx : u.alive x)
+    (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ n.raw ∨ oindex o' ≠ oindex o) :
+    (u.put n o c).child x o' = u.child x o' :=
+  OwnStore.child_put_other u.store n o c x o' hx (u.size k) hne
+
+theorem child_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (x : Ptr k')
+    (o' : Own k') (hx : u.alive x)
+    (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ n.raw ∨ oindex o' ≠ oindex o) :
+    (u.take n o).2.child x o' = u.child x o' :=
+  OwnStore.child_take_other u.store n o x o' hx (u.size k) hne
+
+theorem owned_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (q : Ptr k') (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf c.raw) :
+    (u.put n o c).owned q = u.owned q :=
+  OwnStore.owned_put_other u.store n o c q (u.sizep (target o)) hne
+
+theorem owned_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k')
+    (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.store.ownW n o)) :
+    (u.take n o).2.owned q = u.owned q :=
+  OwnStore.owned_take_other u.store n o q (u.sizep (target o)) hne
+
+/-! `put` and `take` read back. -/
+
+theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (hn : u.alive n) (hc : u.alive c) (hpc : u.owned c = false)
+    (he : (u.child n o).toOption = none) : (u.put n o c).child n o = .of c := by
+  refine OwnStore.child_put u.store u.wf n o c hn hc ?_ ?_
+  · unfold owned OwnStore.owned at hpc
+    simpa using hpc
+  · unfold child OwnStore.child at he
+    rw [ite_eq_left (show u.store.s.alive n = true from hn)] at he
+    unfold PtrN.toOption at he
+    split at he
+    · rename_i hz
+      simpa using hz
+    · exact absurd he (by simp)
+
+theorem child_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
+    (u.take n o).2.child n o = .nil :=
+  OwnStore.child_take u.store u.wf n o hn
+
+theorem owned_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (hn : u.alive n) (hc : u.alive c) (hpc : u.owned c = false)
+    (he : (u.child n o).toOption = none) : (u.put n o c).owned c = true := by
+  refine OwnStore.owned_put_self u.store n o c (u.sizep (target o)) hn hc ?_ ?_
+  · unfold owned OwnStore.owned at hpc
+    simpa using hpc
+  · unfold child OwnStore.child at he
+    rw [ite_eq_left (show u.store.s.alive n = true from hn)] at he
+    unfold PtrN.toOption at he
+    split at he
+    · rename_i hz
+      simpa using hz
+    · exact absurd he (by simp)
+
+/-! `alloc` and `free`. -/
+
+theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).2.alive (u.alloc k init).1 ∧ u.alive (u.alloc k init).1 = false ∧
+      (u.alloc k init).2.owned (u.alloc k init).1 = false ∧
+      (∀ o : Own k, (u.alloc k init).2.child (u.alloc k init).1 o = .nil) ∧
+      (∀ f, (u.alloc k init).2.get (u.alloc k init).1 f = init f) := by
+  obtain ⟨halive, hbefore, hfields, -⟩ := MemPrim.alloc_fresh u.wf.store k init
+  refine ⟨?_, hbefore, OwnStore.owned_alloc_self u.store u.wf k init,
+    OwnStore.child_alloc_self u.store u.wf k init, ?_⟩
+  · show (u.store.alloc k init).2.s.alive _ = true
+    rw [OwnStore.alive_alloc u.store u.wf k init]
+    exact halive
+  · intro f
+    have hwa : Wf (u.store.s.alloc k init).2 := wf_alloc u.wf.store k init
+    have hsize' : cls k < ((u.store.s.alloc k init).2).tabs.size := by
+      rw [hwa.size]; exact cls_lt k
+    show (u.store.alloc k init).2.s.get _ f = init f
+    rw [OwnStore.alloc_eq]
+    rw [show (u.alloc k init).1 = (u.store.s.alloc k init).1 from by
+        show (u.store.alloc k init).1 = _
+        rw [OwnStore.alloc_eq], s_setPar,
+      get_clearOwns ⟨(u.store.s.alloc k init).2, u.store.pars⟩ (u.store.s.alloc k init).1
+        (u.store.s.alloc k init).1 f halive halive hsize']
+    exact hfields f
+
+theorem child_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
+    (x : Ptr k') (o' : Own k') (hx : u.alive x)
+    (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ ((u.alloc k init).1).raw) :
+    (u.alloc k init).2.child x o' = u.child x o' :=
+  OwnStore.child_alloc_other u.store u.wf k init x o' hx hne
+
+theorem owned_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
+    (q : Ptr k') (hne : cls k' ≠ cls k ∨ slotOf q.raw ≠ slotOf ((u.alloc k init).1).raw) :
+    (u.alloc k init).2.owned q = u.owned q :=
+  OwnStore.owned_alloc_other u.store u.wf k init q hne
+
+theorem child_free_other (u : OwnMap K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k')
+    (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw) :
+    (u.free p).child x o' = u.child x o' :=
+  OwnStore.child_free_other u.store u.wf p x o' hne
+
+theorem owned_free_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k')
+    (hne : ∀ o : Own k, u.store.ownW p o ≠ 0 →
+      (cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.store.ownW p o))) :
+    (u.free p).owned q = u.owned q :=
+  OwnStore.owned_free_other u.store u.wf p q hne
+
+/-! ### A live pointer
+
+A pointer together with the proof that it is alive. A walk down a chain of own fields through
+these needs no liveness test at run time: the invariant says what a non-empty own field holds is
+alive, and `childN` is `childA` with that proof.
+-/
+
+structure LivePtr (u : OwnMap K) (k : K) where
+  ptr : Ptr k
+  alive : u.alive ptr
+
+namespace LivePtr
+
+/-- Build one from a pointer whose liveness is known. -/
+@[inline] def of {u : OwnMap K} {k : K} (p : Ptr k) (h : u.alive p) : LivePtr u k := ⟨p, h⟩
+
+end LivePtr
+
+/-- A data field of a live pointer: no liveness check at run time. -/
+@[inline] def getL (u : OwnMap K) {k : K} (p : LivePtr u k) (f : Field k) : Ty f :=
+  u.getA p.ptr f p.alive
+
+/-- Write a data field of a live pointer. -/
+@[inline] def setL (u : OwnMap K) {k : K} (p : LivePtr u k) (f : Field k) (v : Ty f) :
+    OwnMap K := u.set p.ptr f v
+
+/-- The object in own field `o` of a live pointer: no liveness check, because what the field
+holds is alive whenever the field is not empty. -/
+@[inline] def childN (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) : PtrN (target o) :=
+  u.childA x.ptr o x.alive
+
+theorem childN_eq_child (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) :
+    u.childN x o = u.child x.ptr o := childA_eq_child u x.ptr o x.alive
+
+/-- What `childN` returns is alive when it is not `nil`: this is the invariant, and it is what
+makes a walk down an own chain need no checks. -/
+theorem alive_childN (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) {c : Ptr (target o)}
+    (hc : (u.childN x o).toOption = some c) : u.alive c :=
+  alive_child u x.ptr o x.alive (by rw [← childN_eq_child u x o]; exact hc)
+
+/-- `alive_childN` without the `Option`, so that a walk down an own chain allocates nothing. -/
+theorem alive_childN' (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k)
+    (h : (u.childN x o).raw ≠ 0) :
+    u.alive (⟨(u.childN x o).raw⟩ : Ptr (target o)) := by
+  refine u.alive_childN x o (c := ⟨(u.childN x o).raw⟩) ?_
+  unfold PtrN.toOption
+  rw [ite_eq_right (by simpa using h)]
+
+/-- The live pointer in own field `o` of `x`, given that the field is not empty. -/
+@[inline] def live (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k)
+    (h : (u.childN x o).raw ≠ 0) : LivePtr u (target o) :=
+  ⟨⟨(u.childN x o).raw⟩, u.alive_childN' x o h⟩
+
+/-- `childN` as an `Option` of a live pointer. Convenient, but it allocates for `some`; a hot walk
+uses `childN` and `alive_childN`. -/
+@[inline] def childL (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) :
+    Option (LivePtr u (target o)) :=
+  match h : (u.childN x o).toOption with
+  | none => none
+  | some c => some ⟨c, u.alive_childN x o h⟩
+
+/-! ### Carrying a live pointer across an operation
+
+Every operation but `free` leaves a live pointer alive, so these move one to the new store at no
+run-time cost: each is the identity on the pointer.
+-/
+
+namespace LivePtr
+variable {u : OwnMap K} {k : K}
+
+@[inline] def afterSet (p : LivePtr u k) {k' : K} (q : Ptr k') (f : Field k') (v : Ty f) :
+    LivePtr (u.set q f v) k :=
+  ⟨p.ptr, by rw [OwnMap.alive_set u q f v p.ptr]; exact p.alive⟩
+
+@[inline] def afterPut (p : LivePtr u k) {k' : K} (n : Ptr k') (o : Own k') (c : Ptr (target o)) :
+    LivePtr (u.put n o c) k :=
+  ⟨p.ptr, by rw [OwnMap.alive_put u n o c p.ptr]; exact p.alive⟩
+
+@[inline] def afterTake (p : LivePtr u k) {k' : K} (n : Ptr k') (o : Own k') :
+    LivePtr (u.take n o).2 k :=
+  ⟨p.ptr, by rw [OwnMap.alive_take u n o p.ptr]; exact p.alive⟩
+
+@[inline] def afterAlloc (p : LivePtr u k) (k' : K) (init : (f : Field k') → Ty f) :
+    LivePtr (u.alloc k' init).2 k :=
+  ⟨p.ptr, by
+    show (u.alloc k' init).2.store.s.alive p.ptr = true
+    rw [show (u.alloc k' init).2.store = (u.store.alloc k' init).2 from rfl,
+      OwnStore.alive_alloc u.store u.wf k' init p.ptr,
+      alive_alloc_other u.wf.store k' init p.ptr
+        (OwnStore.ne_alloc_of_alive u.store u.wf k' init p.ptr p.alive)]
+    exact p.alive⟩
+
+/-- Across `free`, only a pointer other than the freed one stays alive. -/
+@[inline] def afterFree (p : LivePtr u k) {k' : K} (q : Ptr k')
+    (hne : kindIdx k ≠ kindIdx k' ∨ p.ptr.raw ≠ q.raw) : LivePtr (u.free q) k :=
+  ⟨p.ptr, by
+    show (u.free q).store.s.alive p.ptr = true
+    rw [show (u.free q).store = u.store.free q from rfl,
+      OwnStore.alive_free u.store q p.ptr hne (u.size k')]
+    exact p.alive⟩
+
+end LivePtr
+
+/-- The pointer `alloc` returns is alive. -/
+@[inline] def allocL (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
+    LivePtr (u.alloc k init).2 k × OwnMap K :=
+  (⟨(u.alloc k init).1, (u.alloc_fresh k init).1⟩, (u.alloc k init).2)
+
+end OwnMap
 
 end MemPrim
 end Bytestore
