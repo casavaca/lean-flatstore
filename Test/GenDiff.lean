@@ -3,14 +3,15 @@ import Bytestore
 /-!
 # The generated store against the model
 
-`slot_schema` emits a store whose operations are the model's in the logic and byte writes at run
-time, linked by `implemented_by` and `unsafeCast`. That link is trusted, so this is the test that
-stands behind it: the same random sequence of allocations, writes, reads and frees runs on the
-generated store and on `Model`, through pointers of both kinds including dead ones, and every
-observation must agree.
+`slot_schema` emits a store that **is** the generic `Mem` store, so there is no run-time link to
+trust any more. What this test stands behind is the macro's own arithmetic — the kind numbers, the
+classes, the widths and the field indices it works out — against a model written independently:
+the same random sequence of allocations, writes, reads and frees runs on the generated store and
+on `Model`, through pointers of both kinds including dead ones, and every observation must agree.
 
-The schema has two kinds of different widths, so the two run in different size classes and the
-test covers the per-class fields of the generated representation.
+The two sides pack a pointer differently, so each keeps its own pointers and the comparison is of
+what is read, not of the pointers themselves. The schema has two kinds of different widths, so the
+two run in different size classes.
 -/
 
 namespace GenDiff
@@ -43,15 +44,20 @@ def mNewEdge (m : M) (a b : Ptr GK.node) (nx : PtrN GK.edge) : Ptr GK.edge × M 
 def nextRand (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
 def mix (h x : UInt64) : UInt64 := (h ^^^ x) * 1099511628211
 
-/-- Everything readable about the object numbered `raw`, read as a node and as an edge. -/
+/-- Everything readable about the object numbered `raw`, read as a node and as an edge.
+
+A pointer's own value is never hashed: the two sides pack one differently. What is hashed is what
+a pointer leads to — whether a field is empty, and the label of the node an edge points at — which
+is the same on both sides when the stores agree.
+-/
 def obsStore (s : GK.Store) (raw : Nat) : UInt64 :=
   let n : Ptr GK.node := ⟨raw⟩
   let e : Ptr GK.edge := ⟨raw⟩
   let h := mix 17 (GK.node.label s n).toUInt64
-  let h := mix h (GK.node.firstEdge s n).raw.toUInt64
-  let h := mix h (GK.edge.src s e).raw.toUInt64
-  let h := mix h (GK.edge.dst s e).raw.toUInt64
-  let h := mix h (GK.edge.next s e).raw.toUInt64
+  let h := mix h (if (GK.node.firstEdge s n).raw = 0 then 1 else 2)
+  let h := mix h (GK.node.label s (GK.edge.src s e)).toUInt64
+  let h := mix h (GK.node.label s (GK.edge.dst s e)).toUInt64
+  let h := mix h (if (GK.edge.next s e).raw = 0 then 1 else 2)
   let h := mix h (if GK.node.alive s n then 1 else 0)
   mix h (if GK.edge.alive s e then 2 else 0)
 
@@ -59,10 +65,10 @@ def obsModel (m : M) (raw : Nat) : UInt64 :=
   let n : Ptr GK.node := ⟨raw⟩
   let e : Ptr GK.edge := ⟨raw⟩
   let h := mix 17 (mLabel m n).toUInt64
-  let h := mix h (mFirstEdge m n).raw.toUInt64
-  let h := mix h (m.get e GK.EdgeField.src).raw.toUInt64
-  let h := mix h (mDst m e).raw.toUInt64
-  let h := mix h (mNext m e).raw.toUInt64
+  let h := mix h (if (mFirstEdge m n).raw = 0 then 1 else 2)
+  let h := mix h (mLabel m (m.get e GK.EdgeField.src)).toUInt64
+  let h := mix h (mLabel m (mDst m e)).toUInt64
+  let h := mix h (if (mNext m e).raw = 0 then 1 else 2)
   let h := mix h (if m.alive n then 1 else 0)
   mix h (if m.alive e then 2 else 0)
 
@@ -70,7 +76,10 @@ def obsModel (m : M) (raw : Nat) : UInt64 :=
 def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run do
   let mut s := GK.Store.empty
   let mut m : M := Model.empty
+  -- One array of pointers per side: the two pack a pointer differently, so the `i`th object of
+  -- one side is compared with the `i`th of the other.
   let mut raws : Array Nat := #[]
+  let mut mraws : Array Nat := #[]
   let mut ts : Array UInt64 := #[]
   let mut tm : Array UInt64 := #[]
   let mut rnd := seed
@@ -78,34 +87,36 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
     rnd := nextRand rnd
     let pick : Nat := if raws.isEmpty then 0 else (rnd / 7).toNat % raws.size
     let r : Nat := raws[pick]?.getD 0
+    let rm : Nat := mraws[pick]?.getD 0
     let w := rnd / 3
     match (rnd / 1024).toNat % 8 with
     | 0 =>
       let (p, s') := GK.node.new s w.toUInt32 ⟨r⟩
-      let (q, m') := mNewNode m w.toUInt32 ⟨r⟩
+      let (q, m') := mNewNode m w.toUInt32 ⟨rm⟩
       s := s'; m := m'
       raws := raws.push p.raw
-      ts := ts.push p.raw.toUInt64; tm := tm.push q.raw.toUInt64
+      mraws := mraws.push q.raw
     | 1 =>
       let (p, s') := GK.edge.new s ⟨r⟩ ⟨r⟩ ⟨r⟩
-      let (q, m') := mNewEdge m ⟨r⟩ ⟨r⟩ ⟨r⟩
+      let (q, m') := mNewEdge m ⟨rm⟩ ⟨rm⟩ ⟨rm⟩
       s := s'; m := m'
       raws := raws.push p.raw
-      ts := ts.push p.raw.toUInt64; tm := tm.push q.raw.toUInt64
-    | 2 => s := GK.node.setLabel s ⟨r⟩ w.toUInt32; m := mSetLabel m ⟨r⟩ w.toUInt32
-    | 3 => s := GK.node.setFirstEdge s ⟨r⟩ ⟨r⟩; m := mSetFirstEdge m ⟨r⟩ ⟨r⟩
-    | 4 => s := GK.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨r⟩ : Ptr GK.edge) GK.EdgeField.next ⟨r⟩
-    | 5 => s := GK.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨r⟩ : Ptr GK.edge) GK.EdgeField.dst ⟨r⟩
+      mraws := mraws.push q.raw
+    | 2 => s := GK.node.setLabel s ⟨r⟩ w.toUInt32; m := mSetLabel m ⟨rm⟩ w.toUInt32
+    | 3 => s := GK.node.setFirstEdge s ⟨r⟩ ⟨r⟩; m := mSetFirstEdge m ⟨rm⟩ ⟨rm⟩
+    | 4 => s := GK.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.edge) GK.EdgeField.next ⟨rm⟩
+    | 5 => s := GK.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.edge) GK.EdgeField.dst ⟨rm⟩
     | 6 =>
       if (rnd / 65536).toNat % 2 == 0 then
-        s := GK.node.free s ⟨r⟩; m := m.free (⟨r⟩ : Ptr GK.node)
+        s := GK.node.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.node)
       else
-        s := GK.edge.free s ⟨r⟩; m := m.free (⟨r⟩ : Ptr GK.edge)
+        s := GK.edge.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.edge)
     | _ =>
-      ts := ts.push (obsStore s r); tm := tm.push (obsModel m r)
+      ts := ts.push (obsStore s r); tm := tm.push (obsModel m rm)
   -- At the end, read every object ever allocated, on both sides.
-  for raw in raws do
-    ts := ts.push (obsStore s raw); tm := tm.push (obsModel m raw)
+  for i in [:raws.size] do
+    ts := ts.push (obsStore s raws[i]!)
+    tm := tm.push (obsModel m (mraws[i]?.getD 0))
   return (ts, tm)
 
 def main (args : List String) : IO UInt32 := do

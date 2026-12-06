@@ -1,6 +1,5 @@
 import Lean
-import Bytestore.SlotMap.Spec
-import Bytestore.SlotMap.OwnSpec
+import Bytestore.MemPrim.Own
 import Bytestore.Schema.Runtime
 
 /-!
