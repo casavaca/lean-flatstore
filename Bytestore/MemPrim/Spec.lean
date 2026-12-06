@@ -280,5 +280,260 @@ theorem raw_ne_zero_of_gen {k : K} (p : Ptr k) (hg : 1 ≤ genOf p.raw) : p.raw 
   unfold genOf at hg
   omega
 
+/-! ## What a store keeps true
+
+The free list lives in the headers of the slots that are on it, so what a store keeps true has to
+say what that list is. It is said with an existential: there is a list of slots that the headers
+thread, and every slot on it is dead, below `next`, and able to take another generation.
+
+Nothing here bounds the number of slots, the size of a pointer or a field's value.
+-/
+
+/-- The free list the headers thread, from a head of `s + 1` (or `0` for the empty list). -/
+inductive FreeList (hdr : Mem) : Nat → List Nat → Prop
+  | nil : FreeList hdr 0 []
+  | cons {s : Nat} {rest : List Nat} :
+      FreeList hdr (linkOf (hdr.read s)) rest → FreeList hdr (s + 1) (s :: rest)
+
+/-- Writing a header that is not on the free list leaves the list as it was. -/
+theorem FreeList.write_other {hdr : Mem} {hd : Nat} {l : List Nat} (h : FreeList hdr hd l)
+    (i v : Nat) (hi : i ∉ l) : FreeList (hdr.write i v) hd l := by
+  induction h with
+  | nil => exact .nil
+  | @cons s rest hch ih =>
+    refine .cons ?_
+    rw [Mem.read_write_of_ne _ v (fun e => hi (by rw [e]; exact List.mem_cons_self))]
+    exact ih (fun hm => hi (List.mem_cons_of_mem _ hm))
+
+/-- An empty list has a zero head, and a zero head an empty list. -/
+theorem FreeList.head_zero_iff {hdr : Mem} {hd : Nat} {l : List Nat} (h : FreeList hdr hd l) :
+    hd = 0 ↔ l = [] := by
+  cases h with
+  | nil => exact ⟨fun _ => rfl, fun _ => rfl⟩
+  | cons _ => exact ⟨fun e => by omega, fun e => by simp at e⟩
+
+/-- What one class's table keeps true. -/
+structure TabWf (t : Table) : Prop where
+  /-- The headers thread a list of dead slots below `next`, each able to take another generation,
+  and no slot is on it twice. -/
+  free : ∃ l, FreeList t.hdr t.freeHead l ∧ l.Nodup ∧
+    ∀ s ∈ l, s < t.next ∧ hdrAlive (t.hdr.read s) = false ∧ genOfH (t.hdr.read s) < maxGen
+  /-- A slot never used holds a zero header. -/
+  above : ∀ s, t.next ≤ s → t.hdr.read s = 0
+  /-- A live slot's generation is at least one, so no live pointer is `0`. -/
+  live_gen : ∀ s, hdrAlive (t.hdr.read s) = true → 1 ≤ genOfH (t.hdr.read s)
+
+/-- What a store keeps true: one table per class, each of them well formed. -/
+structure Wf (st : Store K) : Prop where
+  size : st.tabs.size = numCls
+  tabs : ∀ c, TabWf (st.tab c)
+
+theorem tabWf_empty : TabWf Table.empty :=
+  ⟨⟨[], .nil, List.nodup_nil, by simp⟩, fun _ _ => rfl, fun s h => by
+    rw [show Table.empty.hdr.read s = 0 from rfl] at h
+    exact absurd h (by simp)⟩
+
+theorem wf_empty : Wf (Store.empty (K := K)) := by
+  refine ⟨by simp [Store.empty, numCls], fun c => ?_⟩
+  unfold Store.tab Store.empty
+  by_cases hc : c < numCls
+  · simp only
+    rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
+      Array.getElem?_eq_getElem (by simpa using hc), Array.getElem_replicate]
+    exact tabWf_empty
+  · simp only
+    rw [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?,
+      Array.getElem?_eq_none (by simp; omega)]
+    exact tabWf_empty
+
+/-- A live slot is a slot in use: a slot never used holds a zero header, which is not alive. -/
+theorem slot_lt_next {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd r = true) :
+    slotOf r < t.next := by
+  rcases Nat.lt_or_ge (slotOf r) t.next with hlt | hge
+  · exact hlt
+  · rw [aliveRaw, beq_iff_eq, h.above _ hge] at ha
+    exact absurd ha.symm (by simp [mkHdr])
+
+/-! ## Freeing -/
+
+theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd r = true) :
+    TabWf (freeAt t r) := by
+  have hgen := genOf_le r
+  have hslot : slotOf r < t.next := slot_lt_next h ha
+  have hodd : hdrAlive (t.hdr.read (slotOf r)) = true := by
+    rw [aliveRaw, beq_iff_eq] at ha
+    rw [ha]
+    exact mkHdr_alive _ _
+  obtain ⟨l, hl, hnd, hmem⟩ := h.free
+  -- The freed slot is on no free list: every slot on one is dead.
+  have hnotmem : slotOf r ∉ l := by
+    intro hm
+    have hd := (hmem _ hm).2.1
+    rw [hodd] at hd
+    exact absurd hd (by simp)
+  by_cases hret : genOf r < maxGen
+  case pos =>
+    -- The slot goes on the front of the list.
+    have hf : freeAt t r =
+        ⟨t.hdr.write (slotOf r) (deadHdr t.freeHead (genOf r)), t.fld, t.next, slotOf r + 1⟩ := by
+      unfold freeAt
+      cases t
+      dsimp only
+      rw [ite_eq_left hret]
+    rw [hf]
+    refine ⟨⟨slotOf r :: l, ?_, ?_, ?_⟩, ?_, ?_⟩
+    · dsimp only
+      refine .cons ?_
+      rw [Mem.read_write_self, linkOf_deadHdr hgen]
+      exact hl.write_other _ _ hnotmem
+    · exact List.nodup_cons.mpr ⟨hnotmem, hnd⟩
+    · intro s hs
+      dsimp only
+      rcases List.mem_cons.mp hs with hs' | hs'
+      · subst hs'
+        rw [Mem.read_write_self]
+        exact ⟨hslot, deadHdr_not_alive _ _, by rw [genOfH_deadHdr hgen]; omega⟩
+      · have hne : s ≠ slotOf r := fun e => hnotmem (by rw [← e]; exact hs')
+        rw [Mem.read_write_of_ne _ _ hne]
+        exact hmem s hs'
+    · intro s hsn
+      dsimp only at hsn ⊢
+      have hne : s ≠ slotOf r := by omega
+      rw [Mem.read_write_of_ne _ _ hne]
+      exact h.above s hsn
+    · intro s hs
+      dsimp only at hs ⊢
+      by_cases hsame : s = slotOf r
+      · rw [hsame, Mem.read_write_self, deadHdr_not_alive] at hs
+        exact absurd hs (by simp)
+      · rw [Mem.read_write_of_ne _ _ hsame] at hs ⊢
+        exact h.live_gen s hs
+  case neg =>
+    -- The slot is retired: the list does not change.
+    have hf : freeAt t r =
+        ⟨t.hdr.write (slotOf r) (deadHdr 0 (genOf r)), t.fld, t.next, t.freeHead⟩ := by
+      unfold freeAt
+      cases t
+      dsimp only
+      rw [ite_eq_right hret]
+    rw [hf]
+    refine ⟨⟨l, ?_, hnd, ?_⟩, ?_, ?_⟩
+    · exact hl.write_other _ _ hnotmem
+    · intro s hs
+      dsimp only
+      have hne : s ≠ slotOf r := fun e => hnotmem (by rw [← e]; exact hs)
+      rw [Mem.read_write_of_ne _ _ hne]
+      exact hmem s hs
+    · intro s hsn
+      dsimp only at hsn ⊢
+      have hne : s ≠ slotOf r := by omega
+      rw [Mem.read_write_of_ne _ _ hne]
+      exact h.above s hsn
+    · intro s hs
+      dsimp only at hs ⊢
+      by_cases hsame : s = slotOf r
+      · rw [hsame, Mem.read_write_self, deadHdr_not_alive] at hs
+        exact absurd hs (by simp)
+      · rw [Mem.read_write_of_ne _ _ hsame] at hs ⊢
+        exact h.live_gen s hs
+
+theorem wf_free {st : Store K} (h : Wf st) {k : K} (p : Ptr k) : Wf (st.free p) := by
+  unfold Store.free
+  by_cases hp : st.alive p = true
+  case neg => rw [ite_eq_right hp]; exact h
+  case pos =>
+    rw [ite_eq_left hp]
+    refine ⟨by rw [size_modifyTab]; exact h.size, fun c => ?_⟩
+    by_cases hc : c = cls k
+    · subst hc
+      rw [tab_modifyTab_self st (cls k) (by rw [h.size]; exact cls_lt k) _]
+      exact tabWf_freeAt (h.tabs (cls k)) hp
+    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+      exact h.tabs c
+
+/-- Liveness and reads only look at the class's table, so an untouched table says nothing
+changed, and a pointer dead on both sides reads the default on both sides. -/
+theorem same_of_tab_eq {st st' : Store K} {k' : K} (q : Ptr k') (g : Field k')
+    (ht : st'.tab (cls k') = st.tab (cls k')) :
+    st'.alive q = st.alive q ∧ st'.get q g = st.get q g := by
+  refine ⟨by unfold Store.alive aliveRaw; rw [ht], ?_⟩
+  unfold Store.get Store.alive aliveRaw readF
+  rw [ht]
+
+theorem same_of_dead {st st' : Store K} {k' : K} (q : Ptr k') (g : Field k')
+    (h1 : st'.alive q = false) (h2 : st.alive q = false) :
+    st'.alive q = st.alive q ∧ st'.get q g = st.get q g := by
+  refine ⟨by rw [h1, h2], ?_⟩
+  unfold Store.get
+  rw [ite_eq_right (by simpa using h1), ite_eq_right (by simpa using h2)]
+
+/-- After `free`, the pointer is dead and every other object is as it was. -/
+theorem free_dead {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (hsize : cls k < st.tabs.size) :
+    (st.free p).alive p = false ∧
+    ∀ {k' : K} (q : Ptr k') (g : Field k'), (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) →
+      (st.free p).alive q = st.alive q ∧ (st.free p).get q g = st.get q g := by
+  have hgen := genOf_le p.raw
+  by_cases hp : st.alive p = true
+  case neg =>
+    -- Freeing a dead pointer changes nothing.
+    have hst : st.free p = st := by unfold Store.free; rw [ite_eq_right hp]
+    rw [hst]
+    exact ⟨by simpa using hp, fun q g _ => ⟨rfl, rfl⟩⟩
+  case pos =>
+  -- The tables after the free.
+  have htab : (st.free p).tab (cls k) = freeAt (st.tab (cls k)) p.raw := by
+    unfold Store.free
+    rw [ite_eq_left hp, tab_modifyTab_self st (cls k) hsize _]
+  have hother : ∀ c, c ≠ cls k → (st.free p).tab c = st.tab c := by
+    intro c hc
+    unfold Store.free
+    rw [ite_eq_left hp]
+    exact tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _
+  have hfld : (freeAt (st.tab (cls k)) p.raw).fld = (st.tab (cls k)).fld := by
+    unfold freeAt
+    cases st.tab (cls k)
+    dsimp only
+    split <;> rfl
+  have hhdr : ∀ s, s ≠ slotOf p.raw →
+      (freeAt (st.tab (cls k)) p.raw).hdr.read s = (st.tab (cls k)).hdr.read s := by
+    intro s hs
+    unfold freeAt
+    cases st.tab (cls k)
+    dsimp only
+    split <;> exact Mem.read_write_of_ne _ _ hs
+  have hhdr_self : (freeAt (st.tab (cls k)) p.raw).hdr.read (slotOf p.raw) =
+      deadHdr (if genOf p.raw < maxGen then (st.tab (cls k)).freeHead else 0) (genOf p.raw) := by
+    unfold freeAt
+    cases st.tab (cls k)
+    dsimp only
+    split <;> rw [Mem.read_write_self]
+  -- A pointer at the freed slot is dead afterwards, whatever its kind: the header is dead.
+  have hdead : ∀ {k' : K} (q : Ptr k'), cls k' = cls k → slotOf q.raw = slotOf p.raw →
+      (st.free p).alive q = false := by
+    intro k' q hc hs
+    rw [← Bool.not_eq_true]
+    intro ha
+    rw [alive_iff, hc, htab, hs, hhdr_self] at ha
+    exact mkHdr_ne_deadHdr (kindIdx k') (genOf q.raw) _ _ ha.symm
+  refine ⟨hdead p rfl rfl, fun {k'} q g hne => ?_⟩
+  by_cases hc : cls k' = cls k
+  case neg => exact same_of_tab_eq q g (hother (cls k') hc)
+  case pos =>
+  by_cases hs : slotOf q.raw = slotOf p.raw
+  · -- The freed slot: `q` was dead there already, since `p` was the live object.
+    refine same_of_dead q g (hdead q hc hs) ?_
+    rw [← Bool.not_eq_true]
+    intro hqa
+    obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot hc hp hqa hs
+    rcases hne with hne | hne
+    · exact hne hk.symm
+    · exact hne hraw.symm
+  · -- Another slot: its header and its words are untouched.
+    refine ⟨?_, ?_⟩
+    · unfold Store.alive aliveRaw
+      rw [hc, htab, hhdr _ hs]
+    · unfold Store.get Store.alive aliveRaw readF
+      rw [hc, htab, hhdr _ hs, hfld]
+
 end MemPrim
 end Bytestore
