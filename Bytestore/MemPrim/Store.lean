@@ -1,5 +1,5 @@
 import Bytestore.MemPrim.Bits
-import Bytestore.SlotMap.Schema
+import Bytestore.Schema.Class
 
 /-!
 # The slot map, written once

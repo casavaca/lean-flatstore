@@ -1,4 +1,5 @@
 import Bytestore
+import Test.OwnModel
 
 /-!
 # The same graph, with the edge list owned
@@ -12,7 +13,7 @@ own field of a live object holds a live object.
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.OwnSchema
+open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
 
 inductive OKind | node | edge
   deriving DecidableEq, Repr

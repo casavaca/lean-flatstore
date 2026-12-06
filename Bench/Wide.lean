@@ -1,4 +1,5 @@
 import Bytestore
+import Test.Model
 
 /-!
 # A schema with kinds of very different sizes
@@ -10,7 +11,7 @@ reports the time and the peak resident memory, which is what the layout is about
 -/
 
 namespace Wide
-open Bytestore Bytestore.Schema
+open Bytestore Bytestore.Schema Bytestore.MemPrim
 
 inductive K | small | wide
   deriving DecidableEq, Repr
@@ -61,8 +62,8 @@ instance : Schema K where
     | .small, _ => 0
     | .wide, _ => 0
 
-@[noinline] def build (n : Nat) : Array (Ptr K.small) × Array (Ptr K.wide) × SlotMap K := Id.run do
-  let mut s : SlotMap K := SlotMap.empty
+@[noinline] def build (n : Nat) : Array (Ptr K.small) × Array (Ptr K.wide) × MemMap K := Id.run do
+  let mut s : MemMap K := MemMap.empty
   let mut ss : Array (Ptr K.small) := #[]
   let mut ws : Array (Ptr K.wide) := #[]
   for i in [:n] do
@@ -77,16 +78,16 @@ instance : Schema K where
 
 /-! Accessors of the type the user means, as `Test/Graph.lean` writes them. -/
 
-@[inline] def getSmall (s : SlotMap K) (p : Ptr K.small) : UInt64 := s.get p SmallF.a
-@[inline] def setSmall (s : SlotMap K) (p : Ptr K.small) (v : UInt64) : SlotMap K :=
+@[inline] def getSmall (s : MemMap K) (p : Ptr K.small) : UInt64 := s.get p SmallF.a
+@[inline] def setSmall (s : MemMap K) (p : Ptr K.small) (v : UInt64) : MemMap K :=
   s.set p SmallF.a v
-@[inline] def getWide0 (s : SlotMap K) (q : Ptr K.wide) : UInt64 := s.get q WideF.f0
-@[inline] def getWideF (s : SlotMap K) (q : Ptr K.wide) : UInt64 := s.get q WideF.ff
-@[inline] def setWideF (s : SlotMap K) (q : Ptr K.wide) (v : UInt64) : SlotMap K :=
+@[inline] def getWide0 (s : MemMap K) (q : Ptr K.wide) : UInt64 := s.get q WideF.f0
+@[inline] def getWideF (s : MemMap K) (q : Ptr K.wide) : UInt64 := s.get q WideF.ff
+@[inline] def setWideF (s : MemMap K) (q : Ptr K.wide) (v : UInt64) : MemMap K :=
   s.set q WideF.ff v
 
-@[noinline] def pass (s : SlotMap K) (ss : Array (Ptr K.small)) (ws : Array (Ptr K.wide)) :
-    SlotMap K × UInt64 := Id.run do
+@[noinline] def pass (s : MemMap K) (ss : Array (Ptr K.small)) (ws : Array (Ptr K.wide)) :
+    MemMap K × UInt64 := Id.run do
   let mut s := s
   for p in ss do
     s := setSmall s p (getSmall s p + 1)

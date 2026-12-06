@@ -2,21 +2,18 @@ import Test.Graph
 import Bytestore.MemPrim.Spec
 
 /-!
-# A store value cannot be taken apart
+# A memory cannot be taken apart
 
-`SlotMap` and `OwnMap` hold their model in a `Sealed`, so eliminating one yields a predicate, a
-proof and a `Squash` of an opaque type: nothing a program can read. These are the attempts, as
-`example`s that must fail; each is spelled out in a comment, since a file cannot contain code
-that does not compile.
+The whole library is ordinary Lean over five memory primitives, so `Mem` is the one type that has
+to hold its contents in a `Sealed`: a store is a transparent record of tables of `Mem`s, and
+reading one goes through the primitives, where the logic and the run time agree by construction.
 
-- Reading a field of the model, as `SlotMap.casesOn s (fun m => m.next)` did while the model was
-  the structure's own field: the field is now a `Sealed`, which has no `next`.
-- Consuming the run-time handle: `Squash.lift handle (fun _ => 1)` needs `Subsingleton Nat`.
-- Recovering the model from the predicate: `Classical.choose uniq` is noncomputable.
+These are the attempts that must fail, spelled out in comments since a file cannot contain code
+that does not compile, and the checks that the primitives behave the same in both.
 -/
 
 namespace Example
-open Bytestore
+open Bytestore Bytestore.MemPrim
 
 /-! ## A memory cannot be taken apart either
 
@@ -57,12 +54,12 @@ because its slot is past the slots in use. These check that the two agree.
 -/
 
 /-- Writing through a pointer shifted by `2^64` does not touch the object it would truncate to. -/
-example : (let (p, s) := addNode (SlotMap.empty : SlotMap Kind) 7
+example : (let (p, s) := addNode (MemMap.empty : MemMap Kind) 7
            let s := setLabel s (⟨p.raw + 2 ^ 64⟩ : Node) 99
            label s p) = 7 := by native_decide
 
 /-- Freeing through a shifted pointer leaves the object alive, as `free_dead` says. -/
-example : (let (p, s) := addNode (SlotMap.empty : SlotMap Kind) 7
+example : (let (p, s) := addNode (MemMap.empty : MemMap Kind) 7
            let s := Ops.free s (⟨p.raw + 2 ^ 64⟩ : Node)
            (Ops.alive s p, Ops.alive s (⟨p.raw + 2 ^ 64⟩ : Node))) = (true, false) := by
   native_decide
@@ -81,9 +78,14 @@ instance : FieldCodec Tree where …  wide := true …                   -- cons
 ```
 -/
 
-/-- Eliminating a store is allowed, and gives nothing: this is the only computable use. -/
-def constantly (s : SlotMap Kind) : Nat := SlotMap.casesOn (motive := fun _ => Nat) s fun _ => 0
+/-! ## Where the seal has to be
 
-example (s : SlotMap Kind) : constantly s = 0 := rfl
+Eliminating a store is allowed and harmless: it yields the tables, whose words can only be read
+through the primitives. The seal is one level down, on the function inside a `Mem`.
+-/
+
+def constantly (s : MemMap Kind) : Nat := MemMap.casesOn (motive := fun _ => Nat) s fun _ _ => 0
+
+example (s : MemMap Kind) : constantly s = 0 := rfl
 
 end Example

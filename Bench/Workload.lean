@@ -16,11 +16,11 @@ as it goes, then reads every node and its neighbours.
 -/
 
 namespace Example
-open Bytestore
+open Bytestore Bytestore.MemPrim
 
 /-! ## The slot map, written directly -/
 
-def buildSM (s₀ : SlotMap Kind) (n : Nat) : Array Node × SlotMap Kind := Id.run do
+def buildSM (s₀ : MemMap Kind) (n : Nat) : Array Node × MemMap Kind := Id.run do
   let mut s := s₀
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
@@ -40,7 +40,7 @@ def buildSM (s₀ : SlotMap Kind) (n : Nat) : Array Node × SlotMap Kind := Id.r
       s := s'.set a NodeF.firstEdge (.of e)
   return (ns, s)
 
-def sumAllSM (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
+def sumAllSM (s : MemMap Kind) (ns : Array Node) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
     acc := acc + (s.get p NodeF.label).toUInt64
@@ -53,7 +53,7 @@ def sumAllSM (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
         q := s.get e EdgeF.next
   return acc
 
-def bumpAllSM (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run do
+def bumpAllSM (s₀ : MemMap Kind) (ns : Array Node) : MemMap Kind := Id.run do
   let mut s := s₀
   for p in ns do
     let mut q := s.get p NodeF.firstEdge
@@ -68,7 +68,7 @@ def bumpAllSM (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run d
   return s
 
 def workloadSM (n : Nat) : UInt64 :=
-  let (ns, s) := buildSM SlotMap.empty n
+  let (ns, s) := buildSM MemMap.empty n
   sumAllSM (bumpAllSM s ns) ns
 
 /-! ## The same graph without the library
@@ -149,7 +149,7 @@ cache for a small `n`: it is where a flat layout should win.
 @[inline] def mix (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
 
 def hotSM (n : Nat) : UInt64 := Id.run do
-  let mut s : SlotMap Kind := SlotMap.empty
+  let mut s : MemMap Kind := MemMap.empty
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
     let (p, s') := s.alloc Kind.node fun
@@ -170,7 +170,7 @@ def hotSM (n : Nat) : UInt64 := Id.run do
 /-- Free and allocate in batches: `n` nodes, then rounds that free a block of 64 nodes at a
 pseudorandom position and allocate 64 new ones in their place, `4 * n` frees in all. -/
 def churnSM (n : Nat) : UInt64 := Id.run do
-  let mut s : SlotMap Kind := SlotMap.empty
+  let mut s : MemMap Kind := MemMap.empty
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
     let (p, s') := s.alloc Kind.node fun
@@ -229,7 +229,7 @@ owning store. Comparing those two isolates what the liveness checks cost: the lo
 same and only the checks differ.
 -/
 
-def smSumEdges (s : SlotMap Kind) (e : Edge) : Nat → UInt64 → UInt64
+def smSumEdges (s : MemMap Kind) (e : Edge) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | fuel + 1, acc =>
     let d : Node := s.get e EdgeF.dst
@@ -237,7 +237,7 @@ def smSumEdges (s : SlotMap Kind) (e : Edge) : Nat → UInt64 → UInt64
     let q : PtrN Kind.edge := s.get e EdgeF.next
     if q.raw = 0 then acc else smSumEdges s ⟨q.raw⟩ fuel acc
 
-def smBumpEdges (s : SlotMap Kind) (e : Edge) : Nat → SlotMap Kind
+def smBumpEdges (s : MemMap Kind) (e : Edge) : Nat → MemMap Kind
   | 0 => s
   | fuel + 1 =>
     let d : Node := s.get e EdgeF.dst
@@ -246,7 +246,7 @@ def smBumpEdges (s : SlotMap Kind) (e : Edge) : Nat → SlotMap Kind
     let s := s.set d NodeF.label (v + 1)
     if q.raw = 0 then s else smBumpEdges s ⟨q.raw⟩ fuel
 
-def sumDirect (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
+def sumDirect (s : MemMap Kind) (ns : Array Node) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
     acc := acc + (s.get p NodeF.label).toUInt64
@@ -254,7 +254,7 @@ def sumDirect (s : SlotMap Kind) (ns : Array Node) : UInt64 := Id.run do
     if q.raw = 0 then pure () else acc := acc + smSumEdges s ⟨q.raw⟩ 8 0
   return acc
 
-def bumpDirect (s₀ : SlotMap Kind) (ns : Array Node) : SlotMap Kind := Id.run do
+def bumpDirect (s₀ : MemMap Kind) (ns : Array Node) : MemMap Kind := Id.run do
   let mut s := s₀
   for p in ns do
     let q : PtrN Kind.edge := s.get p NodeF.firstEdge

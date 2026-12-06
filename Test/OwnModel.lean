@@ -1,4 +1,4 @@
-import Bytestore.SlotMap.Model
+import Test.Model
 
 /-!
 # Ownership: the model
@@ -19,20 +19,6 @@ ordinary data fields of type `Ptr` or `PtrN` and are checked on use, as in the p
 namespace Bytestore
 open Schema
 
-class OwnSchema (K : Type) extends Schema K where
-  /-- The own fields of each kind. -/
-  Own : K → Type
-  /-- The kind of object an own field holds. -/
-  target : {k : K} → Own k → K
-  /-- The word of the slot an own field lives in; disjoint from the data fields' words. -/
-  oindex : {k : K} → Own k → Nat
-  oindex_lt : ∀ {k : K} (o : Own k), oindex o < slotWidth k
-  oindex_inj : ∀ {k : K} {o o' : Own k}, oindex o = oindex o' → o = o'
-  oindex_ne : ∀ {k : K} (f : Field k) (o : Own k), ∀ i < (codec f).words, index f + i ≠ oindex o
-  /-- Every own field of a kind, so that `alloc` can empty them and `free` can release them. -/
-  owns : (k : K) → List (Own k)
-  mem_owns : ∀ {k : K} (o : Own k), o ∈ owns k
-
 open OwnSchema
 
 /-- The model slot of the object a stored own word names, read as a pointer of kind `k`. -/
@@ -44,12 +30,6 @@ theorem gslot_eq {K : Type} [OwnSchema K] (k : K) (w : Nat) :
 /-- The model's number for a pointer built from a word. -/
 theorem gr_mk {K : Type} [Schema K] {k : K} (w : Nat) :
     Model.gr (⟨w⟩ : Ptr k) = graw (cls k) w := rfl
-
-/-- An own field's word is a word of the slot, and a slot is at most `65536` words. -/
-theorem oindex_lt' {K : Type} [OwnSchema K] {k : K} (o : Own k) : oindex o < 65536 := by
-  have := oindex_lt o
-  have := slotWidth_lt k
-  omega
 
 variable {K : Type} [OwnSchema K]
 

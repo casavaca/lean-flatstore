@@ -9,7 +9,7 @@ layout and header words as the slot map, but no schema and no codec, so a field 
 -/
 
 namespace Example
-open Bytestore
+open Bytestore Bytestore.MemPrim
 
 /-- Nodes have 2 words (label, firstEdge), edges 3 (src, dst, next); `width` is 3. -/
 structure Hand where

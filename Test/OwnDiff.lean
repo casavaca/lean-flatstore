@@ -8,7 +8,7 @@ time, and on `OwnModel OKind`, which runs as the model is written. Every observa
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.OwnSchema
+open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
 
 def omain (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 20000

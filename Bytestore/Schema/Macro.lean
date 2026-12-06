@@ -1,6 +1,5 @@
 import Lean
 import Bytestore.MemPrim.Own
-import Bytestore.Schema.Runtime
 
 /-!
 # `slot_schema`: a schema, its accessors and its store, generated

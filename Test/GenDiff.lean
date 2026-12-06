@@ -1,4 +1,5 @@
 import Bytestore
+import Test.Model
 
 /-!
 # The generated store against the model

@@ -1,6 +1,4 @@
 import Bench.Workload
-import Bench.MemRing
-import Bench.MemOwnRing
 import Bench.Hand
 import Test.OwnGraph
 
@@ -13,48 +11,30 @@ that runs after another one in the same process starts with memory the first one
 and freed, and is measured faster than it is. The first run of a process pays for mapping fresh
 memory; later runs reuse it.
 
-Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `gen`, `own`, `own-gen`, `hashmap`, `hand`,
-`model`, `direct`, `mem`, `mem-direct`, `mem-own`. `mem` and `mem-direct` are the one-definition slot map of
-`Bytestore/MemPrim/`, written the same way as `slotmap` and `direct`. `own` is the slot map with the edge list owned, walked through `LivePtr` with
-no liveness check; `direct` is the plain slot map with the same tail-recursive traversal, so that
-the two differ only in the checks.
+Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
+`hashmap`, `hand`, `model`, `direct`. `slotmap` is the store written against its generic API and
+`gen` the one `slot_schema` emits, which is the same store reached through typed accessors; `own`
+and `own-gen` are their owning counterparts, where the edge list is owned and walked through
+`LivePtr` with no liveness check. `hand`, `hashmap` and `direct` are the baselines: `direct` is
+the same traversal over plain arrays, with no store at all.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
 
-open Example Bytestore
+open Example Bytestore Bytestore.MemPrim
 
 /-- Each phase is a function that is not inlined, so that its work happens between the two clock
 readings around the call. -/
-@[noinline] def runBuildSM (n : Nat) : IO (Array Node × SlotMap Kind) := pure (buildSM .empty n)
-@[noinline] def runBumpSM (s : SlotMap Kind) (ns : Array Node) : IO (SlotMap Kind) :=
+@[noinline] def runBuildSM (n : Nat) : IO (Array Node × MemMap Kind) := pure (buildSM .empty n)
+@[noinline] def runBumpSM (s : MemMap Kind) (ns : Array Node) : IO (MemMap Kind) :=
   pure (bumpAllSM s ns)
-@[noinline] def runSumSM (s : @& SlotMap Kind) (ns : @& Array Node) : IO UInt64 :=
+@[noinline] def runSumSM (s : @& MemMap Kind) (ns : @& Array Node) : IO UInt64 :=
   pure (sumAllSM s ns)
 
-@[noinline] def runBumpDirect (s : SlotMap Kind) (ns : Array Node) : IO (SlotMap Kind) :=
+@[noinline] def runBumpDirect (s : MemMap Kind) (ns : Array Node) : IO (MemMap Kind) :=
   pure (bumpDirect s ns)
-@[noinline] def runSumDirect (s : @& SlotMap Kind) (ns : @& Array Node) : IO UInt64 :=
+@[noinline] def runSumDirect (s : @& MemMap Kind) (ns : @& Array Node) : IO UInt64 :=
   pure (sumDirect s ns)
-
-@[noinline] def runBuildMem (n : Nat) : IO (Array Node × MemPrim.Store Kind) :=
-  pure (buildMem MemPrim.Store.empty n)
-@[noinline] def runBumpMem (s : MemPrim.Store Kind) (ns : Array Node) :
-    IO (MemPrim.Store Kind) := pure (bumpAllMem s ns)
-@[noinline] def runSumMem (s : @& MemPrim.Store Kind) (ns : @& Array Node) : IO UInt64 :=
-  pure (sumAllMem s ns)
-
-@[noinline] def runBumpMemDirect (s : MemPrim.Store Kind) (ns : Array Node) :
-    IO (MemPrim.Store Kind) := pure (bumpMemDirect s ns)
-@[noinline] def runSumMemDirect (s : @& MemPrim.Store Kind) (ns : @& Array Node) : IO UInt64 :=
-  pure (sumMemDirect s ns)
-
-@[noinline] def runBuildMemOwn (n : Nat) : IO (Array ONode × MemPrim.OwnMap OKind) :=
-  pure (buildMemOwn n)
-@[noinline] def runBumpMemOwn (u : MemPrim.OwnMap OKind) (ns : Array ONode) :
-    IO (MemPrim.OwnMap OKind) := pure (bumpMemOwn u ns)
-@[noinline] def runSumMemOwn (u : @& MemPrim.OwnMap OKind) (ns : @& Array ONode) : IO UInt64 :=
-  pure (sumMemOwn u ns)
 
 @[noinline] def runBuildOwn (n : Nat) : IO (Array ONode × OwnMap OKind) := pure (buildOwn n)
 @[noinline] def runBumpOwn (u : OwnMap OKind) (ns : Array ONode) : IO (OwnMap OKind) :=
@@ -109,36 +89,6 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let s ← runBumpSM s ns
     let t2 ← IO.monoNanosNow
     let r ← runSumSM s ns
-    let t3 ← IO.monoNanosNow
-    release s ns
-    let t4 ← IO.monoNanosNow
-    return some (#[t0, t1, t2, t3, t4], r)
-  | "mem-own" =>
-    let (ns, u) ← runBuildMemOwn n
-    let t1 ← IO.monoNanosNow
-    let u ← runBumpMemOwn u ns
-    let t2 ← IO.monoNanosNow
-    let r ← runSumMemOwn u ns
-    let t3 ← IO.monoNanosNow
-    release u ns
-    let t4 ← IO.monoNanosNow
-    return some (#[t0, t1, t2, t3, t4], r)
-  | "mem" =>
-    let (ns, s) ← runBuildMem n
-    let t1 ← IO.monoNanosNow
-    let s ← runBumpMem s ns
-    let t2 ← IO.monoNanosNow
-    let r ← runSumMem s ns
-    let t3 ← IO.monoNanosNow
-    release s ns
-    let t4 ← IO.monoNanosNow
-    return some (#[t0, t1, t2, t3, t4], r)
-  | "mem-direct" =>
-    let (ns, s) ← runBuildMem n
-    let t1 ← IO.monoNanosNow
-    let s ← runBumpMemDirect s ns
-    let t2 ← IO.monoNanosNow
-    let r ← runSumMemDirect s ns
     let t3 ← IO.monoNanosNow
     release s ns
     let t4 ← IO.monoNanosNow

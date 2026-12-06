@@ -1,21 +1,21 @@
 import Bytestore
+import Test.OwnModel
 
 /-!
-# The generated owning store against `OwnMap`
+# The generated owning store against the ownership model
 
-The owning store `slot_schema` generates is `OwnMap` in the logic — it holds one — and its own
-byte writes at run time, through `implemented_by` wrappers that `unsafeCast` it to the generated
-representation. Those wrappers are trusted, so this is the test behind them: the same random
-sequence of allocations, writes, puts, takes and frees runs on the generated store and on
-`OwnMap`, on arbitrary pointers including dead ones, owned ones and pointers of the wrong kind,
-and every observation must agree.
+The owning store `slot_schema` generates **is** `MemPrim.OwnMap`, so the reference it is checked
+against is the ownership model of `Test/OwnModel.lean`, which is written independently: the same
+random sequence of allocations, data writes, `put`s, `take`s and frees runs on both, on arbitrary
+pointers including dead ones, owned ones and pointers of the wrong kind, and every observation
+must agree.
 
-`owndiff` already checks `OwnMap` against the model, so agreement here carries through to the
-model.
+The two pack a pointer differently, so each side keeps its own pointers and what is hashed is what
+a pointer leads to rather than its value.
 -/
 
 namespace OwnGenDiff
-open Bytestore Bytestore.Schema Bytestore.OwnSchema
+open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
 
 slot_schema OK where
   | node => label : UInt32, own firstEdge : edge
@@ -38,8 +38,8 @@ def obsGen (s : OK.OStore) (raw : Nat) : UInt64 :=
   let h := mix h (if OK.node.oowned s n then 4 else 0)
   mix h (if OK.edge.oowned s e then 8 else 0)
 
-/-- The same, on `OwnMap`. -/
-def obsMap (u : OwnMap OK) (raw : Nat) : UInt64 :=
+/-- The same, on the ownership model. -/
+def obsMap (u : OwnModel OK) (raw : Nat) : UInt64 :=
   let n : Ptr OK.node := ⟨raw⟩
   let e : Ptr OK.edge := ⟨raw⟩
   let h := mix 17 (u.get n OK.NodeField.label).toUInt64
@@ -55,7 +55,7 @@ def obsMap (u : OwnMap OK) (raw : Nat) : UInt64 :=
 /-- One run: the sequence of per-step observation hashes, from both sides. -/
 def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run do
   let mut s := OK.OStore.empty
-  let mut u : OwnMap OK := OwnMap.empty
+  let mut u : OwnModel OK := OwnModel.empty
   let mut raws : Array Nat := #[]
   let mut uraws : Array Nat := #[]
   let mut ts : Array UInt64 := #[]

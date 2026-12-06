@@ -3,16 +3,16 @@ import Test.Seq
 /-!
 # Differential test
 
-The same operation sequence runs on `SlotMap Kind`, which is the byte implementation at run time,
+The same operation sequence runs on `MemMap Kind`, which is the byte implementation at run time,
 and on `Model Kind`, which runs as the model is written. Every observation must agree.
 -/
 
 namespace Example
-open Bytestore
+open Bytestore Bytestore.MemPrim
 
 def main (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 20000
-  let ob := runSeq (Ops.empty : SlotMap Kind) n
+  let ob := runSeq (Ops.empty : MemMap Kind) n
   let om := runSeq (Ops.empty : Model Kind) n
   if ob == om then
     IO.println s!"ok: {n} steps, {ob.labels.length} label reads, {ob.neigh.length} walks, \

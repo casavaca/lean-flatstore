@@ -7,15 +7,18 @@ import Test.OwnGraph
 pointers from everything ever allocated, dead ones included, so it also covers putting an object
 that already has an owner, putting into a field that is not empty, an object owning itself, a
 cycle of owners, freeing an owned object and taking from an empty field. After every step it
-hashes what the store answers — liveness, owner bits, a data field and an own field of a few
-objects — and compares the whole sequence of hashes between the byte implementation and the model.
+hashes what the store answers — liveness, owner bits, a data field and where an own field leads
+for a few objects — and compares the whole sequence of hashes with the model's.
+
+A pointer's value is never hashed: the store and the model pack one differently, so what is
+hashed is whether a field is empty and the label of the node a pointer leads to.
 
 ```
 .lake/build/bin/ownfuzz [steps] [seeds]
 ```
 -/
 namespace Example
-open Bytestore
+open Bytestore Bytestore.MemPrim
 /-- The ownership operations as a class, so that the test runs on the model too. -/
 class OOps (S : Type) where
   empty : S
@@ -32,8 +35,8 @@ class OOps (S : Type) where
   free : S → {k : OKind} → Ptr k → S
   freeAt : S → {k : OKind} → Ptr k → (o : OOwn k) → S
 
-instance : OOps (OwnMap OKind) where
-  empty := OwnMap.empty
+instance : OOps (MemPrim.OwnMap OKind) where
+  empty := MemPrim.OwnMap.empty
   alive s {_} p := s.alive p
   get s {_} p f := s.get p f
   set s {_} p f v := s.set p f v
@@ -84,13 +87,18 @@ def observe (st : St S) (r : UInt64) : UInt64 := Id.run do
       h := mix h (if OOps.alive st.s p then 1 else 2)
       h := mix h (if OOps.owned st.s p then 3 else 4)
       h := mix h (OOps.get st.s p ONodeF.label).toUInt64
-      h := mix h (OOps.child st.s p ONodeO.firstEdge).raw.toUInt64
+      -- What the own field leads to, not its value: the two sides pack a pointer differently.
+      let c := OOps.child st.s p ONodeO.firstEdge
+      h := mix h (if c.raw = 0 then 9 else 10)
+      h := mix h (OOps.get st.s
+        (OOps.get st.s (⟨c.raw⟩ : OEdge) OEdgeF.src) ONodeF.label).toUInt64
     if st.es.size > 0 then
       let e := st.es[(rj % st.es.size.toUInt64).toNat]!
       h := mix h (if OOps.alive st.s e then 5 else 6)
       h := mix h (if OOps.owned st.s e then 7 else 8)
-      h := mix h (OOps.get st.s e OEdgeF.src).raw.toUInt64
-      h := mix h (OOps.child st.s e OEdgeO.next).raw.toUInt64
+      h := mix h (OOps.get st.s (OOps.get st.s e OEdgeF.src) ONodeF.label).toUInt64
+      let c := OOps.child st.s e OEdgeO.next
+      h := mix h (if c.raw = 0 then 11 else 12)
   return h
 
 def pickN (st : St S) (r : UInt64) : ONode := if st.ns.size == 0 then ⟨0⟩ else st.ns[(r % st.ns.size.toUInt64).toNat]!
@@ -113,8 +121,10 @@ def step : St S → UInt64 → St S
            ⟨s, ns, es.push p, h⟩
     | 5 => ⟨OOps.put s a ONodeO.firstEdge e, ns, es, h⟩
     | 6 => ⟨OOps.put s e OEdgeO.next e2, ns, es, h⟩     -- includes e = e2 (self-ownership)
-    | 7 => let (q, s) := OOps.take s a ONodeO.firstEdge; ⟨s, ns, es, mix h q.raw.toUInt64⟩
-    | 8 => let (q, s) := OOps.take s e OEdgeO.next; ⟨s, ns, es, mix h q.raw.toUInt64⟩
+    | 7 => let (q, s) := OOps.take s a ONodeO.firstEdge
+           ⟨s, ns, es, mix h (if q.raw = 0 then 13 else 14)⟩
+    | 8 => let (q, s) := OOps.take s e OEdgeO.next
+           ⟨s, ns, es, mix h (if q.raw = 0 then 13 else 14)⟩
     | 9 => ⟨OOps.free s a, ns, es, h⟩
     | 10 => ⟨OOps.free s e, ns, es, h⟩
     | 11 => ⟨OOps.freeAt s a ONodeO.firstEdge, ns, es, h⟩
@@ -136,7 +146,7 @@ def main (args : List String) : IO UInt32 := do
   let seeds := (args[1]?.bind (·.toNat?)).getD 20
   let mut bad := 0
   for sd in [:seeds] do
-    let a := run (S := OwnMap OKind) (sd.toUInt64 * 7919 + 1) n
+    let a := run (S := MemPrim.OwnMap OKind) (sd.toUInt64 * 7919 + 1) n
     let b := run (S := OwnModel OKind) (sd.toUInt64 * 7919 + 1) n
     if a != b then
       bad := bad + 1

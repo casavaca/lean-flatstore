@@ -4,7 +4,8 @@ import Bytestore.Codec
 # Schemas and pointers
 
 A schema lists the kinds of objects and, for each kind, its fields and their types. Every field
-type has a `Codec`, which fixes how many words the field takes.
+type has a `Codec`, which fixes how many words the field takes. An `OwnSchema` adds own fields,
+which hold a pointer and own what it points at.
 -/
 
 namespace Bytestore
@@ -174,5 +175,35 @@ open Schema
 locations are equal. -/
 def loc {K : Type} [Schema K] {k : K} (p : Ptr k) (f : Field k) : Nat × Nat × Nat :=
   (kindIdx k, p.raw, index f)
+
+/-! ## Ownership
+
+An `OwnSchema` adds *own fields* to a schema: pointer fields that own their target. Every object
+has at most one owner, so the own fields form trees, and an object is freed only when nothing owns
+it. Own fields live in words of the slot that no data field touches, which `oindex_ne` states.
+-/
+
+class OwnSchema (K : Type) extends Schema K where
+  /-- The own fields of each kind. -/
+  Own : K → Type
+  /-- The kind of object an own field holds. -/
+  target : {k : K} → Own k → K
+  /-- The word of the slot an own field lives in; disjoint from the data fields' words. -/
+  oindex : {k : K} → Own k → Nat
+  oindex_lt : ∀ {k : K} (o : Own k), oindex o < slotWidth k
+  oindex_inj : ∀ {k : K} {o o' : Own k}, oindex o = oindex o' → o = o'
+  oindex_ne : ∀ {k : K} (f : Field k) (o : Own k), ∀ i < (codec f).words, index f + i ≠ oindex o
+  /-- Every own field of a kind, so that `alloc` can empty them and `free` can release them. -/
+  owns : (k : K) → List (Own k)
+  mem_owns : ∀ {k : K} (o : Own k), o ∈ owns k
+
+open OwnSchema
+
+/-- An own field's word is a word of the slot, and a slot is at most `65536` words. -/
+theorem oindex_lt' {K : Type} [OwnSchema K] {k : K} (o : Own k) : oindex o < 65536 := by
+  have := oindex_lt o
+  have := slotWidth_lt k
+  omega
+
 
 end Bytestore

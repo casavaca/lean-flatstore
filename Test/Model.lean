@@ -1,5 +1,5 @@
 import Bytestore.Mem
-import Bytestore.SlotMap.Schema
+import Bytestore.Schema.Class
 
 /-!
 # The model
@@ -19,6 +19,67 @@ The laws at the end of this file are the ones `Spec.lean` states for `SlotMap`.
 -/
 
 namespace Bytestore
+
+/-! ## The memories the model is kept in
+
+Words indexed by `Nat`, each holding a `Nat`: what the model stores. Only the model uses them —
+the library's own memory is `MemPrim.Mem`, five primitives over a `ByteArray`.
+-/
+
+/-- Words indexed by `Nat`, each a `Nat`; missing words read as `0`. -/
+structure NatMem where
+  map : Std.HashMap Nat Nat := {}
+
+namespace NatMem
+
+@[inline] def read (m : NatMem) (i : Nat) : Nat := m.map.getD i 0
+@[inline] def write (m : NatMem) (i w : Nat) : NatMem := ⟨m.map.insert i w⟩
+
+theorem read_write (m : NatMem) (i w j : Nat) :
+    (m.write i w).read j = if i = j then w else m.read j := by
+  simp only [read, write, Std.HashMap.getD_insert, beq_iff_eq]
+
+/-- Write `ws i` at word `o + i` for every `i < n`: the words of one field. -/
+def writeN (m : NatMem) (o : Nat) : (n : Nat) → (Fin n → Nat) → NatMem
+  | 0, _ => m
+  | n + 1, ws => (m.writeN o n fun i => ws i.castSucc).write (o + n) (ws (Fin.last n))
+
+theorem read_writeN (m : NatMem) (o n : Nat) (ws : Fin n → Nat) (j : Nat) :
+    (m.writeN o n ws).read j =
+      if h : o ≤ j ∧ j < o + n then ws ⟨j - o, by omega⟩ else m.read j := by
+  induction n with
+  | zero => simp [writeN]; omega
+  | succ n ih =>
+    rw [writeN, read_write, ih]
+    by_cases h1 : o + n = j
+    · subst h1; rw [ite_eq_left rfl, dite_eq_left (by omega)]; congr 1; ext; simp
+    · rw [ite_eq_right h1]
+      by_cases h2 : o ≤ j ∧ j < o + n
+      · rw [dite_eq_left h2, dite_eq_left (by omega)]; rfl
+      · rw [dite_eq_right h2, dite_eq_right (by omega)]
+
+@[simp] theorem read_empty (j : Nat) : ({} : NatMem).read j = 0 := by
+  simp [read]
+
+end NatMem
+
+/-- A list for each `Nat`, each `[]` until it is set. -/
+structure ListMem where
+  map : Std.HashMap Nat (List Nat) := {}
+
+namespace ListMem
+
+@[inline] def get (m : ListMem) (i : Nat) : List Nat := m.map.getD i []
+@[inline] def set (m : ListMem) (i : Nat) (l : List Nat) : ListMem := ⟨m.map.insert i l⟩
+
+theorem get_set (m : ListMem) (i : Nat) (l : List Nat) (j : Nat) :
+    (m.set i l).get j = if i = j then l else m.get j := by
+  simp only [get, set, Std.HashMap.getD_insert, beq_iff_eq]
+
+@[simp] theorem get_empty (j : Nat) : ({} : ListMem).get j = [] := by
+  simp [get]
+
+end ListMem
 open Schema
 
 variable {K : Type} [Schema K]

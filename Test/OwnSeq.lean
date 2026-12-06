@@ -10,7 +10,7 @@ implementation, `Test/OwnMemDiff.lean` on the one-definition owning store, both 
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.OwnSchema
+open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
 
 def onextRand (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
 

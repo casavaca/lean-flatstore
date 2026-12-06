@@ -1,20 +1,21 @@
 import Bytestore
+import Test.Model
 
 /-!
 # A graph, written against the slot map
 
 This is what a user writes: the kinds and fields, and code that uses the operations of
-`SlotMap`. Nothing here mentions bytes.
+`MemMap`. Nothing here mentions bytes.
 
 Nodes hold a label and the head of their edge list; edges hold their two endpoints and the next
 edge of the source's list.
 
-The code is generic over `Ops`, a class with the operations of `SlotMap`, so that the
-differential test can run the same code on the model. A user writes `SlotMap Kind` directly.
+The code is generic over `Ops`, a class with the operations of `MemMap`, so that the
+differential test can run the same code on the model. A user writes `MemMap Kind` directly.
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema
+open Bytestore Bytestore.Schema Bytestore.MemPrim
 
 inductive Kind | node | edge
   deriving DecidableEq, Repr
@@ -81,7 +82,7 @@ instance : Schema Kind where
 
 /-! ## The operations, as a class
 
-`SlotMap Kind` is the real thing; `Model Kind` is the same operations without the byte
+`MemMap Kind` is the real thing; `Model Kind` is the same operations without the byte
 implementation, which is what the differential test compares against.
 -/
 
@@ -93,8 +94,8 @@ class Ops (S : Type) where
   alloc : S → (k : Kind) → ((f : KField k) → KTy f) → Ptr k × S
   free : S → {k : Kind} → Ptr k → S
 
-instance : Ops (SlotMap Kind) where
-  empty := SlotMap.empty
+instance : Ops (MemMap Kind) where
+  empty := MemMap.empty
   get s {_} p f := s.get p f
   set s {_} p f v := s.set p f v
   alive s {_} p := s.alive p
@@ -161,7 +162,7 @@ where
 
 /-! ## The workload, generic over `Ops`
 
-The benchmark runs this on the model; it writes the same program against `SlotMap` directly.
+The benchmark runs this on the model; it writes the same program against `MemMap` directly.
 -/
 
 /-- A ring of `n` nodes, each with an edge to the next and to the node `n/2` away. -/
@@ -195,10 +196,10 @@ def bumpAllG (s₀ : S) (ns : Array Node) : S := Id.run do
 /-! ## A proof against the laws
 
 Nothing below mentions an implementation: it uses only `alloc_fresh`, `get_set_self` and
-`get_set_other`. The statement is about `SlotMap Kind`, the type a user works with.
+`get_set_other`. The statement is about `MemMap Kind`, the type a user works with.
 -/
 
-theorem firstEdge_addEdge (s : SlotMap Kind) (a b : Node) (ha : s.alive a) :
+theorem firstEdge_addEdge (s : MemMap Kind) (a b : Node) (ha : s.alive a) :
     (addEdge s a b).2.get a NodeF.firstEdge = PtrN.of (addEdge s a b).1 ∧
     (addEdge s a b).2.get (addEdge s a b).1 EdgeF.dst = b := by
   simp only [addEdge, Ops.alloc, Ops.set, firstEdge, Ops.get]
@@ -209,10 +210,10 @@ theorem firstEdge_addEdge (s : SlotMap Kind) (a b : Node) (ha : s.alive a) :
       | EdgeF.next => s.get a NodeF.firstEdge)
   refine ⟨?_, ?_⟩
   · -- Writing `a`'s field and reading it back: `a` is still alive after the allocation.
-    exact SlotMap.get_set_self _ a NodeF.firstEdge _
-      ((hframe (k' := Kind.node) a NodeF.firstEdge (Or.inl (by decide))).1.trans ha)
+    exact MemMap.get_set_self _ a NodeF.firstEdge _
+      ((hframe (k' := Kind.node) a (Or.inl (by decide))).1.trans ha)
   · -- The new edge's `dst` is a different location from the one we wrote.
-    rw [SlotMap.get_set_other (k := Kind.node) (k' := Kind.edge) _ a _ NodeF.firstEdge EdgeF.dst _
+    rw [MemMap.get_set_other (k := Kind.node) (k' := Kind.edge) _ a _ NodeF.firstEdge EdgeF.dst _
       (by simp [loc])]
     exact hinit EdgeF.dst
 

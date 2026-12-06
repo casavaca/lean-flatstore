@@ -1,17 +1,18 @@
 import Bytestore
+import Test.OwnModel
 
 /-!
 # Kinds of different sizes, and fields of several words
 
 Three kinds: `tiny` has one one-word field; `pair` has a two-word field and a one-word field;
 `big` has a four-word field and two pointer fields. The differential test runs a random sequence of
-allocations, writes, reads and frees on `SlotMap Shape` and on `Model Shape`, including writes and
+allocations, writes, reads and frees on `MemMap Shape` and on `Model Shape`, including writes and
 reads through dead pointers and through pointers of one kind built from the number of an object of
 another kind, and compares everything the two sides answer.
 -/
 
 namespace Shapes
-open Bytestore Bytestore.Schema
+open Bytestore Bytestore.Schema Bytestore.MemPrim
 
 /-- Two words. -/
 structure Pair where
@@ -114,8 +115,8 @@ class Ops (S : Type) where
   alloc : S → (k : Shape) → ((f : SField k) → STy f) → Ptr k × S
   free : S → {k : Shape} → Ptr k → S
 
-instance : Ops (SlotMap Shape) where
-  empty := SlotMap.empty
+instance : Ops (MemMap Shape) where
+  empty := MemMap.empty
   get s {_} p f := s.get p f
   set s {_} p f v := s.set p f v
   alive s {_} p := s.alive p
@@ -151,8 +152,13 @@ def observe (s : S) (raw : Nat) : UInt64 :=
   let h := mix h q.b
   let h := mix h q.c
   let h := mix h q.d
-  let h := mix h (Ops.get s b BigF.next).raw.toUInt64
-  let h := mix h (Ops.get s b BigF.t).raw.toUInt64
+  -- Where a pointer field leads, not its value: the two sides pack a pointer differently.
+  let nx := Ops.get s b BigF.next
+  let h := mix h (if nx.raw = 0 then 1 else 2)
+  let h := mix h (Ops.get s (⟨nx.raw⟩ : Ptr Shape.big) BigF.q).a
+  let tp := Ops.get s b BigF.t
+  let h := mix h (if tp.raw = 0 then 3 else 4)
+  let h := mix h (Ops.get s (⟨tp.raw⟩ : Ptr Shape.tiny) TinyF.a).toUInt64
   let h := mix h (if Ops.alive s t then 1 else 0)
   let h := mix h (if Ops.alive s p then 2 else 0)
   mix h (if Ops.alive s b then 4 else 0)
@@ -174,14 +180,14 @@ def step : Run S → UInt64 → Run S
     match (rnd / 1024).toNat % 8 with
     | 0 =>
       let (p, s) := Ops.alloc s Shape.tiny fun | .a => w.toUInt8
-      ⟨s, raws.push p.raw, mix h p.raw.toUInt64, tr⟩
+      ⟨s, raws.push p.raw, mix h raws.size.toUInt64, tr⟩
     | 1 =>
       let (p, s) := Ops.alloc s Shape.pair fun | .xy => ⟨w, w * 3⟩ | .tag => w % 2 == 0
-      ⟨s, raws.push p.raw, mix h p.raw.toUInt64, tr⟩
+      ⟨s, raws.push p.raw, mix h raws.size.toUInt64, tr⟩
     | 2 =>
       let (p, s) := Ops.alloc s Shape.big fun
         | .q => ⟨w, w + 1, w + 2, w + 3⟩ | .next => ⟨r⟩ | .t => .nil
-      ⟨s, raws.push p.raw, mix h p.raw.toUInt64, tr⟩
+      ⟨s, raws.push p.raw, mix h raws.size.toUInt64, tr⟩
     | 3 =>
       let s := Ops.set s (⟨r⟩ : Ptr Shape.pair) PairF.xy ⟨w * 5, w * 7⟩
       ⟨s, raws, h, tr⟩
@@ -219,7 +225,7 @@ def main (args : List String) : IO UInt32 := do
   let mut bad := 0
   for i in [:seeds] do
     let seed := nextRand (i.toUInt64 + 1)
-    let a := runSeq (Ops.empty : SlotMap Shape) seed n
+    let a := runSeq (Ops.empty : MemMap Shape) seed n
     let b := runSeq (Ops.empty : Model Shape) seed n
     if a != b then
       bad := bad + 1

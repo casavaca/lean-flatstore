@@ -10,7 +10,7 @@ and `Test/MemDiff.lean` on the one-definition slot map, both against the model.
 -/
 
 namespace Example
-open Bytestore
+open Bytestore Bytestore.MemPrim
 
 /-- What one run observes: everything the test compares. -/
 structure Obs where

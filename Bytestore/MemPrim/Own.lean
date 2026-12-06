@@ -1,5 +1,5 @@
 import Bytestore.MemPrim.Spec
-import Bytestore.SlotMap.OwnModel
+import Bytestore.Schema.Class
 
 /-!
 # Ownership, written once
