@@ -62,6 +62,12 @@ lean_exe lincheck where
 lean_exe widebench where
   root := `Bench.Wide
 
+/-- The one-definition owning store on `Mem`, against the model. -/
+@[default_target]
+lean_exe ownmemdiff where
+  root := `Test.OwnMemDiff
+  exeName := "ownmemdiff"
+
 /-- The one-definition slot map on `Mem`, against the model. -/
 @[default_target]
 lean_exe memdiff where
