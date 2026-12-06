@@ -10,9 +10,16 @@ laws proved.
 
 **One definition, proved and run.** The slot map is written once as ordinary Lean, over a memory of
 unbounded naturals; the laws are proved about that definition; and the same definition is what runs,
-because the memory underneath it is a growable byte array at run time. What is trusted is five
-functions on that memory — `empty`, `read`, `write`, `readU64`, `writeU64` — and nothing else:
-`DESIGN.md` says exactly what about them.
+because the memory underneath it is a growable byte array at run time.
+
+What is trusted is **ten functions**, and nothing else. Nine are the memory, in
+`Bytestore/MemPrim/Mem.lean`: `empty`, `read`, `write`, `readU64`, `writeU64`, and then `reserve`,
+`release`, `writeU64In` and `writeIn`, which make the room for a run of writes once rather than
+once per word — the precondition `i < n` is an argument of the two writes, so the slot map
+discharges it from the schema and no law above carries it. The tenth is `ptrWord`
+(`Bytestore/Schema/Class.lean`), which turns a pointer's `Nat` into the word a one-word field is
+written as, and aborts rather than truncate above `2^63`; without it a pointer field could not take
+the single-word write path at all. `DESIGN.md` says exactly what is trusted about each.
 
 ## Usage
 
@@ -257,10 +264,14 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 - **A slot is retired after `2^19 - 1` uses.** Its memory stays allocated and is not handed out
   again. A program that allocates and frees in a tight loop retires one slot per half-million
   reuses of it.
-- **The five memory primitives are trusted.** They are the only place where the logic's definition
-  and the compiled code are different programs; everything above them is checked. The differential
-  tests (`difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff`, `owngendiff`) are what stands
-  behind them in practice, together with CBMC on `c/mem.c`.
+- **Ten functions are trusted**: the nine memory primitives and `ptrWord`. They are the only place
+  where the logic's definition and the compiled code are different programs; everything above them
+  is checked. The differential tests (`difftest`, `owndiff`, `ownfuzz`, `shapetest`, `gendiff`,
+  `owngendiff`) are what stands behind them in practice, together with CBMC on `c/mem.c`.
+  The four reserved-block primitives buy shape rather than speed: they were measured at 1.38×
+  before and 1.40× after, inside the run-to-run spread, because the per-word test they remove is a
+  shift and a compare on a geometrically grown array. What they buy is that the precondition is
+  stated once, on the primitive that needs it.
 - **A `LivePtr` belongs to one store value.** Code that writes in a loop moves it to the new store
   with `afterSet` and friends, which is free at run time but shows in the source; a store that has
   freed anything invalidates its live pointers, which are then read again from the store.

@@ -46,9 +46,15 @@ def read64 (b : @& ByteArray) (o : UInt64) : UInt64 := readN b o.toNat
 def write64 (b : ByteArray) (o : UInt64) (v : UInt64) : ByteArray := writeN b o.toNat v
 
 /-- The slot limit has been reached: the address space is exhausted, so this aborts the process
-the way Lean's own runtime does when an array capacity cannot be represented. -/
+the way Lean's own runtime does when an array capacity cannot be represented.
+
+It asks for `Nonempty α` rather than `Inhabited α` on purpose. The call never returns, so a *value*
+of the result type is not needed, and requiring one would mean every type an abort can occur in has
+a public way to produce an arbitrary value of itself — which for `Mem.Res n`, whose whole content
+is a run-time property of the memory behind it, is a value with the property missing. `Nonempty` is
+a proof, and a proof cannot be run. -/
 @[never_extract, extern "bytestore_panic_out_of_memory"]
-opaque abortOutOfMemory {α : Type} [Inhabited α] (u : Unit) : α
+opaque abortOutOfMemory {α : Type} [Nonempty α] (u : Unit) : α
 
 @[simp] theorem size_writeBytes (b : ByteArray) (o : Nat) (v : UInt64) :
     (writeBytes b o v).size = b.size := by

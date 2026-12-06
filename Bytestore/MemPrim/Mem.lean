@@ -62,20 +62,20 @@ def addrLimit : Nat := 8796093022208
 /-- The value at or above which a word can no longer hold the value. -/
 def valLimit : Nat := 9223372036854775808
 
-unsafe def emptyImpl : Mem := unsafeCast ByteArray.empty
+private unsafe def emptyImpl : Mem := unsafeCast ByteArray.empty
 
 /-- The memory that is zero everywhere. -/
 @[implemented_by emptyImpl] def empty : Mem := ofFun fun _ => 0
 
 instance : Inhabited Mem := ⟨empty⟩
 
-@[inline] unsafe def readImpl (m : Mem) (i : Nat) : Nat :=
+@[inline] private unsafe def readImpl (m : Mem) (i : Nat) : Nat :=
   (rdW (unsafeCast m) i.toUInt64).toNat
 
 /-- The value at address `i`. -/
 @[implemented_by readImpl] def read (m : Mem) (i : Nat) : Nat := m.toFun i
 
-@[inline] unsafe def writeImpl (m : Mem) (i v : Nat) : Mem :=
+@[inline] private unsafe def writeImpl (m : Mem) (i v : Nat) : Mem :=
   if i ≥ addrLimit || v ≥ valLimit then abortOutOfMemory ()
   else unsafeCast (wrW (growW (unsafeCast m) (i + 1)) i.toUInt64 v.toUInt64)
 
@@ -83,12 +83,12 @@ instance : Inhabited Mem := ⟨empty⟩
 @[implemented_by writeImpl] def write (m : Mem) (i v : Nat) : Mem :=
   ofFun fun j => if j = i then v else m.toFun j
 
-@[inline] unsafe def readU64Impl (m : Mem) (i : Nat) : UInt64 := rdW (unsafeCast m) i.toUInt64
+@[inline] private unsafe def readU64Impl (m : Mem) (i : Nat) : UInt64 := rdW (unsafeCast m) i.toUInt64
 
 /-- The value at address `i` as a word. -/
 @[implemented_by readU64Impl] def readU64 (m : Mem) (i : Nat) : UInt64 := (m.toFun i).toUInt64
 
-@[inline] unsafe def writeU64Impl (m : Mem) (i : Nat) (w : UInt64) : Mem :=
+@[inline] private unsafe def writeU64Impl (m : Mem) (i : Nat) (w : UInt64) : Mem :=
   if i ≥ addrLimit then abortOutOfMemory ()
   else unsafeCast (wrW (growW (unsafeCast m) (i + 1)) i.toUInt64 w)
 
@@ -115,27 +115,46 @@ structure Res (n : Nat) where
 
 namespace Res
 
-instance {n : Nat} : Inhabited (Res n) := ⟨⟨empty⟩⟩
+/-! ## No public way to get a `Res n`
 
-@[inline] unsafe def reserveImpl (m : Mem) (n : Nat) : Res n :=
+The room is a property of the `ByteArray` underneath, and only `reserve` establishes it, so the
+only ways to get a `Res n` are `reserve` and the writes, which keep it. `Res.mk` and the field are
+private, and there is **no `Inhabited (Res n)`**: the instance below is `Nonempty`, which is a
+proof rather than a value, and that is all the aborting writes need, since the call they make does
+not return.
+
+An `Inhabited` instance — even a private one, which instance resolution still finds from another
+module — would hand a caller the room's proof obligation already discharged with nothing behind
+it:
+
+```lean
+def bad : Nat := ((default : Mem.Res 10).writeU64In 5 (by decide) 7).release.read 5
+theorem bad_eq : bad = 7 := by simp [bad]   -- checks in the logic
+#eval bad                                   -- prints 0 in the compiled program
+```
+-/
+
+instance {n : Nat} : Nonempty (Res n) := ⟨⟨empty⟩⟩
+
+@[inline] private unsafe def reserveImpl (m : Mem) (n : Nat) : Res n :=
   if n ≥ addrLimit then abortOutOfMemory () else unsafeCast (growW (unsafeCast m) n)
 
 /-- Make room for the words below `n`. -/
 @[implemented_by reserveImpl] def reserve (m : Mem) (n : Nat) : Res n := ⟨m⟩
 
-@[inline] unsafe def releaseImpl {n : Nat} (r : Res n) : Mem := unsafeCast r
+@[inline] private unsafe def releaseImpl {n : Nat} (r : Res n) : Mem := unsafeCast r
 
 /-- The memory again. At run time this is the identity. -/
 @[implemented_by releaseImpl] def release {n : Nat} (r : Res n) : Mem := r.mem
 
-@[inline] unsafe def writeU64InImpl {n : Nat} (r : Res n) (i : Nat) (_h : i < n) (w : UInt64) :
+@[inline] private unsafe def writeU64InImpl {n : Nat} (r : Res n) (i : Nat) (_h : i < n) (w : UInt64) :
     Res n := unsafeCast (wrW (unsafeCast r) i.toUInt64 w)
 
 /-- Write the word `w` at an address the proof says there is room for: no test, no growth. -/
 @[implemented_by writeU64InImpl] def writeU64In {n : Nat} (r : Res n) (i : Nat) (h : i < n)
     (w : UInt64) : Res n := ⟨r.mem.writeU64 i w⟩
 
-@[inline] unsafe def writeInImpl {n : Nat} (r : Res n) (i : Nat) (_h : i < n) (v : Nat) : Res n :=
+@[inline] private unsafe def writeInImpl {n : Nat} (r : Res n) (i : Nat) (_h : i < n) (v : Nat) : Res n :=
   if v ≥ valLimit then abortOutOfMemory ()
   else unsafeCast (wrW (unsafeCast r) i.toUInt64 v.toUInt64)
 

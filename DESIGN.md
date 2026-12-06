@@ -15,7 +15,10 @@ written twice and nothing has to be shown to agree with anything.
 
 ## What is trusted
 
-Five functions on one type:
+**Ten functions**: nine on the memory and one on a pointer's word. Each is a definition in the
+logic with an `@[implemented_by]` wrapper that runs instead, and that pairing is the trust.
+
+Five are the memory itself:
 
 ```lean
 Mem.empty    : Mem
@@ -45,9 +48,10 @@ capacity it cannot represent (`lean_internal_panic_out_of_memory`): the program 
 reads back a value the logic disagrees with.
 
 Also trusted, as for any Lean program: the kernel, the compiler, the runtime, and `c/mem.c`, which
-CBMC checks against its Lean definitions for every input (see below).
+CBMC checks against its Lean definitions for every input (see below). `abortOutOfMemory` and
+`panicPointerRange` are `@[extern]` declarations trusted to abort the process and nothing else.
 
-### Room for a run of writes
+### Room for a run of writes — four more
 
 A write has to make room for the address it writes, which is a test and a possible growth per
 write. `Mem.Res n` makes that test once for a block:
@@ -63,6 +67,34 @@ The precondition is an argument of the write, so the caller's proof discharges i
 has to be trusted for it. What is trusted is one more sentence: `reserve m n` makes room for the
 words below `n`, and a `Res n` keeps that room. The three equations that say a `Res` is the memory
 written (`release_reserve`, `release_writeIn`, `release_writeU64In`) hold by `rfl`.
+
+These four buy shape, not speed: measured, `alloc` was 1.38× master's before them and 1.40× after,
+inside the run-to-run spread, because the per-word test they remove is a size shift and a scalar
+compare on an array that grows geometrically. What they are worth is that the precondition is
+stated once, on the primitive that has it, instead of every write carrying a capacity side
+condition upward.
+
+**The room is a run-time property, so only `reserve` may establish it.** `Res.mk` and its field are
+private, and there is no `Inhabited (Res n)`: with one, `(default : Res 10).writeU64In 5 (by decide)
+7` type-checked with the obligation discharged and nothing behind it — a write past the end of the
+array, where the logic read back `7` and the compiled program `0`. A *private* instance is not
+enough either, since instance resolution finds one from another module. `abortOutOfMemory`
+therefore asks for `Nonempty α`, not `Inhabited α`: the aborting writes need no value of the result
+type, because the call does not return, and a `Nonempty` instance is a proof, which cannot be run.
+That also closes `panic! : Res n`. `Test/Sealed.lean` records it.
+
+### And one on a pointer's word
+
+```lean
+ptrWord : Nat → UInt64        -- `n.toUInt64` in the logic; aborts above `2^63` at run time
+```
+
+A one-word field is written with `writeU64In`, which takes a `UInt64`, so a pointer field needs its
+`Nat` as a word. `n.toUInt64` would truncate and the field would read back a different pointer than
+was written, so the run-time version aborts instead — the same out-of-memory event as the others,
+since `alloc` returns no pointer that large before the slot limit aborts, and only a pointer built
+by hand with `Ptr.mk` can reach it. What it buys is that pointer fields take the single-word write
+path like every other one-word field; without it they would have to go through the `Nat` write.
 
 ### Sealing the memory
 
