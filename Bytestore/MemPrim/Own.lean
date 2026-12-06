@@ -159,13 +159,15 @@ owner and the field is empty. -/
     let w := u.ownW x o
     clearPars (if w == 0 then u else u.setPar (target o) w 0) x os
 
+/-- Free the slot of `p`, leaving the back-pointers alone. -/
+@[inline] def freeSlot (u : OwnStore K) {k : K} (p : Ptr k) : OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ => ⟨s.free p, pars⟩
+
 /-- Free `p`, unless it is dead or owned. What its own fields held stays alive and loses its
 owner. -/
 @[inline] def free (u : OwnStore K) {k : K} (p : Ptr k) : OwnStore K :=
-  if u.s.alive p && u.parW p == 0 then
-    match clearPars u p (owns k) with
-    | ⟨s, pars⟩ => ⟨s.free p, pars⟩
-  else u
+  if u.s.alive p && u.parW p == 0 then (clearPars u p (owns k)).freeSlot p else u
 
 /-- Free the object `q` names, if any. -/
 @[inline] def freeOpt (u : OwnStore K) {k : K} (q : PtrN k) : OwnStore K :=
@@ -944,6 +946,171 @@ theorem owf_alloc {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k) �
     OWf (u.alloc k init).2 := by
   rw [alloc_eq]
   exact owf_alloc_of hw k init (u.s.alloc k init).1 (u.s.alloc k init).2 rfl
+
+/-! ### `free`
+
+The back-pointers of what the freed object held are cleared, and then its slot is freed. Every
+other live object's child keeps its back-pointer, because if it were one of these the two codes
+would agree and the owners would be the same object.
+-/
+
+@[simp] theorem s_clearPars (u : OwnStore K) {k : K} (x : Ptr k) (os : List (Own k)) :
+    (clearPars u x os).s = u.s := by
+  induction os generalizing u with
+  | nil => rfl
+  | cons o os ih =>
+    show (clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) x os).s = _
+    rw [ih]
+    split
+    · rfl
+    · rw [s_setPar]
+
+@[simp] theorem size_pars_clearPars (u : OwnStore K) {k : K} (x : Ptr k) (os : List (Own k)) :
+    (clearPars u x os).pars.size = u.pars.size := by
+  induction os generalizing u with
+  | nil => rfl
+  | cons o os ih =>
+    show (clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) x os).pars.size = _
+    rw [ih]
+    split
+    · rfl
+    · rw [size_pars_setPar]
+
+theorem ownW_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k)) (y : Ptr k')
+    (o' : Own k') : (clearPars u x os).ownW y o' = u.ownW y o' := by
+  unfold ownW
+  rw [s_clearPars]
+
+theorem alive_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k)) (q : Ptr k') :
+    ((clearPars u x os).s).alive q = u.s.alive q := by rw [s_clearPars]
+
+/-- Clearing the back-pointers of what one object holds leaves every other back-pointer alone. -/
+theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k))
+    (q : Ptr k') (hsize : ∀ o : Own k, cls (target o) < u.pars.size)
+    (hne : ∀ o ∈ os, u.ownW x o ≠ 0 →
+      (cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.ownW x o))) :
+    (clearPars u x os).parW q = u.parW q := by
+  induction os generalizing u with
+  | nil => rfl
+  | cons o os ih =>
+    show (clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0)
+      x os).parW q = _
+    by_cases hz : u.ownW x o = 0
+    · rw [show (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) = u from by
+        rw [ite_eq_left (by simpa using hz)]]
+      exact ih u hsize (fun o' ho' => hne o' (List.mem_cons_of_mem _ ho'))
+    · rw [show (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) =
+        u.setPar (target o) (u.ownW x o) 0 from by rw [ite_eq_right (by simpa using hz)]]
+      rw [ih (u.setPar (target o) (u.ownW x o) 0)
+        (by intro o''; rw [size_pars_setPar]; exact hsize o'')
+        (fun o' ho' => by
+          rw [ownW_setPar]
+          exact hne o' (List.mem_cons_of_mem _ ho')),
+        parW_setPar_other u (target o) k' (u.ownW x o) 0 q (hsize o)
+          (hne o List.mem_cons_self hz)]
+
+@[simp] theorem s_freeSlot (u : OwnStore K) {k : K} (p : Ptr k) :
+    (u.freeSlot p).s = u.s.free p := by cases u; rfl
+
+@[simp] theorem pars_freeSlot (u : OwnStore K) {k : K} (p : Ptr k) :
+    (u.freeSlot p).pars = u.pars := by cases u; rfl
+
+@[simp] theorem parW_freeSlot (u : OwnStore K) {k k' : K} (p : Ptr k) (q : Ptr k') :
+    (u.freeSlot p).parW q = u.parW q := by
+  unfold parW par
+  rw [pars_freeSlot]
+
+theorem ownW_freeSlot (u : OwnStore K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k')
+    (hsize : cls k < u.s.tabs.size) : (u.freeSlot p).ownW x o' = u.ownW x o' := by
+  unfold ownW
+  rw [s_freeSlot, fld_free u.s p (cls k') hsize]
+
+theorem free_eq {u : OwnStore K} {k : K} {p : Ptr k} (h : u.s.alive p && u.parW p == 0) :
+    u.free p = (clearPars u p (owns k)).freeSlot p := by
+  unfold free
+  rw [ite_eq_left h]
+
+theorem free_eq_self {u : OwnStore K} {k : K} {p : Ptr k}
+    (h : ¬ (u.s.alive p && u.parW p == 0)) : u.free p = u := by
+  unfold free
+  rw [ite_eq_right h]
+
+theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free p) := by
+  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
+  by_cases h : u.s.alive p && u.parW p == 0
+  case neg => rw [free_eq_self h]; exact hw
+  case pos =>
+  obtain ⟨hp, hpar0⟩ := by simpa [Bool.and_eq_true, beq_iff_eq] using h
+  rw [free_eq h]
+  have hpars : ∀ (o : Own k), cls (target o) < u.pars.size := fun o => by
+    rw [hw.size]; exact cls_lt (target o)
+  have hsizec : cls k < (clearPars u p (owns k)).s.tabs.size := by rw [s_clearPars]; exact hsize
+  -- Liveness: only `p` dies.
+  have halive : ∀ {k' : K} (q : Ptr k'), kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw →
+      ((clearPars u p (owns k)).freeSlot p).s.alive q = u.s.alive q := by
+    intro k' q hne
+    rw [s_freeSlot, alive_free_other p hsizec q hne, s_clearPars]
+  have hdeadp : ((clearPars u p (owns k)).freeSlot p).s.alive p = false := by
+    rw [s_freeSlot]
+    exact (free_dead p hsizec).1
+  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  · rw [s_freeSlot, s_clearPars]
+    exact wf_free hw.store p
+  · rw [pars_freeSlot, size_pars_clearPars]
+    exact hw.size
+  · -- A live object after the free is not `p`, so its own word and its child stand.
+    have hxne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw := by
+      by_cases hk : kindIdx k' = kindIdx k
+      case neg => exact Or.inl hk
+      case pos =>
+        refine Or.inr (fun e => ?_)
+        have hkk : k' = k := kindIdx_inj hk
+        subst hkk
+        have hxp : x = p := by
+          cases x
+          cases p
+          simp only [Ptr.mk.injEq]
+          exact e
+        subst hxp
+        rw [hdeadp] at hx
+        exact absurd hx (by simp)
+    have hxold : u.s.alive x = true := by rw [← halive x hxne]; exact hx
+    rw [ownW_freeSlot _ p x o' hsizec, ownW_clearPars]
+    rcases hw.own x o' hxold with hz | ⟨hal, hparx⟩
+    · exact Or.inl hz
+    refine Or.inr ⟨?_, ?_⟩
+    · -- The child is alive: it is not `p`, since `p` had no owner and the child has one.
+      rw [halive]
+      · exact hal
+      · by_cases hk : kindIdx (target o') = kindIdx k
+        case neg => exact Or.inl hk
+        case pos =>
+          refine Or.inr (fun e => ?_)
+          rw [show u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) = u.parW p from by
+            unfold parW
+            rw [show cls (target o') = cls k from by rw [kindIdx_inj hk], e]] at hparx
+          rw [hpar0] at hparx
+          exact absurd hparx (by omega)
+    · -- Its back-pointer was not one of those cleared, by the same uniqueness.
+      rw [parW_freeSlot, parW_clearPars_other u p (owns k) _ hpars (fun o ho hzo => ?_)]
+      · exact hparx
+      -- If it were, the child's back-pointer would name both fields.
+      by_cases hc : cls (target o') = cls (target o)
+      case neg => exact Or.inl hc
+      case pos =>
+        refine Or.inr (fun hs => ?_)
+        rcases hw.own p o hp with hz | ⟨halo, hparo⟩
+        · exact absurd hz hzo
+        have hsame : u.parW (⟨u.ownW p o⟩ : Ptr (target o)) =
+            u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) := by
+          unfold parW
+          rw [hc, hs]
+        rw [hparo, hparx] at hsame
+        have hcode : ownerCode p o = ownerCode x o' := by omega
+        obtain ⟨hk, hraw, -⟩ := owner_unique hp hxold hcode
+        rcases hxne with hx' | hx'
+        · exact hx' hk.symm
+        · exact hx' hraw.symm
 
 end OwnStore
 
