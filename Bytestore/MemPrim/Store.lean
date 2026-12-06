@@ -54,10 +54,35 @@ runs, so the memories inside it are not shared and the write is in place. -/
 
 /-! ## Reading -/
 
+/-- The header word a live slot of kind number `kd` at the generation of `r` holds.
+
+Built in one machine word and converted once, which is what `hdrAt_eq` says. Both parts fit a
+word whatever `r` is: `% 524288` bounds the generation, and the kind number is below `2^31` — the
+bound every schema proves as `kindIdx_lt` — which the guard tests. The guard is written as a shift
+against a small literal because a `Nat` literal of `2^31` or more is not a tagged constant but a
+heap value with a once-check, which would cost more than it saves. -/
+@[inline] def hdrAt (kd r : Nat) : Nat :=
+  if kd >>> 20 < 2048 then (1 + 2 * (r.toUInt64 % 524288) + kd.toUInt64 * 1048576).toNat
+  else mkHdr kd (genOf r)
+
+theorem hdrAt_eq (kd r : Nat) : hdrAt kd r = mkHdr kd (genOf r) := by
+  unfold hdrAt
+  split
+  case isFalse => rfl
+  case isTrue h =>
+    have hkd : kd < 2147483648 := by omega
+    simp only [genOf_eq]; unfold mkHdr
+    u64_omega
+
 /-- Whether slot `slotOf r` of this table holds an object of kind number `kd` at `r`'s
 generation. A pointer whose slot was never used reads a zero header, which is not alive. -/
 @[inline] def aliveRaw (t : Table) (kd r : Nat) : Bool :=
-  t.hdr.read (slotOf r) == mkHdr kd (genOf r)
+  t.hdr.read (slotOf r) == hdrAt kd r
+
+theorem aliveRaw_eq (t : Table) (kd r : Nat) :
+    aliveRaw t kd r = (t.hdr.read (slotOf r) == mkHdr kd (genOf r)) := by
+  unfold aliveRaw
+  rw [hdrAt_eq]
 
 /-- Whether `p` points at a live object. -/
 @[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
@@ -68,6 +93,8 @@ generation. A pointer whose slot was never used reads a zero header, which is no
 Every address in that slot is this plus a field's index, so a run of field accesses computes it
 once rather than once per field: that is a shift and a multiply saved per field. -/
 @[inline] def slotBase (w r : Nat) : Nat := slotOf r * w
+
+theorem slotBase_eq (w r : Nat) : slotBase w r = slotOf r * w := rfl
 
 /-- The address of word `j` of the slot of `r`. -/
 @[inline] def off (w r j : Nat) : Nat := slotBase w r + j
@@ -80,15 +107,57 @@ below hold with no bound on a field's value. -/
 @[inline] def readF (t : Table) (base : Nat) {k : K} (f : Field k) : Fin (codec f).words → Nat :=
   fun i => t.fld.read (base + (index f + i))
 
+/-- The words of field `f` of the object at `base`, as machine words.
+
+A field whose type is not `wide` — every type but a pointer's — is read back from the low 64 bits
+of its words alone, which `FieldCodec.decN_mod` states, so reading those words as words and
+decoding with `decW` gives the same value as reading them as `Nat`s and decoding with `decN`.
+`readFU_eq` is that equality. It holds for every memory, with no bound on what the words hold:
+the two sides agree because `decN` of a non-wide codec factors through `% 2 ^ 64`. -/
+@[inline] def readFU (t : Table) (base : Nat) {k : K} (f : Field k) :
+    Fin (codec f).words → UInt64 :=
+  fun i => t.fld.readU64 (base + (index f + i))
+
+theorem readFU_eq (t : Table) (base : Nat) {k : K} (f : Field k)
+    (hw : (codec f).wide = false) :
+    (codec f).decW (readFU t base f) = (codec f).decN (readF t base f) := by
+  rw [(codec f).decW_eq, (codec f).decN_mod hw (readF t base f)]
+  congr 1
+
+/-- The value of field `f` of the object at `base`: as words when the type is not `wide`, which
+is every type but a pointer's, and as `Nat`s when it is. -/
+@[inline] def valAt (t : Table) (base : Nat) {k : K} (f : Field k) : Ty f :=
+  if _hw : (codec f).wide = false then (codec f).decW (readFU t base f)
+  else (codec f).decN (readF t base f)
+
+theorem valAt_eq (t : Table) (base : Nat) {k : K} (f : Field k) :
+    valAt t base f = (codec f).decN (readF t base f) := by
+  unfold valAt
+  split
+  case isTrue hw => exact readFU_eq t base f hw
+  case isFalse => rfl
+
 /-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
 @[inline] def Store.get (st : Store K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
+  if st.alive p then valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
   else dflt f
+
+theorem Store.get_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) :
+    st.get p f =
+      if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
+      else dflt f := by
+  unfold Store.get
+  rw [valAt_eq]
 
 /-- `get` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (_h : st.alive p) : Ty f :=
-  (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
+  valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
+
+theorem Store.getA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
+    st.getA p f h = (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f) := by
+  unfold Store.getA
+  rw [valAt_eq]
 
 /-! ## Writing -/
 
@@ -119,7 +188,12 @@ single write, with no loop and no closure. -/
 @[inline, specialize] def writeField (m : Mem) (o : Nat) {k : K} (f : Field k)
     (v : Ty f) : Mem :=
   if hw : (codec f).words = 1 then
-    writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
+    if _hd : (codec f).wide = false then
+      -- A field of one word whose type is not `wide`: the word the codec gives is the `Nat` it
+      -- stores (`encW_eq`, whose side condition `encN_lt` discharges), so the value never becomes
+      -- a `Nat` on the way in.
+      m.writeU64 (o + 0) ((codec f).encW v ⟨0, by omega⟩)
+    else writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
   else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
 
 /-- The address of the word after the slot of `r` in a table of slot width `w`: the window a
@@ -143,6 +217,59 @@ theorem fit_of_index {base w : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ 
 
 /-! ## Allocating and freeing -/
 
+/-- Write the header of a live slot of kind number `kd` at generation `g`.
+
+The word is built in registers and stored with `writeU64`, which is `write` of its `Nat` — so
+this is `write i (mkHdr kd g)`, as `writeHdr_eq` says. Both parts fit a word: a kind number is
+below `2^31` (`kindIdx_lt`) and a generation at most `maxGen`, and the guards test exactly that,
+written as shifts against small literals. -/
+@[inline] def writeHdr (m : Mem) (i kd g : Nat) : Mem :=
+  if kd >>> 20 < 2048 && g >>> 10 < 512 then
+    m.writeU64 i (1 + 2 * g.toUInt64 + kd.toUInt64 * 1048576)
+  else m.write i (mkHdr kd g)
+
+theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mkHdr kd g) := by
+  unfold writeHdr
+  split
+  case isFalse => rfl
+  case isTrue h =>
+    obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp h
+    have hkd : kd < 2147483648 := by
+      have := of_decide_eq_true h1
+      simp only [Nat.shiftRight_eq_div_pow] at this
+      omega
+    have hg : g < 524288 := by
+      have := of_decide_eq_true h2
+      simp only [Nat.shiftRight_eq_div_pow] at this
+      omega
+    unfold Mem.writeU64 mkHdr
+    congr 1
+    u64_omega
+
+/-- The pointer of slot `s` at generation `g`, in registers when both fit, which is what
+`mkRawFast_eq` says: a slot number is below `2^44` before the memory runs out, and a generation is
+at most `maxGen`. -/
+@[inline] def mkRawFast (s g : Nat) : Nat :=
+  if s >>> 22 < 4194304 && g >>> 10 < 512 then (s.toUInt64 * 524288 + g.toUInt64).toNat
+  else mkRaw s g
+
+theorem mkRawFast_eq (s g : Nat) : mkRawFast s g = mkRaw s g := by
+  unfold mkRawFast
+  split
+  case isFalse => rfl
+  case isTrue h =>
+    obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp h
+    have hs : s < 17592186044416 := by
+      have := of_decide_eq_true h1
+      simp only [Nat.shiftRight_eq_div_pow] at this
+      omega
+    have hg : g < 524288 := by
+      have := of_decide_eq_true h2
+      simp only [Nat.shiftRight_eq_div_pow] at this
+      omega
+    unfold mkRaw
+    u64_omega
+
 /-- Take a slot and mark it live: the first on the free list, or the next never-used one. The
 generation of the slot is one more than the one its header holds. -/
 @[inline] def claim (t : Table) (kd : Nat) : Nat × Table :=
@@ -150,12 +277,12 @@ generation of the slot is one more than the one its header holds. -/
   | ⟨hdr, fld, next, head⟩ =>
     if head == 0 then
       let g := genOfH (hdr.read next) + 1
-      (mkRaw next g, ⟨hdr.write next (mkHdr kd g), fld, next + 1, 0⟩)
+      (mkRawFast next g, ⟨writeHdr hdr next kd g, fld, next + 1, 0⟩)
     else
       let s := head - 1
       let h := hdr.read s
       let g := genOfH h + 1
-      (mkRaw s g, ⟨hdr.write s (mkHdr kd g), fld, next, linkOf h⟩)
+      (mkRawFast s g, ⟨writeHdr hdr s kd g, fld, next, linkOf h⟩)
 
 /-- Write the initial words of every field in `fs`.
 

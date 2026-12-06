@@ -74,6 +74,22 @@ theorem writeField_eq (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) :
   unfold writeField
   by_cases hw : (codec f).words = 1
   · rw [dite_eq_left hw]
+    -- The scalar fast path writes the word the codec gives, which is the `Nat` it stores.
+    have hfast : (if _hd : (codec f).wide = false then
+          m.writeU64 (o + 0) ((codec f).encW v ⟨0, by omega⟩)
+        else writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide) =
+        writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide := by
+      by_cases hd : (codec f).wide = false
+      · rw [dite_eq_left hd]
+        unfold writeOne
+        rw [ite_eq_right (by simpa using hd)]
+        congr 1
+        apply UInt64.toNat_inj.mp
+        rw [(codec f).encW_eq v _ ((codec f).encN_lt hd v _)]
+        simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']
+        exact (Nat.mod_eq_of_lt ((codec f).encN_lt hd v ⟨0, by omega⟩)).symm
+      · rw [dite_eq_right hd]
+    rw [hfast]
     -- One word: the loop is that one write.
     have hl : ∀ c : Nat, c = 1 →
         writeRange m o (wordsOf f v) (codec f).wide c =
@@ -163,7 +179,7 @@ theorem alive_iff (st : Store K) {k : K} (p : Ptr k) :
     st.alive p = true ↔
       (st.tab (cls k)).hdr.read (slotOf p.raw) = mkHdr (kindIdx k) (genOf p.raw) := by
   unfold Store.alive
-  unfold aliveRaw
+  simp only [aliveRaw_eq]
   exact beq_iff_eq
 
 /-- Two live objects of one class at one slot are the same object of the same kind. -/
@@ -185,7 +201,7 @@ theorem alive_set (st : Store K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
   case pos =>
     rw [ite_eq_left hp]
     unfold Store.alive
-    unfold aliveRaw
+    simp only [aliveRaw_eq]
     by_cases hc : cls k' = cls k
     · rw [hc, tab_modifyTab_self st (cls k) hsize _]
     · rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
@@ -193,20 +209,20 @@ theorem alive_set (st : Store K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
 /-- A dead pointer reads the default value. -/
 theorem get_dead (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p = false) :
     st.get p f = dflt f := by
-  unfold Store.get
+  simp only [Store.get_eq]
   rw [ite_eq_right (by simpa using h)]
 
 /-- `getA` reads what `get` reads. -/
 theorem getA_eq_get (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
     st.getA p f h = st.get p f := by
-  unfold Store.get Store.getA
+  simp only [Store.get_eq, Store.getA_eq]
   rw [ite_eq_left h]
 
 /-- Writing a field of a live object, then reading it, gives the written value. -/
 theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (h : st.alive p) (hsize : cls k < st.tabs.size) : (st.set p f v).get p f = v := by
   have halive : (st.set p f v).alive p = true := by rw [alive_set st p f v p hsize]; exact h
-  unfold Store.get
+  simp only [Store.get_eq]
   rw [ite_eq_left halive]
   have hfit := index_fit (K := K) f
   have htab : ((st.set p f v).tab (cls k)).fld =
@@ -267,7 +283,7 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
     (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g)
     (hsize : cls k < st.tabs.size) : (st.set p f v).get q g = st.get q g := by
   have hq : (st.set p f v).alive q = st.alive q := alive_set st p f v q hsize
-  unfold Store.get
+  simp only [Store.get_eq]
   rw [hq]
   by_cases hqa : st.alive q = true
   case neg => rw [ite_eq_right hqa, ite_eq_right hqa]
@@ -313,9 +329,9 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
       omega
     have hj : slotBase (slotWidth k') q.raw + (index g + i.val) =
         slotOf q.raw * slotWidth k + (index g + i.val) := by
-      unfold slotBase; rw [hw]
+      simp only [slotBase_eq]; rw [hw]
     rw [hj] at h1 h2
-    unfold slotBase at h1 h2
+    simp only [slotBase_eq] at h1 h2
     obtain ⟨hs, hb1, hb2⟩ :=
       slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index g + i.val)
         (s' := slotOf p.raw) (b := index f) (n := (codec f).words) hwlt hfitf h1 h2
@@ -336,7 +352,7 @@ which `Wf` below keeps. -/
 theorem raw_ne_zero_of_gen {k : K} (p : Ptr k) (hg : 1 ≤ genOf p.raw) : p.raw ≠ 0 := by
   intro e
   rw [e] at hg
-  unfold genOf at hg
+  simp only [genOf_eq] at hg
   omega
 
 /-! ## What a store keeps true
@@ -431,7 +447,7 @@ theorem slot_lt_next {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
     slotOf r < t.next := by
   rcases Nat.lt_or_ge (slotOf r) t.next with hlt | hge
   · exact hlt
-  · rw [aliveRaw, beq_iff_eq, h.above _ hge] at ha
+  · rw [aliveRaw_eq, beq_iff_eq, h.above _ hge] at ha
     exact absurd ha.symm (by simp [mkHdr])
 
 /-! ## Freeing -/
@@ -441,7 +457,7 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
   have hgen := genOf_le r
   have hslot : slotOf r < t.next := slot_lt_next h ha
   have hodd : hdrAlive (t.hdr.read (slotOf r)) = true := by
-    rw [aliveRaw, beq_iff_eq] at ha
+    rw [aliveRaw_eq, beq_iff_eq] at ha
     rw [ha]
     exact mkHdr_alive _ _
   obtain ⟨l, hl, hnd, hmem⟩ := h.free
@@ -536,16 +552,16 @@ changed, and a pointer dead on both sides reads the default on both sides. -/
 theorem same_of_tab_eq {st st' : Store K} {k' : K} (q : Ptr k')
     (ht : st'.tab (cls k') = st.tab (cls k')) :
     st'.alive q = st.alive q ∧ ∀ g : Field k', st'.get q g = st.get q g := by
-  refine ⟨by unfold Store.alive; unfold aliveRaw; rw [ht], fun g => ?_⟩
-  unfold Store.get Store.alive readF
-  unfold aliveRaw
+  refine ⟨by unfold Store.alive;simp only [aliveRaw_eq]; rw [ht], fun g => ?_⟩
+  simp only [Store.get_eq]; unfold Store.alive readF
+  simp only [aliveRaw_eq]
   rw [ht]
 
 theorem same_of_dead {st st' : Store K} {k' : K} (q : Ptr k')
     (h1 : st'.alive q = false) (h2 : st.alive q = false) :
     st'.alive q = st.alive q ∧ ∀ g : Field k', st'.get q g = st.get q g := by
   refine ⟨by rw [h1, h2], fun g => ?_⟩
-  unfold Store.get
+  simp only [Store.get_eq]
   rw [ite_eq_right (by simpa using h1), ite_eq_right (by simpa using h2)]
 
 /-- After `free`, the pointer is dead and every other object is as it was. -/
@@ -612,9 +628,9 @@ theorem free_dead {st : Store K} {k : K} (p : Ptr k) (hsize : cls k < st.tabs.si
     · exact hne hraw.symm
   · -- Another slot: its header and its words are untouched.
     refine ⟨?_, fun g => ?_⟩
-    · unfold Store.alive; unfold aliveRaw
+    · unfold Store.alive;simp only [aliveRaw_eq]
       rw [hc, htab, hhdr _ hs]
-    · unfold Store.get Store.alive readF; unfold aliveRaw
+    · simp only [Store.get_eq]; unfold Store.alive readF; simp only [aliveRaw_eq]
       rw [hc, htab, hhdr _ hs, hfld]
 
 /-! ## Allocating
@@ -639,8 +655,9 @@ theorem claim_eq (t : Table) (kd : Nat) :
   cases t with
   | mk hdr fld next head =>
     by_cases hh : (head == 0) = true
-    · simp only [claim, claimSlot, claimGen, hh, ite_true]
-    · simp only [claim, claimSlot, claimGen, hh, Bool.false_eq_true, ite_false]
+    · simp only [claim, claimSlot, claimGen, hh, ite_true, mkRawFast_eq, writeHdr_eq]
+    · simp only [claim, claimSlot, claimGen, hh, Bool.false_eq_true, ite_false, mkRawFast_eq,
+        writeHdr_eq]
 
 /-- The slot `claim` takes was dead and can take one more generation, and it is in use after. -/
 theorem claim_slot_dead {t : Table} (h : TabWf t) :
@@ -927,7 +944,7 @@ theorem alive_alloc_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
     unfold allocTab
     rw [claim_eq (st.tab (cls k)) (kindIdx k)]
   unfold Store.alive
-  unfold aliveRaw
+  simp only [aliveRaw_eq]
   by_cases hc : cls k' = cls k
   case neg => rw [tab_alloc st k init hsize (cls k'), ite_eq_right hc]
   case pos =>
@@ -1001,7 +1018,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
     exact absurd hdead (by simp)
   refine ⟨halive, hbefore, fun f => ?_, fun {k'} q hne => ?_⟩
   · -- The fields read what `init` says.
-    unfold Store.get
+    simp only [Store.get_eq]
     rw [ite_eq_left halive]
     have hread : readF ((st.alloc k init).2.tab (cls k)) (slotBase (slotWidth k) ((st.alloc k init).1).raw) f = (codec f).encN (init f) := by
       funext i
@@ -1036,9 +1053,9 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
         (st.tab (cls k')).hdr.read (slotOf q.raw) := by
       rw [hc, htab, hahdr]
       exact Mem.read_write_of_ne _ _ hs
-    refine ⟨by unfold Store.alive; unfold aliveRaw; rw [hhdr], fun g => ?_⟩
-    unfold Store.get Store.alive
-    unfold aliveRaw
+    refine ⟨by unfold Store.alive;simp only [aliveRaw_eq]; rw [hhdr], fun g => ?_⟩
+    simp only [Store.get_eq]; unfold Store.alive
+    simp only [aliveRaw_eq]
     rw [hhdr]
     have hreadeq : readF ((st.alloc k init).2.tab (cls k')) (slotBase (slotWidth k') q.raw) g =
         readF (st.tab (cls k')) (slotBase (slotWidth k') q.raw) g := by
@@ -1056,10 +1073,10 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
         omega
       have hj : slotBase (slotWidth k') q.raw + (index g + i.val) =
           slotOf q.raw * slotWidth k + (index g + i.val) := by
-        unfold slotBase; rw [hw]
+        simp only [slotBase_eq]; rw [hw]
       rw [hj] at h1 h2
       unfold off at h1 h2
-      unfold slotBase at h1 h2
+      simp only [slotBase_eq] at h1 h2
       rw [slotOf_mkRaw _ hgle] at h1 h2
       obtain ⟨he, -, -⟩ :=
         slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index g + i.val)
@@ -1113,7 +1130,7 @@ theorem read_fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k)
       rw [fst_alloc st k init hsize, claim_eq (st.tab (cls k)) (kindIdx k)]
     obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.tabs (cls k))
     have hgle : claimGen (st.tab (cls k)) ≤ maxGen := by unfold claimGen; omega
-    rw [hraw, slotBase, slotEnd, slotBase, slotOf_mkRaw _ hgle] at hjj
+    rw [hraw, slotBase_eq, slotEnd, slotBase_eq, slotOf_mkRaw _ hgle] at hjj
     unfold allocTab
     rw [claim_eq (st.tab (cls k)) (kindIdx k)]
     rw [read_initFields_other (slotWidth k)
@@ -1123,7 +1140,7 @@ theorem read_fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k)
     intro ⟨h1, h2⟩
     have hfit := index_fit (K := K) f
     unfold off at h1 h2
-    unfold slotBase at h1 h2
+    simp only [slotBase_eq] at h1 h2
     rw [slotOf_mkRaw _ hgle] at h1 h2
     omega
 

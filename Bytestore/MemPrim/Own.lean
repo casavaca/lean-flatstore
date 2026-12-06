@@ -226,7 +226,7 @@ theorem owner_unique {u : OwnStore K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : O
   -- One class, one window: the slots and the field indices meet.
   have ha' : slotOf x.raw * slotWidth k + oindex o = slotOf y.raw * slotWidth k + oindex o' := by
     unfold oaddr at ha
-    unfold slotBase at ha
+    simp only [slotBase_eq] at ha
     rw [hw] at ha
     exact ha
   obtain ⟨hs, hb1, hb2⟩ :=
@@ -319,7 +319,7 @@ theorem alive_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : N
     (q : Ptr k') (hsize : cls k < u.s.tabs.size) :
     (u.setOwnW x o v).s.alive q = u.s.alive q := by
   unfold Store.alive
-  unfold aliveRaw
+  simp only [aliveRaw_eq]
   rw [hdr_setOwnW u x o v (cls k') hsize]
 
 @[simp] theorem alive_setPar (u : OwnStore K) {k' : K} (k'' : K) (w v : Nat) (q : Ptr k') :
@@ -406,10 +406,10 @@ theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f
   have hfit := index_fit (K := K) f
   have ho := oindex_lt o
   have hoa : oaddr x o = slotOf x.raw * slotWidth k + oindex o := by
-    unfold oaddr; unfold slotBase; rw [hw]
+    unfold oaddr;simp only [slotBase_eq]; rw [hw]
   rw [hoa] at h1 h2
   unfold off at h1 h2
-  unfold slotBase at h1 h2
+  simp only [slotBase_eq] at h1 h2
   obtain ⟨hs, hb1, hb2⟩ :=
     slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o)
       (s' := slotOf p.raw) (b := index f) (n := (codec f).words) (by omega) hfit h1 h2
@@ -735,7 +735,7 @@ theorem read_fld_clearOwns (u : OwnStore K) {k : K} (x : Ptr k) (c j : Nat)
 theorem alive_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k')
     (hsize : cls k < u.s.tabs.size) : ((u.clearOwns x).s).alive q = u.s.alive q := by
   unfold Store.alive
-  unfold aliveRaw
+  simp only [aliveRaw_eq]
   rw [hdr_clearOwns u x (cls k') hsize]
 
 theorem ownW_clearOwns_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k)
@@ -765,10 +765,10 @@ theorem ownW_clearOwns_other (u : OwnStore K) {k k' : K} (x : Ptr k) (y : Ptr k'
       have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
       have ho := oindex_lt o'
       have hoa : oaddr y o' = slotOf y.raw * slotWidth k + oindex o' := by
-        unfold oaddr; unfold slotBase; rw [hw]
+        unfold oaddr;simp only [slotBase_eq]; rw [hw]
       rw [hoa] at h1 h2
       unfold slotEnd at h2
-      unfold slotBase at h1 h2
+      simp only [slotBase_eq] at h1 h2
       obtain ⟨hs', -, -⟩ :=
         slot_eq_of_mem (w := slotWidth k) (s := slotOf y.raw) (a := oindex o')
           (s' := slotOf x.raw) (b := 0) (n := slotWidth k) (by omega) (by omega)
@@ -891,10 +891,10 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
             have hw' : slotWidth k' = slotWidth k := slotWidth_cls hc
             have ho := oindex_lt o'
             have hoa : oaddr x o' = slotOf x.raw * slotWidth k + oindex o' := by
-              unfold oaddr; unfold slotBase; rw [hw']
+              unfold oaddr;simp only [slotBase_eq]; rw [hw']
             rw [hoa] at h1 h2
             unfold slotEnd at h2
-            unfold slotBase at h1 h2
+            simp only [slotBase_eq] at h1 h2
             obtain ⟨hs', -, -⟩ :=
               slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o')
                 (s' := slotOf p.raw) (b := 0) (n := slotWidth k)
@@ -1103,7 +1103,7 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
 theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : Field k')
     (hq : u.s.alive q = true) (hx : u.s.alive x = true) (hsize : cls k < u.s.tabs.size) :
     ((u.clearOwns x).s).get q f = u.s.get q f := by
-  unfold Store.get
+  simp only [Store.get_eq]
   rw [alive_clearOwns u x q hsize, ite_eq_left hq, ite_eq_left hq]
   congr 1
   funext i
@@ -1130,7 +1130,7 @@ theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : 
       have ho := oindex_lt o
       have he' : slotOf q.raw * slotWidth k + (index f + i.val) =
           slotOf x.raw * slotWidth k + oindex o := by
-        unfold slotBase at he
+        simp only [slotBase_eq] at he
         rw [hw] at he
         exact he
       obtain ⟨hs, hb1, hb2⟩ :=
@@ -1182,7 +1182,7 @@ never an own field's word. -/
 theorem get_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat) (q : Ptr k')
     (f : Field k') (hq : u.s.alive q = true) (hx : u.s.alive x = true)
     (hsize : cls k < u.s.tabs.size) : (u.setOwnW x o v).s.get q f = u.s.get q f := by
-  unfold Store.get
+  simp only [Store.get_eq]
   rw [alive_setOwnW u x o v q hsize]
   by_cases hqa : u.s.alive q = true
   case neg => rw [ite_eq_right hqa, ite_eq_right hqa]
@@ -1204,7 +1204,7 @@ theorem get_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat
     have he' : slotOf q.raw * slotWidth k + (index f + i.val) =
         slotOf x.raw * slotWidth k + oindex o := by
       unfold oaddr at he
-      unfold slotBase at he
+      simp only [slotBase_eq] at he
       rw [hw] at he
       exact he
     obtain ⟨hs, hb1, hb2⟩ :=
@@ -1472,10 +1472,10 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
         have hw' : slotWidth k' = slotWidth k := slotWidth_cls hc
         have ho := oindex_lt o'
         have hoa : oaddr x o' = slotOf x.raw * slotWidth k + oindex o' := by
-          unfold oaddr; unfold slotBase; rw [hw']
+          unfold oaddr;simp only [slotBase_eq]; rw [hw']
         rw [hoa] at h1 h2
         unfold slotEnd at h2
-        unfold slotBase at h1 h2
+        simp only [slotBase_eq] at h1 h2
         obtain ⟨hs', -, -⟩ :=
           slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o')
             (s' := slotOf ((u.s.alloc k init).1).raw) (b := 0) (n := slotWidth k)

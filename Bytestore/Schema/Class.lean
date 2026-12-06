@@ -35,6 +35,10 @@ class FieldCodec (α : Type) where
   encN_lt : wide = false → ∀ a i, encN a i < 2 ^ 64
   encW_eq : ∀ a i, encN a i < 2 ^ 64 → (encW a i).toNat = encN a i
   decW_eq : ∀ ws, decW ws = decN fun i => (ws i).toNat
+  /-- A word that is not `wide` is read back from its low 64 bits alone. Together with `decW_eq`
+  this is what lets a field of such a type be read as a machine word rather than as a `Nat`:
+  the two are equal, with no bound on what the memory holds. -/
+  decN_mod : wide = false → ∀ ns, decN ns = decN fun i => ns i % 2 ^ 64
 
 attribute [simp] FieldCodec.decN_encN
 
@@ -50,6 +54,12 @@ instance (priority := low) {α : Type} {n : Nat} [Codec α n] : FieldCodec α wh
   encN_lt _ a i := (Codec.encW a i).toNat_lt
   encW_eq _ _ _ := rfl
   decW_eq ws := by simp
+  decN_mod _ ns := by
+    congr 1
+    funext i
+    apply UInt64.toNat_inj.mp
+    simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']
+    exact (Nat.mod_mod_of_dvd _ (by decide)).symm
 
 class Schema (K : Type) where
   Field : K → Type
@@ -131,6 +141,7 @@ instance {K : Type} {k : K} : FieldCodec (Ptr k) where
   encN_lt h := nomatch h
   encW_eq p _ h := by simp [ptrWord, Nat.mod_eq_of_lt h]
   decW_eq _ := rfl
+  decN_mod h := nomatch h
 
 /-- A pointer field that can be absent. `nil` is `0`, which is never a live pointer. -/
 structure PtrN {K : Type} (k : K) where
@@ -163,6 +174,7 @@ instance {K : Type} {k : K} : FieldCodec (PtrN k) where
   encN_lt h := nomatch h
   encW_eq q _ h := by simp [ptrWord, Nat.mod_eq_of_lt h]
   decW_eq _ := rfl
+  decN_mod h := nomatch h
 
 open Schema
 
