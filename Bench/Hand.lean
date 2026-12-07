@@ -34,6 +34,15 @@ structure Hand where
   match h with
   | ⟨hdr, fld, next⟩ => ⟨hdr, Mem.put fld (Hand.off r j).toNat w.toNat, next⟩
 
+/-- Push a new edge from `a` to `b` on the head of `a`'s edge list. The build loop names a node's
+two neighbours and calls this twice, rather than iterating a `[x, y]` literal: that literal is two
+cons cells allocated and freed per node, which the C version this is compared against does not
+pay. -/
+@[inline] def Hand.pushEdge (h : Hand) (a b : UInt64) : Hand :=
+  let old := h.rd a 1
+  let (e, h') := h.claim 1
+  (((h'.wr e 0 a).wr e 1 b).wr e 2 old).wr a 1 e
+
 def handBuild (n : Nat) : Array UInt64 × Hand := Id.run do
   let mut h : Hand := ⟨#[], #[], 0⟩
   let mut ns : Array UInt64 := Array.emptyWithCapacity n
@@ -42,11 +51,8 @@ def handBuild (n : Nat) : Array UInt64 × Hand := Id.run do
     h := (h'.wr p 0 i.toUInt64).wr p 1 0
     ns := ns.push p
   for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      let old := h.rd a 1
-      let (e, h') := h.claim 1
-      h := (((h'.wr e 0 a).wr e 1 b).wr e 2 old).wr a 1 e
+    let a := ns[i]!
+    h := (h.pushEdge a ns[(i + 1) % n]!).pushEdge a ns[(i + n / 2) % n]!
   return (ns, h)
 
 /-- Bump the labels along every node's edge list. -/

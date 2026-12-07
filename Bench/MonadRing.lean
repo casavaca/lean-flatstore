@@ -22,8 +22,9 @@ def buildGenM (n : Nat) : StateM Graph.Store (Array (Ptr Graph.Kind.node)) := do
   for i in [:n] do
     ns := ns.push (← modifyGet (Graph.node.new · i.toUInt32 .nil |>.pair))
   for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      modify (genPushEdge · ns[i]! b)
+    let a := ns[i]!
+    modify (genPushEdge · a ns[(i + 1) % n]!)
+    modify (genPushEdge · a ns[(i + n / 2) % n]!)
   return ns
 
 open Macro in

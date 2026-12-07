@@ -20,6 +20,19 @@ open FlatStore FlatStore.MemPrim
 
 /-! ## The slot map, written directly -/
 
+/-- Push a new edge from `a` to `b` on the head of `a`'s edge list: read the head, allocate the
+edge holding it, write the new head back. The two neighbours of a node are pushed by two calls to
+this, so that the build loop names them instead of walking a list literal: a `[x, y]` the loop
+iterates over is two cons cells allocated and freed per node, which is the benchmark harness
+paying for something the workload does not ask for. -/
+@[inline] def smPushEdge (s : MemMap Kind) (a b : Node) : MemMap Kind :=
+  let old := s.get a NodeF.firstEdge
+  let (e, s') := s.alloc Kind.edge fun
+    | EdgeF.src => a
+    | EdgeF.dst => b
+    | EdgeF.next => old
+  s'.set a NodeF.firstEdge (.of e)
+
 def buildSM (s₀ : MemMap Kind) (n : Nat) : Array Node × MemMap Kind := Id.run do
   let mut s := s₀
   let mut ns : Array Node := Array.emptyWithCapacity n
@@ -30,14 +43,9 @@ def buildSM (s₀ : MemMap Kind) (n : Nat) : Array Node × MemMap Kind := Id.run
     s := r.store
     ns := ns.push r.ptr
   for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      let old := s.get a NodeF.firstEdge
-      let r := s.alloc Kind.edge fun
-        | EdgeF.src => a
-        | EdgeF.dst => b
-        | EdgeF.next => old
-      s := r.store.set a NodeF.firstEdge (.of r.ptr)
+    let a := ns[i]!
+    s := smPushEdge s a ns[(i + 1) % n]!
+    s := smPushEdge s a ns[(i + n / 2) % n]!
   return (ns, s)
 
 def sumAllSM (s : MemMap Kind) (ns : Array Node) : UInt64 := Id.run do
@@ -93,6 +101,15 @@ structure HGraph where
   edges : Std.HashMap Nat EdgeR := {}
   nextId : Nat := 1
 
+/-- Push a new edge from `a` to `b` on the head of `a`'s edge list. -/
+@[inline] def HGraph.pushEdge (g : HGraph) (a b : Nat) : HGraph :=
+  match g with
+  | ⟨nodes, edges, id⟩ =>
+    let old := (nodes.getD a default).firstEdge
+    let edges := edges.insert id ⟨a, b, old⟩
+    let nodes := nodes.modify a fun r => { r with firstEdge := id }
+    ⟨nodes, edges, id + 1⟩
+
 def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
   let mut g : HGraph := {}
   let mut ns : Array Nat := Array.emptyWithCapacity n
@@ -101,13 +118,9 @@ def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
     g := ⟨nodes.insert id ⟨i.toUInt32, 0⟩, edges, id + 1⟩
     ns := ns.push id
   for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      let ⟨nodes, edges, id⟩ := g
-      let old := (nodes.getD a default).firstEdge
-      let edges := edges.insert id ⟨a, b, old⟩
-      let nodes := nodes.modify a fun r => { r with firstEdge := id }
-      g := ⟨nodes, edges, id + 1⟩
+    let a := ns[i]!
+    g := g.pushEdge a ns[(i + 1) % n]!
+    g := g.pushEdge a ns[(i + n / 2) % n]!
   return (ns, g)
 
 def sumAllHM (g : HGraph) (ns : Array Nat) : UInt64 := Id.run do
@@ -292,8 +305,9 @@ def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
     s := r.store
     ns := ns.push r.ptr
   for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      s := genPushEdge s ns[i]! b
+    let a := ns[i]!
+    s := genPushEdge s a ns[(i + 1) % n]!
+    s := genPushEdge s a ns[(i + n / 2) % n]!
   return (ns, s)
 
 open Macro in
@@ -359,11 +373,11 @@ def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := 
     s := r.store
     ns := ns.push r.ptr
   for i in [:n] do
-    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      -- One liveness check for the whole push: the `take`, the allocation and the `put` take
-      -- their conditions as proofs, and `own_tactic` gets each of them from this one.
-      if h : OwnGraph.node.alive s a then s := ownGenPush s a b h
+    let a := ns[i]!
+    -- One liveness check per push: the `take`, the allocation and the `put` take their
+    -- conditions as proofs, and `own_tactic` gets each of them from this one.
+    if h : OwnGraph.node.alive s a then s := ownGenPush s a ns[(i + 1) % n]! h
+    if h : OwnGraph.node.alive s a then s := ownGenPush s a ns[(i + n / 2) % n]! h
   return (ns, s)
 
 open Macro in
