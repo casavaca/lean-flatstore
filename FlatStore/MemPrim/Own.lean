@@ -186,9 +186,27 @@ owner. -/
 @[inline] def getA (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) : Ty f :=
   u.s.getA p f h
 
+/-- Two data fields of one object, read with one liveness check. -/
+@[inline] def get2 (u : OwnStore K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
+  u.s.get2 p f g
+
+/-- Each of the three writes below takes the slot map out of the record first, so that the write
+is in place rather than through a shared projection. -/
 @[inline] def set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : OwnStore K :=
   match u with
   | ⟨s, pars⟩ => ⟨s.set p f v, pars⟩
+
+/-- `set` for a pointer known to be alive: it does not check liveness at run time. -/
+@[inline] def setA (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ => ⟨s.setA p f v h, pars⟩
+
+/-- Change one data field: the read and the write back share one liveness check. -/
+@[inline] def modify (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) : OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ => ⟨s.modify p f g, pars⟩
 
 /-! ## What an owning store keeps true -/
 
@@ -410,6 +428,30 @@ theorem owf_set {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) 
   rw [s_set, alive_set _ p f v _] at hx
   rw [ownW_set u p f v x o hx, parW_set, s_set, alive_set _ p f v _]
   exact hw.own x o hx
+
+/-- A write that skips the liveness check writes what `set` writes, so it keeps the invariant for
+the same reason. -/
+theorem setA_eq_set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : u.setA p f v h = u.set p f v := by
+  have h' : u.s.alive p := h
+  show (⟨u.s.setA p f v h', u.pars⟩ : OwnStore K) = ⟨u.s.set p f v, u.pars⟩
+  rw [Store.setA_eq u.s p f v h']
+
+/-- One liveness check for a read and a write back does what `set` of `get` does. -/
+theorem modify_eq (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
+    u.modify p f g = u.set p f (g (u.get p f)) := by
+  show (⟨u.s.modify p f g, u.pars⟩ : OwnStore K) = ⟨u.s.set p f (g (u.s.get p f)), u.pars⟩
+  rw [Store.modify_eq]
+
+theorem owf_setA {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : OWf (u.setA p f v h) := by
+  rw [setA_eq_set]
+  exact owf_set hw p f v
+
+theorem owf_modify {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) : OWf (u.modify p f g) := by
+  rw [modify_eq]
+  exact owf_set hw p f _
 
 /-! ### `put` and `take`
 
@@ -1074,6 +1116,18 @@ theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     rw [h1, mkHdr_alive] at hdead0
     exact absurd hdead0 (by simp)
 
+/-- `free` kills the object it names, as long as nothing owns it: `free` refuses only on an owned
+object, and an unowned one goes through to the slot map's `free`. -/
+theorem alive_free_self (u : OwnStore K) {k : K} (p : Ptr k) (h : u.parW p = 0) :
+    (u.free p).s.alive p = false := by
+  by_cases ha : u.s.alive p = true
+  case pos =>
+    rw [free_eq (by simp [ha, h]), s_freeSlot, s_clearPars]
+    exact (MemPrim.free_dead p).1
+  case neg =>
+    rw [free_eq_self (by simp [ha])]
+    simpa using ha
+
 /-- `free` leaves every other object alive. -/
 theorem alive_free (u : OwnStore K) {k k' : K} (q : Ptr k') (p : Ptr k)
     (hne : kindIdx k ≠ kindIdx k' ∨ p.raw ≠ q.raw) :
@@ -1447,12 +1501,30 @@ instance : Inhabited (OwnMap K) := ⟨empty⟩
 /-- Whether some own field holds `p`. `free` does nothing to an owned object. -/
 @[inline] def owned (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.owned p
 
+/-- Two data fields of one object, read with one liveness check rather than one per field. It is
+the pair of `get`s, which `get2_eq` says, so a dead pointer reads the two defaults. -/
+@[inline] def get2 (u : OwnMap K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
+  u.store.get2 p f g
+
 /-- Write a data field. Writing through a dead pointer changes nothing.
 
 Each operation below takes the store out of the record first, so that the write is in place. -/
 @[inline] def set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : OwnMap K :=
   match u with
   | ⟨st, h⟩ => ⟨st.set p f v, owf_set h p f v⟩
+
+/-- `set` for a pointer known to be alive: it does not check liveness at run time. -/
+@[inline] def setA (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : OwnMap K :=
+  match u with
+  | ⟨st, hw⟩ => ⟨st.setA p f v h, owf_setA hw p f v h⟩
+
+/-- Change one data field: the read and the write back share one liveness check. It is the `set`
+of the `get`, which `modify_eq` says, so a dead pointer changes nothing. -/
+@[inline] def modify (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) : OwnMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.modify p f g, owf_modify h p f g⟩
 
 /-- A new object with the given data fields, empty own fields and no owner. -/
 @[inline] def alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × OwnMap K :=
@@ -1528,6 +1600,11 @@ theorem get_set_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
     (u.set p f v).get q g = u.get q g :=
   MemPrim.get_set_other u.store.s p q f g v hne
 
+/-- `get_set_other` for two fields of the same object. -/
+theorem get_set_field (u : OwnMap K) {k : K} (p : Ptr k) {f g : Field k} (v : Ty f)
+    (h : f ≠ g) : (u.set p f v).get p g = u.get p g :=
+  get_set_other u p p f g v fun e => h (index_inj (by simp [loc] at e; exact e))
+
 theorem get_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
     u.get p f = dflt f :=
   MemPrim.get_dead u.store.s p f h
@@ -1536,12 +1613,64 @@ theorem getA_eq_get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.aliv
     u.getA p f h = u.get p f :=
   MemPrim.getA_eq_get u.store.s p f h
 
+/-- One liveness check for two fields reads what two `get`s read. -/
+theorem get2_eq (u : OwnMap K) {k : K} (p : Ptr k) (f g : Field k) :
+    u.get2 p f g = (u.get p f, u.get p g) :=
+  Store.get2_eq u.store.s p f g
+
+/-- A write that skips the liveness check writes what `set` writes. -/
+theorem setA_eq_set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : u.setA p f v h = u.set p f v := by
+  match u with
+  | ⟨st, hw⟩ =>
+    have e : st.setA p f v h = st.set p f v := OwnStore.setA_eq_set st p f v h
+    unfold setA set
+    simp only [e]
+
+/-- One liveness check for a read and a write does what `set` of `get` does. -/
+theorem modify_eq (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
+    u.modify p f g = u.set p f (g (u.get p f)) := by
+  match u with
+  | ⟨st, hw⟩ =>
+    have e : st.modify p f g = st.set p f (g (st.get p f)) := OwnStore.modify_eq st p f g
+    unfold modify set get
+    simp only [e]
+
 theorem alive_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (u.set p f v).alive q = u.alive q :=
   MemPrim.alive_set u.store.s p f v q
 
 theorem raw_ne_zero (u : OwnMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
   MemPrim.raw_ne_zero u.wf.store p h
+
+/-- Allocating an object of another kind leaves a pointer's liveness alone, with no condition on
+the pointer: two kinds with different kind numbers never share a slot. It is what carries a
+liveness proof across an `alloc`. -/
+theorem alive_alloc_kind_ne (u : OwnMap K) (k' : K) (init : (f : Field k') → Ty f)
+    {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
+    (u.alloc k' init).2.alive p = u.alive p := by
+  show (u.store.alloc k' init).2.s.alive p = u.store.s.alive p
+  rw [OwnStore.alive_alloc u.store k' init p]
+  exact ((MemPrim.alloc_fresh u.wf.store k' init).2.2.2 p (Or.inl h)).1
+
+/-- The same of `allocW`, which is the form a generated `new` has. -/
+theorem alive_allocW_kind_ne (u : OwnMap K) (k' : K) (wr : Mem → Nat → Mem)
+    (hw : WritesFields k' wr) {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
+    (u.allocW k' wr hw).2.alive p = u.alive p :=
+  -- The field values stay inside the proof: naming them in the goal would make `hw` their
+  -- `Exists.intro`, which is `WritesFields` only up to unfolding it.
+  Exists.elim hw fun init hi => by
+    rw [allocW_eq u k' wr hw init hi]
+    exact alive_alloc_kind_ne u k' init p h
+
+/-- `free` kills an unowned object. An owned one it leaves alone — that is what ownership is for,
+so the plain store's law gains the one hypothesis `owned p = false` here. -/
+theorem free_dead (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = false) :
+    (u.free p).alive p = false := by
+  show (u.store.free p).s.alive p = false
+  refine OwnStore.alive_free_self u.store p ?_
+  have hp : u.store.owned p = false := h
+  simpa [OwnStore.owned] using hp
 
 /-! Reading an own field. -/
 
