@@ -71,4 +71,41 @@ def ownRingLabel : UInt32 :=
 
 example : ownRingLabel = 2 := by native_decide
 
+/-! The data fields of the two stores are the same to the name: each pair below is the plain
+store's declaration and the owning store's, at the same type. -/
+
+example (s : Graph.Store) (p : Graph.Node) (e : Graph.Edge) (v : UInt32)
+    (h : Graph.node.alive s p) :
+    Graph.Store × Graph.Store × (Graph.Node × Ptr? Graph.Kind.edge) :=
+  (Graph.node.setLabelU s p v h, Graph.node.modifyLabel s p (· + 1),
+    Graph.edge.get2 s e .dst .next)
+
+example (s : OwnGraph.Store) (p : OwnGraph.Node) (e : OwnGraph.Edge) (v : UInt32)
+    (h : OwnGraph.node.alive s p) :
+    OwnGraph.Store × OwnGraph.Store × (OwnGraph.Node × OwnGraph.Node) :=
+  (OwnGraph.node.setLabelU s p v h, OwnGraph.node.modifyLabel s p (· + 1),
+    OwnGraph.edge.get2 s e .dst .src)
+
+example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+    Graph.node.setLabelU s p v h = Graph.node.setLabel s p v :=
+  Graph.node.setLabelU_eq s p v h
+
+example (s : OwnGraph.Store) (p : OwnGraph.Node) (v : UInt32) (h : OwnGraph.node.alive s p) :
+    OwnGraph.node.setLabelU s p v h = OwnGraph.node.setLabel s p v :=
+  OwnGraph.node.setLabelU_eq s p v h
+
+example (s : Graph.Store) (p : Graph.Node) (g : UInt32 → UInt32) :
+    Graph.node.modifyLabel s p g = Graph.node.setLabel s p (g (Graph.node.label s p)) :=
+  Graph.node.modifyLabel_eq s p g
+
+example (s : OwnGraph.Store) (p : OwnGraph.Node) (g : UInt32 → UInt32) :
+    OwnGraph.node.modifyLabel s p g = OwnGraph.node.setLabel s p (g (OwnGraph.node.label s p)) :=
+  OwnGraph.node.modifyLabel_eq s p g
+
+/-- The one law that reads differently: in an owning store `free` leaves an owned object alone,
+so being dead afterwards is a law about an object nothing owns. -/
+example (s : OwnGraph.Store) (p : OwnGraph.Node) (h : OwnGraph.node.owned s p = false) :
+    OwnGraph.node.alive (OwnGraph.node.free s p) p = false :=
+  OwnGraph.node.free_dead s p h
+
 end Macro

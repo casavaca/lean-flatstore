@@ -30,7 +30,8 @@ A field's type says what the slot word holds:
 
 A schema generates one store. A schema with an own field gets the owning one (`OwnMap`), which
 has `put` and `take` for the own fields on top of what the plain one (`MemMap`) has; both are
-called `Graph.Store` and their accessors are named the same way.
+called `Graph.Store`, and on the data fields they carry the same functions and the same theorems
+under the same names.
 
 The command elaborates in three passes, because each needs what the one before it declared: the
 kinds, then the field types (whose types may mention the kinds), then the instance and the
@@ -343,32 +344,48 @@ private def elabOwnSchema (schemaId kindTypeId : Ident) (specs : Array KindSpec)
       $ownsArms:matchAlt*))
 
 
+/-- The generic slot map a schema's store is: the owning one when the schema has an own field,
+the plain one when it has none. The two carry the same data-field operations and the same laws
+about them, under the same names, so a generated name resolves against whichever of them this
+schema's store is. -/
+private def storeBase (owning : Bool) : Name :=
+  if owning then `_root_.FlatStore.MemPrim.OwnMap else `_root_.FlatStore.MemPrim.MemMap
+
 /-- The store: the generic `Mem`-based slot map itself, with the typed operations as the generic
 ones at a concrete kind and field.
 
 There is no separate representation, no `unsafeCast` and no `@[implemented_by]`: the generated
-store **is** `_root_.FlatStore.MemPrim.MemMap`, so its laws are the laws of `Spec.lean` and nothing has to be
-related to anything. A kind and a field that are concrete constructors reduce the class, the slot
-width, the field index and the codec at compile time, so each access is one borrowed array get and
-a load. -/
-private def elabStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
+store **is** `MemMap`, or `OwnMap` when the schema has an own field, so its laws are the laws of
+`Spec.lean` and `Own.lean` and nothing has to be related to anything. A kind and a field that are
+concrete constructors reduce the class, the slot width, the field index and the codec at compile
+time, so each access is one borrowed array get and a load.
+
+One batch of names either way: the data fields get the same functions and the same theorems from
+both maps, and `owning` only adds to the batch — `owned`, the own fields' reads, `put` and `take`,
+and the laws about those. The one statement that differs is `free_dead`, which in an owning store
+holds of an object nothing owns: refusing to free an owned object is what ownership is. -/
+private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
     (specs : Array KindSpec) : CommandElabM Unit := do
   let schema := schemaId.getId
   let storeId := mkIdent (schema ++ `Store)
   let tyId := mkIdent (schema ++ `Ty)
-  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.MemMap $kindTypeId))
+  let base := storeBase owning
+  elabCommand (← `(command| abbrev $storeId := $(mkIdent base) $kindTypeId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
-  elabCommand (← `(command|
-    def $emptyId : $storeId := _root_.FlatStore.MemPrim.MemMap.empty))
+  elabCommand (← `(command| def $emptyId : $storeId := $(mkIdent (base ++ `empty))))
+  -- Every kind's pointer type first: an own field of one kind names the pointer type of another.
+  for spec in specs do
+    elabCommand (← `(command| abbrev $(mkIdent (ptrTypeName schema spec.name)) :=
+      Ptr $(mkIdent (kindCtorName schema spec.name))))
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (kindCtorName schema spec.name)
     let ptrId := mkIdent (ptrTypeName schema spec.name)
-    elabCommand (← `(command| abbrev $ptrId := Ptr $kindId))
+    let oid := ownTypeName schema spec.name
     let aliveId := mkIdent (ns ++ `alive)
     elabCommand (← `(command|
       @[inline] def $aliveId (s : $storeId) (p : $ptrId) : Bool := s.alive p))
-    -- `new`: the fields in order, as named arguments.
+    -- `new`: the data fields in order, as named arguments; an own field starts empty.
     let newId := mkIdent (ns ++ `new)
     let mut binders : Array (TSyntax ``Lean.Parser.Term.funBinder) := #[]
     let mut newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
@@ -385,7 +402,12 @@ private def elabStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
     let freeId := mkIdent (ns ++ `free)
     elabCommand (← `(command|
       @[inline] def $freeId (s : $storeId) (p : $ptrId) : $storeId := s.free p))
-    -- A getter, a setter and an unchecked getter per field.
+    if owning then
+      -- Whether some own field holds the object: `free` leaves an owned one alone.
+      let ownedId := mkIdent (ns ++ `owned)
+      elabCommand (← `(command|
+        @[inline] def $ownedId (s : $storeId) (p : $ptrId) : Bool := s.owned p))
+    -- A getter, a setter and an unchecked getter per data field.
     for f in spec.fields do
       let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
       let fieldPat := mkIdent (ft.getId ++ f.name)
@@ -413,165 +435,13 @@ private def elabStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
         @[inline] def $modId (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) : $storeId :=
           s.modify p $fieldPat
             (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat from g)))
-    -- Two fields of one object under one liveness check. One definition per kind rather than one
-    -- per pair of fields: the two fields are arguments, and at a call site they are constructors,
-    -- so the class, the width, the indices and the codecs are still literals.
+    -- Two data fields of one object under one liveness check. One definition per kind rather than
+    -- one per pair of fields: the two fields are arguments, and at a call site they are
+    -- constructors, so the class, the width, the indices and the codecs are still literals.
     let get2Id := mkIdent (ns ++ `get2)
     elabCommand (← `(command|
       @[inline] def $get2Id (s : $storeId) (p : $ptrId) (f g : $ft) :
           @$tyId $kindId f × @$tyId $kindId g := s.get2 p f g))
-    -- The laws, which are the laws of the store.
-    let aliveSetName := mkIdent (ns ++ `free_dead)
-    for f in spec.fields do
-      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-      let fieldPat := mkIdent (ft.getId ++ f.name)
-      let getId := mkIdent (ns ++ f.name)
-      let setId := mkIdent (ns ++ setterName f.name)
-      let uId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U"))
-      let selfName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "_set_self"))
-      let deadName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "_dead"))
-      let uName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U_eq"))
-      elabCommand (← `(command|
-        theorem $selfName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
-            $getId ($setId s p v) p = v :=
-          _root_.FlatStore.MemPrim.MemMap.get_set_self s p $fieldPat v h))
-      elabCommand (← `(command|
-        theorem $deadName (s : $storeId) (p : $ptrId) (h : $aliveId s p = false) :
-            $getId s p =
-              (_root_.FlatStore.Schema.dflt (k := $kindId) $fieldPat : $tyStx) :=
-          _root_.FlatStore.MemPrim.MemMap.get_dead s p $fieldPat h))
-      elabCommand (← `(command|
-        theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
-            $uId s p h = $getId s p :=
-          _root_.FlatStore.MemPrim.MemMap.getA_eq_get s p $fieldPat h))
-      let suId := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U"))
-      let suName := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U_eq"))
-      elabCommand (← `(command|
-        theorem $suName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
-            $suId s p v h = $setId s p v :=
-          _root_.FlatStore.MemPrim.MemMap.setA_eq_set s p $fieldPat
-            (show Schema.Ty (k := $kindId) $fieldPat from v) h))
-      let modId := mkIdent (ns ++ modifierName f.name)
-      let modName := mkIdent (ns ++ Name.mkSimple
-        ((modifierName f.name).getString! ++ "_eq"))
-      elabCommand (← `(command|
-        theorem $modName (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) :
-            $modId s p g = $setId s p (g ($getId s p)) :=
-          _root_.FlatStore.MemPrim.MemMap.modify_eq s p $fieldPat
-            (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat
-              from g)))
-    let get2Id := mkIdent (ns ++ `get2)
-    let get2Name := mkIdent (ns ++ `get2_eq)
-    elabCommand (← `(command|
-      theorem $get2Name (s : $storeId) (p : $ptrId) (f g : $ft) :
-          $get2Id s p f g = (s.get p f, s.get p g) :=
-        _root_.FlatStore.MemPrim.MemMap.get2_eq s p f g))
-    elabCommand (← `(command|
-      theorem $aliveSetName (s : $storeId) (p : $ptrId) :
-          $aliveId ($freeId s p) p = false := (_root_.FlatStore.MemPrim.MemMap.free_dead s p).1))
-    -- A write to one field leaves every other field of the kind alone.
-    for f in spec.fields do
-      for g in spec.fields do
-        if f.name != g.name then
-          let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-          let fPat := mkIdent (ft.getId ++ f.name)
-          let gPat := mkIdent (ft.getId ++ g.name)
-          let setId := mkIdent (ns ++ setterName f.name)
-          let getId := mkIdent (ns ++ g.name)
-          let lemName := mkIdent (ns ++ Name.mkSimple
-            (g.name.getString! ++ "_set" ++ f.name.getString!.capitalize))
-          elabCommand (← `(command|
-            @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (v : $tyStx) :
-                $getId ($setId s p v) p = $getId s p :=
-              _root_.FlatStore.MemPrim.MemMap.get_set_field s p (f := $fPat) (g := $gPat)
-                (show Schema.Ty (k := $kindId) $fPat from v) (by intro he; cases he)))
-  -- A second pass, because each of these lemmas names another kind's `new`: allocating an object
-  -- of another kind leaves a pointer's liveness alone, whatever the pointer. That is what carries
-  -- a liveness proof across an allocation, so that one check covers a read of an object and a
-  -- write back to it with an `alloc` in between.
-  for (spec, _ft) in specs.zip fieldTypeIds do
-    let ns := kindNamespace schema spec.name
-    let ptrId := mkIdent (ptrTypeName schema spec.name)
-    let aliveId := mkIdent (ns ++ `alive)
-    for (spec2, ft2) in specs.zip fieldTypeIds do
-      if spec2.name == spec.name then continue
-      let kind2Id := mkIdent (kindCtorName schema spec2.name)
-      let lemName := mkIdent (ns ++ Name.mkSimple ("alive_alloc_" ++ spec2.name.getString!))
-      elabCommand (← `(command|
-        @[simp] theorem $lemName (s : $storeId) (p : $ptrId)
-            (init : (f : $ft2) → @$tyId $kind2Id f) :
-            $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
-          _root_.FlatStore.MemPrim.MemMap.alive_alloc_kind_ne s $kind2Id init p (by decide)))
-      -- The same of `allocW`, which is the form a generated `new` has.
-      let lemWName := mkIdent (ns ++ Name.mkSimple ("alive_allocW_" ++ spec2.name.getString!))
-      elabCommand (← `(command|
-        @[simp] theorem $lemWName (s : $storeId) (p : $ptrId)
-            (wr : _root_.FlatStore.Mem → Nat → _root_.FlatStore.Mem)
-            (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
-            $aliveId (s.allocW $kind2Id wr hw).2 p = $aliveId s p :=
-          _root_.FlatStore.MemPrim.MemMap.alive_allocW_kind_ne s $kind2Id wr hw p (by decide)))
-
-/-- The owning store: the generic owning slot map itself, with the typed operations. A schema with
-an own field gets this store, under the same name `Store` a schema without one gets, so there is
-one store to a schema and its accessors are named the same way either way.
-
-As for the plain store, the generated store **is** `_root_.FlatStore.MemPrim.OwnMap`, so the laws and the live
-pointers are the ones proved in `Own.lean`. -/
-private def elabOwnStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
-    (specs : Array KindSpec) : CommandElabM Unit := do
-  let schema := schemaId.getId
-  let storeId := mkIdent (schema ++ `Store)
-  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.OwnMap $kindTypeId))
-  let emptyId := mkIdent (storeId.getId ++ `empty)
-  elabCommand (← `(command| def $emptyId : $storeId := _root_.FlatStore.MemPrim.OwnMap.empty))
-  -- Every kind's pointer type first: an own field of one kind names the pointer type of another.
-  for spec in specs do
-    elabCommand (← `(command| abbrev $(mkIdent (ptrTypeName schema spec.name)) :=
-      Ptr $(mkIdent (kindCtorName schema spec.name))))
-  for (spec, ft) in specs.zip fieldTypeIds do
-    let ns := kindNamespace schema spec.name
-    let kindId := mkIdent (kindCtorName schema spec.name)
-    let ptrId := mkIdent (ptrTypeName schema spec.name)
-    let oid := ownTypeName schema spec.name
-    let aliveId := mkIdent (ns ++ `alive)
-    elabCommand (← `(command|
-      @[inline] def $aliveId (s : $storeId) (p : $ptrId) : Bool := s.alive p))
-    -- `new`: the data fields in order; the own fields start empty.
-    let newId := mkIdent (ns ++ `new)
-    let mut binders : Array (TSyntax ``Lean.Parser.Term.funBinder) := #[]
-    let mut newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
-    for f in spec.fields do
-      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-      binders := binders.push (←
-        `(Lean.Parser.Term.funBinder| ($(mkIdent f.name):ident : $tyStx)))
-      newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr|
-        | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
-    let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
-    elabCommand (← `(command|
-      @[inline] def $newId := fun (s : $storeId) $binders* =>
-        (s.allocW $kindId $wrStx $pfStx : $ptrId × $storeId)))
-    let freeId := mkIdent (ns ++ `free)
-    elabCommand (← `(command|
-      @[inline] def $freeId (s : $storeId) (p : $ptrId) : $storeId := s.free p))
-    let ownedId := mkIdent (ns ++ `owned)
-    elabCommand (← `(command|
-      @[inline] def $ownedId (s : $storeId) (p : $ptrId) : Bool := s.owned p))
-    -- The data fields, named as the plain store names them.
-    for f in spec.fields do
-      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-      let fieldPat := mkIdent (ft.getId ++ f.name)
-      let getId := mkIdent (ns ++ f.name)
-      let setId := mkIdent (ns ++ setterName f.name)
-      let uId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U"))
-      elabCommand (← `(command|
-        @[inline] def $getId (s : $storeId) (p : $ptrId) : $tyStx :=
-          (s.get p $fieldPat : $tyStx)))
-      elabCommand (← `(command|
-        @[inline] def $setId (s : $storeId) (p : $ptrId) (v : $tyStx) : $storeId :=
-          s.set p $fieldPat (show Schema.Ty (k := $kindId) $fieldPat from v)))
-      elabCommand (← `(command|
-        @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : $tyStx :=
-          (s.getA p $fieldPat h : $tyStx)))
     -- The own fields: the child, the unchecked child, `put` and `take`.
     for o in spec.owns do
       let ownPat := mkIdent (oid ++ o.name)
@@ -592,14 +462,94 @@ private def elabOwnStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ide
       elabCommand (← `(command|
         @[inline] def $takeId (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId × $storeId :=
           s.take p $ownPat))
-      pure ()
-  -- A second pass for the laws: a kind's own field names another kind's operations, which the
-  -- first pass has to have emitted already.
-  for (spec, _ft) in specs.zip fieldTypeIds do
+  -- A second pass for the laws, because each of the last three names another kind's operations:
+  -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
+  -- across a write, and the same of an allocation across an allocation, so that one check covers a
+  -- read of an object and a write back to it with other work in between.
+  for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
+    let kindId := mkIdent (kindCtorName schema spec.name)
     let ptrId := mkIdent (ptrTypeName schema spec.name)
     let oid := ownTypeName schema spec.name
     let aliveId := mkIdent (ns ++ `alive)
+    let freeId := mkIdent (ns ++ `free)
+    -- The laws, which are the laws of the store.
+    for f in spec.fields do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let fieldPat := mkIdent (ft.getId ++ f.name)
+      let getId := mkIdent (ns ++ f.name)
+      let setId := mkIdent (ns ++ setterName f.name)
+      let uId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U"))
+      let selfName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "_set_self"))
+      let deadName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "_dead"))
+      let uName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U_eq"))
+      elabCommand (← `(command|
+        theorem $selfName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
+            $getId ($setId s p v) p = v :=
+          $(mkIdent (base ++ `get_set_self)) s p $fieldPat v h))
+      elabCommand (← `(command|
+        theorem $deadName (s : $storeId) (p : $ptrId) (h : $aliveId s p = false) :
+            $getId s p =
+              (_root_.FlatStore.Schema.dflt (k := $kindId) $fieldPat : $tyStx) :=
+          $(mkIdent (base ++ `get_dead)) s p $fieldPat h))
+      elabCommand (← `(command|
+        theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
+            $uId s p h = $getId s p :=
+          $(mkIdent (base ++ `getA_eq_get)) s p $fieldPat h))
+      let suId := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U"))
+      let suName := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U_eq"))
+      elabCommand (← `(command|
+        theorem $suName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
+            $suId s p v h = $setId s p v :=
+          $(mkIdent (base ++ `setA_eq_set)) s p $fieldPat
+            (show Schema.Ty (k := $kindId) $fieldPat from v) h))
+      let modId := mkIdent (ns ++ modifierName f.name)
+      let modName := mkIdent (ns ++ Name.mkSimple
+        ((modifierName f.name).getString! ++ "_eq"))
+      elabCommand (← `(command|
+        theorem $modName (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) :
+            $modId s p g = $setId s p (g ($getId s p)) :=
+          $(mkIdent (base ++ `modify_eq)) s p $fieldPat
+            (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat
+              from g)))
+    let get2Id := mkIdent (ns ++ `get2)
+    let get2Name := mkIdent (ns ++ `get2_eq)
+    elabCommand (← `(command|
+      theorem $get2Name (s : $storeId) (p : $ptrId) (f g : $ft) :
+          $get2Id s p f g = (s.get p f, s.get p g) :=
+        $(mkIdent (base ++ `get2_eq)) s p f g))
+    -- Freeing kills the object. In an owning store that is so of an object nothing owns: `free`
+    -- leaves an owned one alone, which is what makes an own field's child always alive.
+    let freeDeadName := mkIdent (ns ++ `free_dead)
+    if owning then
+      let ownedId := mkIdent (ns ++ `owned)
+      elabCommand (← `(command|
+        theorem $freeDeadName (s : $storeId) (p : $ptrId) (h : $ownedId s p = false) :
+            $aliveId ($freeId s p) p = false :=
+          _root_.FlatStore.MemPrim.OwnMap.free_dead s p h))
+    else
+      elabCommand (← `(command|
+        theorem $freeDeadName (s : $storeId) (p : $ptrId) :
+            $aliveId ($freeId s p) p = false :=
+          (_root_.FlatStore.MemPrim.MemMap.free_dead s p).1))
+    -- A write to one data field leaves every other data field of the kind alone.
+    for f in spec.fields do
+      for g in spec.fields do
+        if f.name != g.name then
+          let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+          let fPat := mkIdent (ft.getId ++ f.name)
+          let gPat := mkIdent (ft.getId ++ g.name)
+          let setId := mkIdent (ns ++ setterName f.name)
+          let getId := mkIdent (ns ++ g.name)
+          let lemName := mkIdent (ns ++ Name.mkSimple
+            (g.name.getString! ++ "_set" ++ f.name.getString!.capitalize))
+          elabCommand (← `(command|
+            @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (v : $tyStx) :
+                $getId ($setId s p v) p = $getId s p :=
+              $(mkIdent (base ++ `get_set_field)) s p (f := $fPat) (g := $gPat)
+                (show Schema.Ty (k := $kindId) $fPat from v) (by intro he; cases he)))
+    -- What a non-empty own field of a live object holds is alive: this is the invariant, and it
+    -- is what lets a walk down an owned chain check nothing.
     for o in spec.owns do
       let ownPat := mkIdent (oid ++ o.name)
       let tgtKindId := mkIdent (kindCtorName schema o.target)
@@ -611,6 +561,8 @@ private def elabOwnStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ide
             (hne : ($uId s p h).raw ≠ 0) :
             $tgtAliveId s (⟨($uId s p h).raw⟩ : Ptr $tgtKindId) :=
           _root_.FlatStore.MemPrim.OwnMap.alive_childN' s ⟨p, h⟩ $ownPat hne))
+    -- A data write anywhere leaves a pointer's liveness alone, and so does an allocation of
+    -- another kind, in either of the two forms.
     for (spec2, ft2) in specs.zip fieldTypeIds do
       let ns2 := kindNamespace schema spec2.name
       let ptr2Id := mkIdent (ptrTypeName schema spec2.name)
@@ -623,7 +575,23 @@ private def elabOwnStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ide
         elabCommand (← `(command|
           @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (q : $ptr2Id) (v : $tyStx) :
               $aliveId ($setId s q v) p = $aliveId s p :=
-            _root_.FlatStore.MemPrim.OwnMap.alive_set s q $fieldPat v p))
+            $(mkIdent (base ++ `alive_set)) s q $fieldPat v p))
+      if spec2.name == spec.name then continue
+      let kind2Id := mkIdent (kindCtorName schema spec2.name)
+      let lemName := mkIdent (ns ++ Name.mkSimple ("alive_alloc_" ++ spec2.name.getString!))
+      elabCommand (← `(command|
+        @[simp] theorem $lemName (s : $storeId) (p : $ptrId)
+            (init : (f : $ft2) → @$tyId $kind2Id f) :
+            $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
+          $(mkIdent (base ++ `alive_alloc_kind_ne)) s $kind2Id init p (by decide)))
+      -- The same of `allocW`, which is the form a generated `new` has.
+      let lemWName := mkIdent (ns ++ Name.mkSimple ("alive_allocW_" ++ spec2.name.getString!))
+      elabCommand (← `(command|
+        @[simp] theorem $lemWName (s : $storeId) (p : $ptrId)
+            (wr : _root_.FlatStore.Mem → Nat → _root_.FlatStore.Mem)
+            (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
+            $aliveId (s.allocW $kind2Id wr hw).2 p = $aliveId s p :=
+          $(mkIdent (base ++ `alive_allocW_kind_ne)) s $kind2Id wr hw p (by decide)))
 
 
 elab_rules : command
@@ -704,13 +672,11 @@ elab_rules : command
       let (fields, owns, size) := layout raw rawOwns
       kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, size }
     -- A schema with an own field gets the owning store, one without gets the plain one. Either
-    -- way there is one store, called `Store`, and one set of accessors under each kind.
-    if kindSpecs.any (!·.owns.isEmpty) then
+    -- way there is one store, called `Store`, and one set of accessors and laws under each kind.
+    let owning := kindSpecs.any (!·.owns.isEmpty)
+    if owning then
       elabOwnSchema schemaId kindTypeId kindSpecs
-      elabSchemaInstance schemaId kindTypeId fieldTypeIds kindSpecs
-      elabOwnStore schemaId kindTypeId fieldTypeIds kindSpecs
-    else
-      elabSchemaInstance schemaId kindTypeId fieldTypeIds kindSpecs
-      elabStore schemaId kindTypeId fieldTypeIds kindSpecs
+    elabSchemaInstance schemaId kindTypeId fieldTypeIds kindSpecs
+    elabStore owning schemaId kindTypeId fieldTypeIds kindSpecs
 
 end FlatStore

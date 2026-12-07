@@ -60,7 +60,8 @@ and `Graph.node.setFirstEdgeU`, which writes given a liveness proof the caller a
 each pair of kinds it emits `Graph.node.alive_alloc_edge` and `Graph.node.alive_allocW_edge`,
 which move such a proof across an allocation of the other kind — the second for the `allocW` form
 a generated `new` has — so a read, an allocation and a write back to the same object cost one
-check between them. The two fields of `get2` are arguments rather than part of the name, so a
+check between them, and `Graph.node.alive_set_node_label` for each kind and field, which moves one
+across a write. The two fields of `get2` are arguments rather than part of the name, so a
 kind gets one definition and not one per pair; at a call site they are constructors, so the
 indices and the codecs are still literals:
 
@@ -102,14 +103,28 @@ nothing, and owns what it holds. The `?` is not decoration — an own field has 
 empty, because the parent is allocated before the child exists. Owning a child that is always
 there is a different layout and is not supported yet; writing `next : edge` says so.
 
-A schema generates one store, and for this one `OwnGraph.Store` is `OwnMap OwnGraph.Kind`. Its
-accessors are named as the plain store's are — `OwnGraph.node.new`, `OwnGraph.node.label`,
-`OwnGraph.node.setLabel`, `OwnGraph.node.alive`, `OwnGraph.node.free` — and each own field adds
-`OwnGraph.node.firstEdge`, `OwnGraph.node.putFirstEdge` and `OwnGraph.node.takeFirstEdge`, plus
-`OwnGraph.node.owned`, which says whether something owns the object. Then the unchecked reads the
-ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word given a proof that the
-object is alive, `OwnGraph.node.alive_firstEdge` says what it holds is alive, and
-`OwnGraph.edge.alive_set_node_label` carries such a proof across a data write.
+A schema generates one store, and for this one `OwnGraph.Store` is `OwnMap OwnGraph.Kind`.
+**Its data fields are the plain store's, to the name.** Every function and every theorem listed
+above comes out of an owning schema too, with the same name and the same statement —
+`OwnGraph.node.new`, `OwnGraph.node.label`, `OwnGraph.node.setLabel`, `OwnGraph.node.labelU`,
+`OwnGraph.node.setLabelU`, `OwnGraph.node.modifyLabel`, `OwnGraph.edge.get2`,
+`OwnGraph.node.alive`, `OwnGraph.node.free`, and the laws `OwnGraph.node.label_set_self`,
+`label_dead`, `labelU_eq`, `setLabelU_eq`, `modifyLabel_eq`, `get2_eq`,
+`OwnGraph.node.alive_alloc_edge`, `OwnGraph.node.alive_allocW_edge`,
+`OwnGraph.edge.alive_set_node_label` and the one-field-at-a-time
+`OwnGraph.edge.dst_setSrc`. So code written against the data fields of a store does not change
+when a field of that schema starts owning what it points at.
+
+What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge`,
+`OwnGraph.node.putFirstEdge` and `OwnGraph.node.takeFirstEdge`, plus `OwnGraph.node.owned`, which
+says whether something owns the object. Then the unchecked reads the ownership layer is for:
+`OwnGraph.node.firstEdgeU` reads the own word given a proof that the object is alive, and
+`OwnGraph.node.alive_firstEdge` says what it holds is alive.
+
+One law reads differently in the two stores, and it is the law ownership is about:
+`Graph.node.free_dead` says a freed object is dead, where `OwnGraph.node.free_dead` says so of an
+object nothing owns (`OwnGraph.node.owned s p = false`). `free` leaves an owned object alone —
+that is what makes an own field of a live object always hold a live object.
 
 ## Schema
 
@@ -292,6 +307,10 @@ child     : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o)
 owned     : OwnMap K → Ptr k → Bool
 ```
 
+On the data fields an `OwnMap` is a `MemMap`: `alive`, `get`, `getA`, `get2`, `set`, `setA` and
+`modify` are all there, with the same signatures and the same laws under the same names, so the
+list above is what ownership *adds* rather than what the store has.
+
 `put` does nothing to an object that already has an owner or into a field that is not empty, and
 `free` does nothing to an owned object; `freeAt n o` takes the object out of the field and frees it.
 What a freed object's own fields held stays alive and loses its owner, so forgetting to move it out
@@ -314,7 +333,8 @@ own field of a live object holds is alive, so a walk down an owned chain needs n
 | `child_alloc_other`, `owned_alloc_other`, `child_free_other`, `owned_free_other` | `alloc` writes the new object's words only; `free` clears the owner words of what the freed object held and no others |
 | `alive_set`, `alive_put`, `alive_take` | a data write, a `put` and a `take` do not change which objects are alive |
 | `childA_eq_child`, `childN_eq_child`, `getA_eq_get` | the unchecked reads read what the checked ones read |
-| `get_set_self`, `get_set_other`, `get_dead`, `alive_set`, `raw_ne_zero` | the data-field laws of the plain slot map, over the owning store |
+| `get_set_self`, `get_set_other`, `get_set_field`, `get_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`, `modify_eq`, `alive_set`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne`, `raw_ne_zero` | the data-field laws of the plain slot map, over the owning store, word for word |
+| `free_dead` | after `free s p` of an object nothing owns, `p` is dead; the plain store's law without the hypothesis, because there `free` never refuses |
 
 ### Live pointers
 
