@@ -146,6 +146,34 @@ theorem slot_eq_of_mem {w s a s' b n : Nat} (ha : a < w) (hbn : b + n ≤ w)
   subst hs
   omega
 
+/-- Word `j` of the slot of `x` lies in the window of `n` words at word `b` of the slot of `p`,
+and the two kinds are in one class: then the two pointers are in one slot and the two offsets
+meet.
+
+Every frame step that holds a read against a write comes down to this, and they differ only in
+which word of `x`'s slot is being read — a data field's `index g + i`, or an own field's
+`oindex o` — and in how wide the window is. Stated on the pointers and their kinds, so the step
+that matches the two slot widths happens here, once, instead of at each use. -/
+theorem slot_eq_of_window {ka kb : K} (hc : cls ka = cls kb) {x : Ptr ka} {p : Ptr kb}
+    {j b n : Nat} (hj : j < slotWidth ka) (hbn : b + n ≤ slotWidth kb)
+    (h1 : off (slotWidth kb) p.raw b ≤ off (slotWidth ka) x.raw j)
+    (h2 : off (slotWidth ka) x.raw j < off (slotWidth kb) p.raw b + n) :
+    slotOf x.raw = slotOf p.raw ∧ b ≤ j ∧ j < b + n := by
+  have hw : slotWidth ka = slotWidth kb := slotWidth_cls hc
+  unfold off at h1 h2
+  simp only [slotBase_eq, hw] at h1 h2
+  exact slot_eq_of_mem (w := slotWidth kb) (by omega) hbn h1 h2
+
+/-- The same with the whole slot of `p` as the window: a word of `x`'s slot that lands anywhere in
+a slot of the same class is in that slot. -/
+theorem slot_eq_of_in_slot {ka kb : K} (hc : cls ka = cls kb) {x : Ptr ka} {p : Ptr kb} {j : Nat}
+    (hj : j < slotWidth ka)
+    (h1 : slotBase (slotWidth kb) p.raw ≤ off (slotWidth ka) x.raw j)
+    (h2 : off (slotWidth ka) x.raw j < slotEnd (slotWidth kb) p.raw) :
+    slotOf x.raw = slotOf p.raw :=
+  (slot_eq_of_window hc hj (b := 0) (n := slotWidth kb) (by omega)
+    (by simpa [off] using h1) (by simpa [off, slotEnd] using h2)).1
+
 /-! ## The tables of a store -/
 
 /-- `swapAt` reads the element and writes the new one. -/
@@ -307,7 +335,6 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
         exact tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _
       rw [hst]
     case pos =>
-    have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
     have htab : ((st.set p f v).tab (cls k')).fld =
         writeField (st.tab (cls k)).fld
           (slotBase (slotWidth k) p.raw + index f) f v := by
@@ -321,20 +348,10 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
       (slotBase (slotWidth k) p.raw + index f) f v ?_]
     intro ⟨h1, h2⟩
     -- The two addresses are in one slot's window, so the slots and the offsets meet.
-    have hfitf := index_fit (K := K) f
     have hfitg := index_fit (K := K) g
-    have hwlt : index g + i.val < slotWidth k := by
-      have h3 := i.isLt
-      have h4 : index g + (codec g).words ≤ slotWidth k := by rw [← hw]; exact hfitg
-      omega
-    have hj : slotBase (slotWidth k') q.raw + (index g + i.val) =
-        slotOf q.raw * slotWidth k + (index g + i.val) := by
-      simp only [slotBase_eq]; rw [hw]
-    rw [hj] at h1 h2
-    simp only [slotBase_eq] at h1 h2
+    have hi := i.isLt
     obtain ⟨hs, hb1, hb2⟩ :=
-      slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index g + i.val)
-        (s' := slotOf p.raw) (b := index f) (n := (codec f).words) hwlt hfitf h1 h2
+      slot_eq_of_window (x := q) (p := p) hc (by omega) (index_fit (K := K) f) h1 h2
     -- One slot, both live: one object, one kind, so the fields differ.
     obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot hc hp hqa hs
     have hkk : k = k' := kindIdx_inj hk
@@ -993,7 +1010,6 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
   by_cases hc : cls k' = cls k
   case neg => exact same_of_tab_eq q (hother (cls k') hc)
   case pos =>
-  have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
   by_cases hs : slotOf q.raw = claimSlot (st.tab (cls k))
   · -- The claimed slot: `q` was dead there, and is still dead, since it is not this pointer.
     have hqbefore : st.alive q = false := by
@@ -1028,23 +1044,13 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
       refine read_initFields_other _ _ init (fields k) _ (fun f' hf' => ?_) _
       -- A word of another slot is not a word of this one.
       intro ⟨h1, h2⟩
-      have hfitf := index_fit (K := K) f'
       have hfitg := index_fit (K := K) g
-      have hwlt : index g + i.val < slotWidth k := by
-        have h3 := i.isLt
-        have h4 : index g + (codec g).words ≤ slotWidth k := by rw [← hw]; exact hfitg
-        omega
-      have hj : slotBase (slotWidth k') q.raw + (index g + i.val) =
-          slotOf q.raw * slotWidth k + (index g + i.val) := by
-        simp only [slotBase_eq]; rw [hw]
-      rw [hj] at h1 h2
-      unfold off at h1 h2
-      simp only [slotBase_eq] at h1 h2
-      rw [slotOf_mkRaw _ hgle] at h1 h2
+      have hi := i.isLt
+      rw [← hraw] at h1 h2
       obtain ⟨he, -, -⟩ :=
-        slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index g + i.val)
-          (s' := claimSlot (st.tab (cls k))) (b := index f') (n := (codec f').words) hwlt hfitf h1 h2
-      exact hs he
+        slot_eq_of_window (x := q) (p := (st.alloc k init).1) hc (by omega)
+          (index_fit (K := K) f') h1 h2
+      exact hs (by rw [he, hslot])
     rw [hreadeq]
 
 /-! ## What `alloc` and `free` leave alone, word by word

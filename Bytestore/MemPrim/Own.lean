@@ -224,19 +224,13 @@ theorem owner_unique {u : OwnStore K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : O
     (h : ownerCode x o = ownerCode y o') :
     kindIdx k = kindIdx k' ∧ x.raw = y.raw ∧ oindex o = oindex o' := by
   obtain ⟨hc, ha⟩ := cls_of_ownerCode h
-  have hw : slotWidth k' = slotWidth k := slotWidth_cls hc.symm
   have ho := oindex_lt o
   have ho' := oindex_lt o'
   -- One class, one window: the slots and the field indices meet.
-  have ha' : slotOf x.raw * slotWidth k + oindex o = slotOf y.raw * slotWidth k + oindex o' := by
-    unfold oaddr at ha
-    simp only [slotBase_eq] at ha
-    rw [hw] at ha
-    exact ha
   obtain ⟨hs, hb1, hb2⟩ :=
-    slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o)
-      (s' := slotOf y.raw) (b := oindex o') (n := 1) (by omega) (by omega)
-      (by omega) (by omega)
+    slot_eq_of_window (x := x) (p := y) (j := oindex o) (b := oindex o') (n := 1) hc
+      ho (by omega) (by unfold oaddr at ha; unfold off; omega)
+      (by unfold oaddr at ha; unfold off; omega)
   obtain ⟨hk, hraw⟩ :=
     eq_of_alive_same_slot (p := x) (q := y) hc.symm hx hy hs.symm
   exact ⟨hk, hraw, by omega⟩
@@ -395,17 +389,9 @@ theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f
   intro ⟨h1, h2⟩
   -- One class: either another slot, whose words are other words, or the same slot, where a data
   -- field's words are never an own field's word.
-  have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
-  have hfit := index_fit (K := K) f
-  have ho := oindex_lt o
-  have hoa : oaddr x o = slotOf x.raw * slotWidth k + oindex o := by
-    unfold oaddr;simp only [slotBase_eq]; rw [hw]
-  rw [hoa] at h1 h2
-  unfold off at h1 h2
-  simp only [slotBase_eq] at h1 h2
   obtain ⟨hs, hb1, hb2⟩ :=
-    slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o)
-      (s' := slotOf p.raw) (b := index f) (n := (codec f).words) (by omega) hfit h1 h2
+    slot_eq_of_window (x := x) (p := p) (j := oindex o) (b := index f) hc (oindex_lt o)
+      (index_fit (K := K) f) h1 h2
   -- One slot and both live: one object of one kind, where `oindex_ne` forbids the meeting.
   obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot (p := p) (q := x) hc hp hx hs
   have hkk : k = k' := kindIdx_inj hk
@@ -737,19 +723,8 @@ theorem ownW_clearOwns_other (u : OwnStore K) {k k' : K} (x : Ptr k) (y : Ptr k'
   · by_cases hc : cls k' = cls k
     case neg => exact Or.inl hc
     case pos =>
-      refine Or.inr (fun ⟨h1, h2⟩ => ?_)
-      have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
-      have ho := oindex_lt o'
-      have hoa : oaddr y o' = slotOf y.raw * slotWidth k + oindex o' := by
-        unfold oaddr;simp only [slotBase_eq]; rw [hw]
-      rw [hoa] at h1 h2
-      unfold slotEnd at h2
-      simp only [slotBase_eq] at h1 h2
-      obtain ⟨hs', -, -⟩ :=
-        slot_eq_of_mem (w := slotWidth k) (s := slotOf y.raw) (a := oindex o')
-          (s' := slotOf x.raw) (b := 0) (n := slotWidth k) (by omega) (by omega)
-          (by omega) (by omega)
-      exact hs hs'
+      exact Or.inr (fun ⟨h1, h2⟩ =>
+        hs (slot_eq_of_in_slot (x := y) (p := x) (j := oindex o') hc (oindex_lt o') h1 h2))
 
 
 theorem alloc_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
@@ -856,19 +831,8 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
         · by_cases hc : cls k' = cls k
           case neg => exact Or.inl hc
           case pos =>
-            refine Or.inr (fun ⟨h1, h2⟩ => ?_)
-            have hw' : slotWidth k' = slotWidth k := slotWidth_cls hc
-            have ho := oindex_lt o'
-            have hoa : oaddr x o' = slotOf x.raw * slotWidth k + oindex o' := by
-              unfold oaddr;simp only [slotBase_eq]; rw [hw']
-            rw [hoa] at h1 h2
-            unfold slotEnd at h2
-            simp only [slotBase_eq] at h1 h2
-            obtain ⟨hs', -, -⟩ :=
-              slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o')
-                (s' := slotOf p.raw) (b := 0) (n := slotWidth k)
-                (by omega) (by omega) (by omega) (by omega)
-            exact hs hs'
+            exact Or.inr (fun ⟨h1, h2⟩ =>
+              hs (slot_eq_of_in_slot (x := x) (p := p) (j := oindex o') hc (oindex_lt o') h1 h2))
       have hownW : (((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0)).ownW x o' =
           u.ownW x o' := by
         rw [ownW_setPar, ownW_clearOwns_other ⟨st', u.pars⟩ p x o' hne]
@@ -1062,7 +1026,6 @@ theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : 
       show ((st.modifyTab (cls k) _).tab (cls k')).fld.read _ = _
       rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
   case pos =>
-    have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
     have hfit := index_fit (K := K) f
     have hi := i.isLt
     cases u with
@@ -1075,16 +1038,9 @@ theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : 
       -- One class: another slot, or the same slot, where the indices cannot meet.
       intro he
       have ho := oindex_lt o
-      have he' : slotOf q.raw * slotWidth k + (index f + i.val) =
-          slotOf x.raw * slotWidth k + oindex o := by
-        simp only [slotBase_eq] at he
-        rw [hw] at he
-        exact he
       obtain ⟨hs, hb1, hb2⟩ :=
-        slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index f + i.val)
-          (s' := slotOf x.raw) (b := oindex o) (n := 1) (by
-            have h4 : index f + (codec f).words ≤ slotWidth k := by rw [← hw]; exact hfit
-            omega) (by omega) (by omega) (by omega)
+        slot_eq_of_window (x := q) (p := x) (j := index f + i.val) (b := oindex o) (n := 1) hc
+          (by omega) (by omega) (by unfold off; omega) (by unfold off; omega)
       obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot (p := x) (q := q) hc hx hq hs
       have hkk : k = k' := kindIdx_inj hk
       subst hkk
@@ -1142,22 +1098,14 @@ theorem get_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat
   case pos =>
     rw [hc, fld_setOwnW u x o v, Mem.read_write_of_ne]
     -- One class: another slot, or the same slot, where the indices cannot meet.
-    have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
     have hfit := index_fit (K := K) f
     have ho := oindex_lt o
     have hi := i.isLt
     intro he
-    have he' : slotOf q.raw * slotWidth k + (index f + i.val) =
-        slotOf x.raw * slotWidth k + oindex o := by
-      unfold oaddr at he
-      simp only [slotBase_eq] at he
-      rw [hw] at he
-      exact he
+    unfold oaddr at he
     obtain ⟨hs, hb1, hb2⟩ :=
-      slot_eq_of_mem (w := slotWidth k) (s := slotOf q.raw) (a := index f + i.val)
-        (s' := slotOf x.raw) (b := oindex o) (n := 1) (by
-          have h4 : index f + (codec f).words ≤ slotWidth k := by rw [← hw]; exact hfit
-          omega) (by omega) (by omega) (by omega)
+      slot_eq_of_window (x := q) (p := x) (j := index f + i.val) (b := oindex o) (n := 1) hc
+        (by omega) (by omega) (by unfold off; omega) (by unfold off; omega)
     obtain ⟨hk, hraw⟩ := eq_of_alive_same_slot (p := x) (q := q) hc hx hqa hs
     have hkk : k = k' := kindIdx_inj hk
     subst hkk
@@ -1400,19 +1348,9 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     · by_cases hc : cls k' = cls k
       case neg => exact Or.inl hc
       case pos =>
-        refine Or.inr (fun ⟨h1, h2⟩ => ?_)
-        have hw' : slotWidth k' = slotWidth k := slotWidth_cls hc
-        have ho := oindex_lt o'
-        have hoa : oaddr x o' = slotOf x.raw * slotWidth k + oindex o' := by
-          unfold oaddr;simp only [slotBase_eq]; rw [hw']
-        rw [hoa] at h1 h2
-        unfold slotEnd at h2
-        simp only [slotBase_eq] at h1 h2
-        obtain ⟨hs', -, -⟩ :=
-          slot_eq_of_mem (w := slotWidth k) (s := slotOf x.raw) (a := oindex o')
-            (s' := slotOf ((u.s.alloc k init).1).raw) (b := 0) (n := slotWidth k)
-            (by omega) (by omega) (by omega) (by omega)
-        exact hs hs'
+        exact Or.inr (fun ⟨h1, h2⟩ =>
+          hs (slot_eq_of_in_slot (x := x) (p := (u.s.alloc k init).1) (j := oindex o') hc
+            (oindex_lt o') h1 h2))
   have hword : (u.alloc k init).2.ownW x o' = u.ownW x o' := by
     rw [alloc_eq]
     simp only
