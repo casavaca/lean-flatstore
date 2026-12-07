@@ -39,8 +39,9 @@ Trusted as for any Lean program: the kernel, the compiler, the runtime. The laws
 **Values and addresses.** A `Nat` below `2^63` is stored in the array as a tagged scalar, eight
 bytes, with no allocation; one at or above it is a Lean big number, which is allocated. So no
 value is out of range, and `writeU64` of a word at or above `2^63` costs an allocation instead of
-being a word: measured on a field of such words, a write is 27× and a read back 32× the cost of
-one below `2^63`, which is the price of the limit being gone rather than an abort. A header word,
+being a word: `encbench`, 2·10⁶ allocations of a kind with one `UInt64` field, takes 5.3× the
+instructions with the field at `2^63` as below it, which is the price of the limit being gone
+rather than an abort. A header word,
 a pointer and every address stay below `2^63`, so nothing else pays it. An address is bounded by
 the memory of the machine and by nothing else: a write far
 past the end grows the array with zeros and exhausts memory the way `Array.mkArray` does, and a
@@ -59,8 +60,8 @@ is a tagged word, and replacing one is a test of the old value for a reference c
 nothing for a scalar.
 
 Making `read` and `readU64` `@[inline]` is what `lincheck` forbids. It would save about 3.5% of
-the instructions of `gen`, and the `own` variant's bump then copies the array on every write — its
-bump of 10⁵ nodes goes from 9 ms to 30 s — because the inlined read makes the caller hold a
+the instructions of `gen`, and the `own` variant's bump then copies the array on every write, which
+makes it quadratic in `n` — because the inlined read makes the caller hold a
 reference to the field memory across the write. `put`, `write` and `writeU64` are inlined, `read`
 and `readU64` are not, and `lincheck` is the test that notices if that changes.
 
@@ -123,9 +124,8 @@ the liveness test sits in `alive` rather than at each use of a word.
 
 **Linearity is checked at run time, not in the types.** A record that holds a store must be
 destructured before a write, or it keeps a second reference to the memory and every write copies
-it. The store's own operations are written that way; the `markLinear` check catches a regression
-only on a path the tests run. `lincheck` covers the rest of the shape: it times the ring workload
-at `n` and `2n` and fails if any variant's time grows threefold.
+it. The store's own operations are written that way, and `lincheck` is what checks the shape: it
+runs the ring workload at `n` and `2n` and fails if any variant's time grows threefold.
 
 ## Layout
 

@@ -50,14 +50,14 @@ The laws have no `sorry` and depend only on `propext`, `Classical.choice` and `Q
 ## Performance
 
 The ring workload at n = 10⁶ (build `n` nodes with two edges each, walk every edge list writing as
-it goes, read every node and its neighbours), one binary, one batch:
+it goes, read every node and its neighbours), in instructions as callgrind counts them, ×10⁹:
 
-| ms | generated store | `Std.HashMap` | by hand |
+| instructions | generated store | `Std.HashMap` | by hand |
 |---|---|---|---|
-| total | 295 | 380 | 233 |
-| build | 191 | 193 | 101 |
-| bump | 68 | 54 | 50 |
-| sum | 36 | 134 | 82 |
+| total | 3.84 | 3.72 | 3.12 |
+| build | 2.34 | 2.10 | 1.41 |
+| bump | 0.95 | 0.80 | 0.74 |
+| sum | 0.55 | 0.82 | 0.97 |
 
 Method, every variant and what the numbers show: [`docs/slotmap/benchmarks.md`](docs/slotmap/benchmarks.md).
 
@@ -72,7 +72,7 @@ lake build
 ./.lake/build/bin/gendiff 20 5000    # a generated store against the model
 ./.lake/build/bin/owngendiff 20 3000 # a generated owning store against the ownership model
 ./.lake/build/bin/lincheck 100000 3  # the ring at n and 2n: a silent copy would show as n^2
-./.lake/build/bin/widebench 1000000  # a one-word kind and a sixteen-word kind: time and peak memory
+./.lake/build/bin/widebench 1000000  # a one-word kind and a sixteen-word kind: peak memory
 ./.lake/build/bin/bench gen 100000 6 # one variant, six runs, timed per phase
 ```
 

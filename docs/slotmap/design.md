@@ -105,9 +105,8 @@ slot (`index_fit`) and that two fields of a kind do not overlap (`index_disj`).
 ## Pointers
 
 `Ptr k` holds one `Nat`: `raw = slot * 2^19 + gen`, the slot number and the slot's generation when
-the object was allocated. In the logic `slot` has no bound; at run time a store holds fewer than
-`2^43` slots, so `raw < 2^63` and a pointer is an unboxed scalar — no allocation, no reference
-count.
+the object was allocated. In the logic `slot` has no bound; below `2^44` slots `raw < 2^63`, so a
+pointer is an unboxed scalar — no allocation, no reference count.
 
 ## The header word
 
@@ -324,13 +323,13 @@ building; run-time limits never give a wrong answer, at most a slower one.
 
 | Dimension | Limit | Past it |
 |---|---|---|
-| Fields of one kind | about 50–100 in practice | `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by `cases f <;> cases g`, which is `n²` goals. Measured with one kind of `n` `UInt32` fields at the default `maxHeartbeats`: 25 fields 10 s, 50 fields 25 s, 100 fields a heartbeat timeout after about 5 minutes. A larger `maxHeartbeats` buys a little; the growth stays quadratic. |
+| Fields of one kind | about 50–100 in practice | `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by `cases f <;> cases g`, which is `n²` goals. Measured with one kind of `n` `UInt32` fields: 25 and 50 fields build, 100 fields exceeds the default `maxHeartbeats` (200000), which counts work and not time. A larger `maxHeartbeats` buys a little; the growth stays quadratic. |
 | Kinds of one schema | quadratic in the same way | `slotWidth_cls` is `cases k <;> cases k'`; each pair is lighter than a field pair. Not measured. |
 | Words of one object | `49152` (class 30) | `classOf` searches up to class 30 and `slotWidth_lt` asks for less than `2^16`; a wider kind gets a width its fields do not fit, and `index_fit` fails when the schema is built. |
 | Kind numbers | below `2^31` | `kindIdx_lt`. |
 | Reuses of one slot | `maxGen = 2^19 - 1` generations | The slot is retired rather than freed, so a freed pointer stays dead; its words are not reused. |
 | Slots of one class | none in the logic | A pointer is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and becomes a Lean big number in a field: correct, slower. |
-| Field values | none in the logic | A word at or above `2^63` is a big number in the array. `encbench` measures a `UInt64` field with its top bit set at 6× the time of one below `2^63`. |
+| Field values | none in the logic | A word at or above `2^63` is a big number in the array. `encbench` measures allocating a kind whose `UInt64` field has its top bit set at 5.3× the instructions of one below `2^63`. |
 | Memory | the machine's | As for any Lean `Array`. |
 
 The fields-per-kind limit is the one a user meets. Its fix is to state `index` as a prefix sum of
@@ -346,11 +345,7 @@ per-schema obligation is linear.
   benchmarks, where a proved `UInt64` fast path in ordinary Lean is measured and is worse). The
   lever that would close it is a memory whose addresses are `UInt64`, which puts a capacity bound
   back into the memory rather than arithmetic the kernel checks; it has not been taken.
-- **A store holds fewer than `2^43` slots.** Nothing in the laws mentions it; a store that reached
-  it would have exhausted memory first.
-- **A `UInt64` field whose values have the top bit set is about 30× slower** than one below `2^63`
-  — writing it allocates and reading it back as a word unpacks a bignum (1.0·10⁶ writes: 5 ms
-  against 137 ms; 5·10⁶ reads: 12 ms against 387 ms), and `encbench` shows it on allocation:
-  2·10⁶ allocations of a kind with one `UInt64` field take 77 ms below `2^63` and 433 ms at it.
+- **A `UInt64` field whose values have the top bit set costs 5.3× the instructions** of one below
+  `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it.
   Nothing else in the store reaches `2^63`: a header word, a pointer and every address stay below
   it.
