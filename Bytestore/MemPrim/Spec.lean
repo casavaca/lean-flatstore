@@ -787,7 +787,7 @@ theorem alloc_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
         ⟨st.tabs.set (cls k).val (allocTab (st.tab (cls k)) k init) (cls k).isLt⟩) := by
   cases st with
   | mk tabs =>
-    simp only [Store.alloc, Store.tab, allocTab, swapAt_eq, Vector.set_set]
+    simp only [Store.alloc, Store.allocW, Store.tab, allocTab, swapAt_eq, Vector.set_set]
 
 theorem fst_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
     ((st.alloc k init).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 := by
@@ -838,6 +838,13 @@ theorem wf_alloc {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) → Ty
     exact tabWf_allocTab (h.tabs (cls k)) k init
   · rw [ite_eq_right e]
     exact h.tabs c
+
+/-- A run of writes that writes a new object's fields keeps the invariant: it is `alloc`. -/
+theorem wf_allocW {st : Store K} (h : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    (hwr : WritesFields k wr) : Wf (st.allocW k wr).2 := by
+  obtain ⟨init, hi⟩ := hwr
+  rw [Store.allocW_eq st k init wr hi]
+  exact wf_alloc h k init
 
 /-! ### What a run of field writes reads back -/
 
@@ -1341,6 +1348,25 @@ destructured so that the write is in place, which `lincheck` checks. -/
   | ⟨st, h⟩ =>
     let r := st.alloc k init
     (r.1, ⟨r.2, wf_alloc h k init⟩)
+
+/-- A new object of kind `k` whose field words `wr` writes, which `WritesFields` says is what
+`alloc` writes. `slot_schema` passes a straight line of one write per field, so that a kind's `new`
+holds no run over the schema's field list; `allocW_eq` says the object is `alloc`'s. -/
+@[inline] def allocW (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr) :
+    Ptr k × MemMap K :=
+  match u with
+  | ⟨st, hs⟩ =>
+    let r := st.allocW k wr
+    (r.1, ⟨r.2, wf_allocW hs k wr h⟩)
+
+theorem allocW_eq (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr)
+    (init : (f : Field k) → Ty f)
+    (hi : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
+    u.allocW k wr h = u.alloc k init := by
+  obtain ⟨st, hs⟩ := u
+  have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
+    funext m base; exact hi m base
+  subst hwr; rfl
 
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
 @[inline] def free (u : MemMap K) {k : K} (p : Ptr k) : MemMap K :=

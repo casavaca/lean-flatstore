@@ -52,6 +52,30 @@ private def ptrTypeName (schema kind : Name) : Name :=
 private def setterName (field : Name) : Name :=
   Name.mkSimple ("set" ++ field.getString!.capitalize)
 
+/-- What a kind's `new` passes to `allocW`: a straight line of writes, one `writeField` per field
+at a literal offset, and the proof that it writes what `alloc`'s run over `fields k` writes.
+
+The field each write names is a constructor, so its codec and its offset reduce where the write
+is compiled; `alloc`'s run holds a list element instead, and has to read the codec out of the
+schema and reach its encoder through a closure. The proof is `rfl`: unfolding `fields k` and
+`initFields` gives this very line of writes. -/
+private def allocWriter (kindId ft : Ident) (spec : KindSpec)
+    (newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt)) :
+    CommandElabM (Term × Term) :=
+  withFreshMacroScope do
+    let mId := mkIdent (← MonadQuotation.addMacroScope `m)
+    let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
+    let mut body : Term := mId
+    for f in spec.fields do
+      let fieldPat := mkIdent (ft.getId ++ f.name)
+      let idxLit := Syntax.mkNumLit (toString f.index)
+      body ← `(_root_.Bytestore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
+        $fieldPat ($(mkIdent f.name) : Schema.Ty (k := $kindId) $fieldPat))
+    let wr ← `(fun $mId $baseId => $body)
+    let pf ← `(_root_.Bytestore.MemPrim.writesFields_of $kindId _
+      (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
+    return (wr, pf)
+
 /-- The `Schema` instance: the field types, the types of the fields, the kind numbers, the
 classes and the widths, the indices and the field lists, with every proof by cases. -/
 private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Array Ident)
@@ -259,9 +283,10 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
         `(Lean.Parser.Term.funBinder| ($(mkIdent f.name):ident : $tyStx)))
       newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr|
         | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
+    let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
     elabCommand (← `(command|
       @[inline] def $newId := fun (s : $storeId) $binders* =>
-        (s.alloc $kindId (fun f => match f with $newArms:matchAlt*) : $ptrId × $storeId)))
+        (s.allocW $kindId $wrStx $pfStx : $ptrId × $storeId)))
     let freeId := mkIdent (ns ++ `free)
     elabCommand (← `(command|
       @[inline] def $freeId (s : $storeId) (p : $ptrId) : $storeId := s.free p))
@@ -355,9 +380,10 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
         `(Lean.Parser.Term.funBinder| ($(mkIdent f.name):ident : $tyStx)))
       newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr|
         | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
+    let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
     elabCommand (← `(command|
       @[inline] def $newId := fun (s : $storeId) $binders* =>
-        (s.alloc $kindId (fun f => match f with $newArms:matchAlt*) : $ptrId × $storeId)))
+        (s.allocW $kindId $wrStx $pfStx : $ptrId × $storeId)))
     let freeId := mkIdent (ns ++ `ofree)
     elabCommand (← `(command|
       @[inline] def $freeId (s : $storeId) (p : $ptrId) : $storeId := s.free p))

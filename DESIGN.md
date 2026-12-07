@@ -119,6 +119,14 @@ So every law is the law from `Spec.lean` — `GKind.node.label_set_self` *is*
 the codec at compile time, so an access compiles to one borrowed array get, a bounds compare, two
 projections and a load, with no match, no dictionary call and no reference counting on the table.
 
+A kind's `new` goes one step further than the accessors. `alloc` initializes the fields by walking
+the schema's field list at run time, where a field is a list element rather than a constructor, so
+each step reads the field's codec out of the schema and reaches its encoder through a closure. The
+macro hands `allocW` a straight line of one `writeField` per field instead, each at a literal
+offset and naming the field as a constructor, and `writesFields_of` proves that line writes what
+`alloc`'s run writes. So `new` compiles to the claim plus one store per field, with no list, no
+codec dictionary and no closure call.
+
 A field type with no `Codec` is reported where the schema is written, naming the type.
 
 Own fields are declared in the same place, and the command then generates the `OwnSchema` instance
@@ -253,6 +261,11 @@ retires one slot per `2^19 - 1` uses of it.
 header, and then writes each field at its own address. A write makes room for the address it
 writes, so nothing above the memory carries a capacity condition: that is what keeps the laws
 below free of one.
+
+`allocW` is `alloc` with the run of field writes supplied as a function on the memory.
+`WritesFields k wr` says `wr` writes what `alloc`'s run over `fields k` writes, and `allocW_eq`
+says the two allocate the same object, so every law of `alloc` holds of it. That is how a generated
+`new` replaces the run with a straight line of writes without a second definition to relate.
 
 ## Ownership
 

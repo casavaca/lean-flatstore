@@ -115,13 +115,17 @@ An own field is a word of its object's slot, written the way a data field's word
 
 /-! ## The operations -/
 
+/-- A new object whose field words `wr` writes, with empty own fields and no owner. -/
+@[inline] def allocW (u : OwnStore K) (k : K) (wr : Mem → Nat → Mem) : Ptr k × OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.allocW k wr with
+    | (p, s') => (p, (OwnStore.clearOwns ⟨s', pars⟩ p).setPar k p.raw 0)
+
 /-- A new object with the given data fields, empty own fields and no owner. -/
 @[inline] def alloc (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
     Ptr k × OwnStore K :=
-  match u with
-  | ⟨s, pars⟩ =>
-    match s.alloc k init with
-    | (p, s') => (p, (OwnStore.clearOwns ⟨s', pars⟩ p).setPar k p.raw 0)
+  u.allocW k fun m base => initFields (K := K) m base init (fields k)
 
 /-- Put `c` in the own field `o` of `n`. Does nothing unless `n` and `c` are alive, `c` has no
 owner and the field is empty. -/
@@ -854,6 +858,20 @@ theorem owf_alloc {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k) �
   rw [alloc_eq]
   exact owf_alloc_of hw k init (u.s.alloc k init).1 (u.s.alloc k init).2 rfl
 
+/-- A run of writes that writes a new object's fields keeps the invariant: it is `alloc`. -/
+theorem allocW_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) (wr : Mem → Nat → Mem)
+    (h : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
+    u.allocW k wr = u.alloc k init := by
+  have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
+    funext m base; exact h m base
+  subst hwr; rfl
+
+theorem owf_allocW {u : OwnStore K} (hw : OWf u) (k : K) (wr : Mem → Nat → Mem)
+    (hwr : WritesFields k wr) : OWf (u.allocW k wr).2 := by
+  obtain ⟨init, hi⟩ := hwr
+  rw [allocW_eq u k init wr hi]
+  exact owf_alloc hw k init
+
 /-! ### `free`
 
 The back-pointers of what the freed object held are cleared, and then its slot is freed. Every
@@ -1442,6 +1460,25 @@ Each operation below takes the store out of the record first, so that the write 
   | ⟨st, h⟩ =>
     let r := st.alloc k init
     (r.1, ⟨r.2, owf_alloc h k init⟩)
+
+/-- A new object whose field words `wr` writes, with empty own fields and no owner.
+`WritesFields` says `wr` writes what `alloc` writes, so this is `alloc` (`allocW_eq`), and
+`slot_schema` passes the straight line of one write per field that a kind's `onew` uses. -/
+@[inline] def allocW (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr) :
+    Ptr k × OwnMap K :=
+  match u with
+  | ⟨st, hs⟩ =>
+    let r := st.allocW k wr
+    (r.1, ⟨r.2, owf_allocW hs k wr h⟩)
+
+theorem allocW_eq (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr)
+    (init : (f : Field k) → Ty f)
+    (hi : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
+    u.allocW k wr h = u.alloc k init := by
+  obtain ⟨st, hs⟩ := u
+  have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
+    funext m base; exact hi m base
+  subst hwr; rfl
 
 /-- Put `c` in the own field `o` of `n`. Does nothing unless `n` and `c` are alive, `c` has no
 owner and the field is empty. -/

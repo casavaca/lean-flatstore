@@ -292,9 +292,26 @@ not rebuilt once per field. -/
   | [] => m
   | f :: fs => initFields (writeField m (base + index f) f (init f)) base init fs
 
-/-- A new object of kind `k` with fields `init`. -/
-@[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
-    Ptr k × Store K :=
+/-- What it takes for a run of writes to initialize a new object of kind `k`: there are field
+values whose `initFields` it is.
+
+`initFields` walks `fields k` at run time, and each step reads the field's codec out of the schema
+and reaches its `encN` through a closure, because the field it holds is a list element and not a
+constructor. A straight line of `writeField`s — one per field, at a literal offset and with the
+codec reduced — satisfies this, and `allocW_eq` says the two allocate the same object. That is what
+`slot_schema` generates for a kind's `new`. -/
+def WritesFields {K : Type} [Schema K] (k : K) (wr : Mem → Nat → Mem) : Prop :=
+  ∃ init : (f : Field k) → Ty f,
+    ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)
+
+/-- A run of writes that is `initFields` of some field values writes a new object's fields. -/
+theorem writesFields_of {K : Type} [Schema K] (k : K) (wr : Mem → Nat → Mem)
+    (init : (f : Field k) → Ty f)
+    (h : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
+    WritesFields k wr := ⟨init, h⟩
+
+/-- A new object of kind `k`, its field words written by `wr` from the first word of its slot. -/
+@[inline] def Store.allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) : Ptr k × Store K :=
   match st with
   | ⟨tabs⟩ =>
     -- The table is taken out of the vector before it is written, so nothing is shared.
@@ -303,8 +320,21 @@ not rebuilt once per field. -/
       match claim t (kindIdx k) with
       | (r, ⟨hdr, fld, next, head⟩) =>
         (⟨r⟩, ⟨tabs.set (cls k).val
-          ⟨hdr, initFields (K := K) fld (slotBase (slotWidth k) r) init (fields k),
-            next, head⟩ (cls k).isLt⟩)
+          ⟨hdr, wr fld (slotBase (slotWidth k) r), next, head⟩ (cls k).isLt⟩)
+
+/-- A new object of kind `k` with fields `init`. -/
+@[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
+    Ptr k × Store K :=
+  st.allocW k fun m base => initFields (K := K) m base init (fields k)
+
+/-- A run of writes that writes what `initFields` writes allocates what `alloc` allocates. -/
+theorem Store.allocW_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f)
+    (wr : Mem → Nat → Mem)
+    (h : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
+    st.allocW k wr = st.alloc k init := by
+  have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
+    funext m base; exact h m base
+  subst hwr; rfl
 
 /-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
 at its last generation is retired instead and stays off the list. -/
