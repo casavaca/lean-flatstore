@@ -31,17 +31,20 @@ the kind `node`, written with the kind's bare name, and `Ptr? node` one that may
 From this `slot_schema` generates the kinds (`Graph.Kind.node`), the store (`Graph.Store`), a
 handle type per kind (`Graph.Node`), and for each kind a function that creates an object
 (`Graph.node.new`), a getter and a setter per field (`Graph.node.label`,
-`Graph.node.setFirstEdge`, …), and a theorem per law. Using them:
+`Graph.node.setFirstEdge`, …), and a theorem per law.
+
+An operation that makes an object hands back the object *and* the changed store, as `.ptr` and
+`.store` of one result. Using them:
 
 ```lean
 -- two nodes labelled 1 and 2, an edge from the first to the second,
 -- and the label of the node at the far end of that edge: 2
 def ring3Label : UInt32 :=
-  let (a, s) := Graph.node.new Graph.Store.empty 1 .nil   -- a node with label 1, no edges
-  let (b, s) := Graph.node.new s 2 .nil                   -- a node with label 2
-  let (e, s) := Graph.edge.new s a b .nil                 -- an edge a → b
-  let s := Graph.node.setFirstEdge s a (.of e)            -- hang it on a's edge list
-  Graph.node.label s (Graph.edge.dst s e)                 -- follow the edge, read the label
+  let a := Graph.node.new Graph.Store.empty 1 .nil        -- a node with label 1, no edges
+  let b := Graph.node.new a.store 2 .nil                  -- a node with label 2
+  let e := Graph.edge.new b.store a.ptr b.ptr .nil        -- an edge a → b
+  let s := Graph.node.setFirstEdge e.store a.ptr (.of e.ptr)  -- hang it on a's edge list
+  Graph.node.label s (Graph.edge.dst s e.ptr)             -- follow the edge, read the label
 
 -- one of the generated theorems: a value written to a live node's label reads back
 example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
@@ -68,13 +71,19 @@ that a tactic fills, so code whose facts are there writes none of them:
 ```lean
 def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
   let t := u.take a ONodeO.firstEdge                  -- detach the old head: ownership moves
-  let r := t.2.allocInto a ONodeO.firstEdge fun       -- the new head, owned by `a`
+  let r := t.store.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
     | OEdgeF.src => a
     | OEdgeF.dst => b
-  match h : t.1.toOption with
-  | some o => r.2.put r.1 OEdgeO.next o               -- the old head belongs to the new edge now
-  | none => r.2
+  match h : t.taken.toOption with
+  | some o => r.store.put r.ptr OEdgeO.next o         -- the old head belongs to the new edge now
+  | none => r.store
 ```
+
+`take` hands back `.taken` and `.store`, an allocation `.ptr` and `.store`. Each result is bound
+whole, with `let r := …`, because that is what lets the tactic see which operations the store it
+is given was made by. Taking it apart with `match h : … with | ⟨old, u1⟩ => …` works too — the
+tactic reads `h` — while `let ⟨old, u1⟩ := …` leaves nothing saying where `u1` came from, and
+then the proofs are yours to pass or to have tested by a `?` or `!` form.
 
 This is `Test/OwnGraph.lean`. What the tactic can and cannot get for you, and the laws, are in
 [`design.md`](design.md).
@@ -84,14 +93,15 @@ This is `Test/OwnGraph.lean`. What the tactic can and cannot get for you, and th
 Passing the store along by hand, as above, is all the library asks for and is what the rest of
 this documentation uses. If you would rather have a monad thread it for you, `StateM` does:
 `modifyGet` for an operation that returns something and the changed store, `modify` for one that
-only returns the changed store, `get` to read it.
+only returns the changed store, `get` to read it. `modifyGet` asks for a pair, so a result goes
+through `.pair`.
 
 ```lean
 def ring3LabelM : StateM Graph.Store UInt32 := do
-  let a ← modifyGet (Graph.node.new · 1 .nil)   -- a node with label 1, no edges
-  let b ← modifyGet (Graph.node.new · 2 .nil)   -- a node with label 2
-  let e ← modifyGet (Graph.edge.new · a b .nil) -- an edge a → b
-  modify (Graph.node.setFirstEdge · a (.of e))  -- hang it on a's edge list
+  let a ← modifyGet (Graph.node.new · 1 .nil |>.pair)   -- a node with label 1, no edges
+  let b ← modifyGet (Graph.node.new · 2 .nil |>.pair)   -- a node with label 2
+  let e ← modifyGet (Graph.edge.new · a b .nil |>.pair) -- an edge a → b
+  modify (Graph.node.setFirstEdge · a (.of e))          -- hang it on a's edge list
   return Graph.node.label (← get) (Graph.edge.dst (← get) e)
 ```
 

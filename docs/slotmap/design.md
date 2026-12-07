@@ -25,11 +25,16 @@ That gives the kinds as `Graph.Kind`, a field type per kind, the `Schema` instan
 proof, a pointer type per kind (`Graph.Node`), and the typed operations with their laws:
 
 ```lean
-let (a, s) := Graph.node.new Graph.Store.empty 1 .nil
-let (e, s) := Graph.edge.new s a a .nil
-let s := Graph.node.setFirstEdge s a (.of e)
-Graph.node.label s (Graph.edge.dst s e)
+let a := Graph.node.new Graph.Store.empty 1 .nil
+let e := Graph.edge.new a.store a.ptr a.ptr .nil
+let s := Graph.node.setFirstEdge e.store a.ptr (.of e.ptr)
+Graph.node.label s (Graph.edge.dst s e.ptr)
 ```
+
+An operation that makes an object returns the object and the changed store together, as the
+`ptr` and `store` fields of an `Alloced`; `take` returns a `Taken`, whose fields are `taken` and
+`store`. Each is a two-field structure, so at run time it is the pair it replaced. The result is
+bound whole, and `.pair` turns it into an actual pair where one is wanted (`StateM.modifyGet`).
 
 **The generated store is the generic store.** `Graph.Store` is an `abbrev` for
 `MemMap Graph.Kind`, and each accessor is the generic operation at a concrete kind and field:
@@ -130,9 +135,9 @@ proofs are `autoParam`s filled by `own_tactic`, so ordinary code writes none of 
 
 ```lean
 let ra := OwnGraph.node.new OwnGraph.Store.empty 1
-let rb := OwnGraph.node.new ra.2 2
-let re := OwnGraph.edge.new rb.2 ra.1 rb.1
-let s := OwnGraph.node.putFirstEdge re.2 ra.1 re.1
+let rb := OwnGraph.node.new ra.store 2
+let re := OwnGraph.edge.new rb.store ra.ptr rb.ptr
+let s := OwnGraph.node.putFirstEdge re.store ra.ptr re.ptr
 ```
 
 `takeFirstEdge s a` asks that `a` be alive — an empty field is not a failure, it is the `nil` that
@@ -188,8 +193,9 @@ nothing, and a header is odd exactly when the slot is live, which is all the liv
 
 ```lean
 empty : MemMap K
-alloc : MemMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × MemMap K
-allocW : MemMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × MemMap K
+alloc : MemMap K → (k : K) → ((f : Field k) → Ty f) → Alloced (Ptr k) (MemMap K)
+allocW : MemMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr →
+           Alloced (Ptr k) (MemMap K)
 free  : MemMap K → Ptr k → MemMap K
 alive : MemMap K → Ptr k → Bool
 get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead pointer reads `dflt f`
@@ -244,7 +250,7 @@ not a side condition.
 | `get2_eq` | `get2 s p f g = (get s p f, get s p g)` |
 | `modify_eq` | `modify s p f g = set s p f (g (get s p f))` |
 | `setA_eq_set` | `setA s p f v h = set s p f v` |
-| `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).2 p = alive s p` |
+| `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).store p = alive s p` |
 | `alive_allocW_kind_ne` | the same of `allocW`, the form a generated `new` allocates through |
 | `alive_set` | `set` does not change which pointers are alive |
 | `raw_ne_zero` | a live pointer is not the default pointer |
@@ -304,12 +310,12 @@ For a schema written by hand, `OwnMap K` is the same store as the generated `Own
 -- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
 def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
   let t := u.take a ONodeO.firstEdge                  -- detach the old head: ownership moves
-  let r := t.2.allocInto a ONodeO.firstEdge fun       -- the new head, owned by `a`
+  let r := t.store.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
     | OEdgeF.src => a
     | OEdgeF.dst => b
-  match h : t.1.toOption with
-  | some o => r.2.put r.1 OEdgeO.next o               -- the old head belongs to the new edge now
-  | none => r.2
+  match h : t.taken.toOption with
+  | some o => r.store.put r.ptr OEdgeO.next o         -- the old head belongs to the new edge now
+  | none => r.store
 ```
 
 Not one condition of the `take` or of the `put` is written down. `a` is alive by the caller's
@@ -317,15 +323,23 @@ proof; the new edge is alive, unowned and has an empty `next` because it was jus
 old head is alive and unowned because `take` is what took its owner away. `own_tactic` moves each
 of those facts across the operations between where it holds and where it is needed.
 
-The results are bound with `let r := …` rather than destructured with `let (e, u) := …`: a
-pattern `let` on an operation's result leaves the store an opaque local, and the tactic works by
-looking at the operations a store was made by.
+Each result is bound whole, with `let r := …`, and read through its field names. The fields are
+what makes that writing read: `r.store` and `r.ptr` rather than `r.2` and `r.1`.
+
+Taking the result apart is allowed, and what it costs depends on whether it leaves an equation
+behind. `match h : u.take a o with | ⟨old, u1⟩ => …` leaves one, and `own_unpack` — the first
+thing `own_tactic` does — reads it and puts `u1` back as `(u.take a o …).store`, so the proofs
+below are found as before. `let ⟨old, u1⟩ := u.take a o` leaves none: nothing in the context says
+what `u1` is, so the conditions of the next operation have to be passed by hand or tested by a `?`
+or `!` form. That is the writing `ownRingLabel!` in `Test/Macro.lean` uses, next to
+`ownRingLabel`, which does not destructure and writes no proof.
 
 ### What the operations do
 
 ```lean
-alloc      : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × OwnMap K
-allocW     : OwnMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × OwnMap K
+alloc      : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Alloced (Ptr k) (OwnMap K)
+allocW     : OwnMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr →
+               Alloced (Ptr k) (OwnMap K)
 child      : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o)
 childA     : (u : OwnMap K) → (x : Ptr k) → (o : Own k) → alive u x → Ptr? (target o)
 owned      : OwnMap K → Ptr k → Bool
@@ -333,11 +347,12 @@ owned      : OwnMap K → Ptr k → Bool
 -- each of these asks for the conditions it cannot run without, and has a `?` and a `!` form
 put       : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → (c : Ptr (target o)) →
               alive u n → alive u c → owned u c = false → child u n o = .nil → OwnMap K
-take      : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → alive u n → Ptr? (target o) × OwnMap K
+take      : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → alive u n →
+              Taken (Ptr? (target o)) (OwnMap K)
 free      : (u : OwnMap K) → (p : Ptr k) → owned u p = false → OwnMap K
 freeAt    : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → alive u n → OwnMap K
 allocInto : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → (init) →
-              alive u n → child u n o = .nil → Ptr (target o) × OwnMap K
+              alive u n → child u n o = .nil → Alloced (Ptr (target o)) (OwnMap K)
 allocIntoW : the same with the straight line of writes a generated `new` has
 ```
 
@@ -366,7 +381,7 @@ an own field of a live object holds is alive, so a walk down an owned chain need
 | `alive_child`, `alive_childA` | what an own field of a live object holds is alive — this is what removes the check |
 | `child_put`, `child_take` | `put` fills an empty own field, `take` empties it |
 | `owned_put` | what `put` placed in a field is owned afterwards, so `free` is refused on it |
-| `alive_take_fst`, `owned_take_fst` | what `take` hands back is alive and has no owner |
+| `alive_taken`, `owned_taken`, `taken_take` | what `take` hands back is alive, has no owner, and is what the field held |
 | `alloc_fresh` | a new object is alive, unowned, with empty own fields, and with the fields it was given |
 | `get_put`, `get_take` | `put` and `take` write one own word, so every live object's data fields read as before |
 | `child_set`, `owned_set` | a data write touches neither an own word nor an owner word |
@@ -423,9 +438,10 @@ one about `OwnMap.alive` before the laws run.
 **What it does not prove.** Anything that needs the invariant rather than the history of the
 store: that the tail of an edge list is not the edge that owns it, for instance, which is true but
 is a fact about `OWf` and not about the operations the store was built by. Nor does it see
-through a store bound by a pattern `let` or by a `match`, since then the store is an opaque local.
-Where it stops, `put?` and `free!` are the answer, or the proof passed by hand — the `autoParam`
-is a default, not a wall. `Test/OwnGraph.lean`'s `oDropFirstEdge` has one of each.
+through a store bound by a pattern `let`, which leaves no equation saying where the store came
+from (`match h : … with` does leave one, and `own_unpack` uses it). Where it stops, `put?` and
+`free!` are the answer, or the proof passed by hand — the `autoParam` is a default, not a wall.
+`Test/OwnGraph.lean`'s `oDropFirstEdge` has one of each.
 
 ## Limits
 
