@@ -65,7 +65,7 @@ makes it quadratic in `n` — because the inlined read makes the caller hold a
 reference to the field memory across the write. `put`, `write` and `writeU64` are inlined, `read`
 and `readU64` are not, and `lincheck` is the test that notices if that changes.
 
-Inlining the write side saves 2.5% of the instructions of `gen` (4.08·10⁹ against 4.19·10⁹) for 4%
+Inlining the write side saved 2.5% of the instructions of `gen` when it was measured, for 4%
 more object code: a write that lands inside the array becomes a bounds compare and a store at the
 call site, and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory
 owned, so inlining it hands the caller no reference it did not already have, and every `lincheck`
@@ -100,6 +100,10 @@ declare an encoding that round-trips in the logic while a word truncates it.
 The models the tests compare against live under `Test/`, because that is all they are for:
 `Test/Model.lean` and `Test/OwnModel.lean` are the slot map and the ownership layer written again,
 independently, over `Nat`-indexed hash maps. Nothing in the library imports them.
+
+`scripts/check-reuse.sh` is not a test of correctness but of a compiler behaviour: it counts the
+instructions of the ring benchmark and fails if a write has stopped reusing the table's cell (see
+`clearTab` in `MemPrim/Store.lean` and the entry in `TODO.md`). Nothing else notices.
 
 | test | what it compares |
 |---|---|

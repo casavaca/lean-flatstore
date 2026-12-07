@@ -79,11 +79,10 @@ def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
   | none => r.store
 ```
 
-`take` hands back `.taken` and `.store`, an allocation `.ptr` and `.store`. Each result is bound
-whole, with `let r := …`, because that is what lets the tactic see which operations the store it
-is given was made by. Taking it apart with `match h : … with | ⟨old, u1⟩ => …` works too — the
-tactic reads `h` — while `let ⟨old, u1⟩ := …` leaves nothing saying where `u1` came from, and
-then the proofs are yours to pass or to have tested by a `?` or `!` form.
+`take` hands back `.taken` and `.store`, an allocation `.ptr` and `.store`. Read the fields; do
+not take the result apart. The tactic proves a condition by seeing which operations the store it
+is given was made by, and `let ⟨old, u1⟩ := …` leaves nothing in the context saying where `u1`
+came from — the proofs are then yours to pass, or to have tested by a `?` or `!` form.
 
 This is `Test/OwnGraph.lean`. What the tactic can and cannot get for you, and the laws, are in
 [`design.md`](design.md).
@@ -132,22 +131,25 @@ it would not if a `get` left a second reference around for the next write to cop
 
 The benchmark builds a ring of 10⁶ nodes with two edges each (`build`), walks every edge list
 updating the labels it reaches (`bump`), then reads every node and its neighbours (`sum`), once
-with FlatStore and once with the same objects as records in a `Std.HashMap`. Time is measured on
-one core of a Ryzen 7 3700X, each run in its own process, the minimum of fifteen runs; instructions
-are counted with `valgrind --tool=callgrind`, which gives the same count on any machine.
+with FlatStore, once with each object a record in an `Array` under a `Nat` index, and once with
+`Std.HashMap`. Time is measured on one core of a Ryzen 7 3700X, each run in its own process, the
+minimum of fifteen runs; instructions are counted with `valgrind --tool=callgrind`, which gives the
+same count on any machine.
 
-| | FlatStore | `Std.HashMap` |
-|---|---|---|
-| total, ms | 290 | 379 |
-| build | 184 | 188 |
-| bump | 68 | 54 |
-| sum | 34 | 134 |
-| total, instructions ×10⁹ | 3.84 | 3.72 |
+| ms | FlatStore | `Array` + index | `Std.HashMap` |
+|---|---|---|---|
+| total | 211 | **186** | 352 |
+| build | 128 | 51 | 158 |
+| bump | 48 | 48 | 57 |
+| sum | **35** | 86 | 134 |
+| instructions ×10⁹ | 3.15 | 1.87 | 3.49 |
 
-The two do about the same number of instructions, and FlatStore takes 24% less time: it keeps an
-object's fields next to each other and finds an object by computing its address, so it misses the
-cache half as often as the hash map. Every variant and how to reproduce the numbers:
-[`benchmarks.md`](benchmarks.md).
+**Reading is 2.4× faster than records in an `Array` and 3.8× faster than the hash map**, because an
+object's fields are consecutive words at an address FlatStore computes rather than a pointer to
+follow. **Allocating is 2.5× slower than a push**, which is what buys freeing and a handle that
+stays dead. Over the whole ring that is 14% more time than the `Array`, and 40% less than the hash
+map. An `Array` under an index cannot free an object and cannot tell a stale index from a live one;
+every variant and how to reproduce the numbers: [`benchmarks.md`](benchmarks.md).
 
 ## More
 

@@ -326,13 +326,11 @@ of those facts across the operations between where it holds and where it is need
 Each result is bound whole, with `let r := …`, and read through its field names. The fields are
 what makes that writing read: `r.store` and `r.ptr` rather than `r.2` and `r.1`.
 
-Taking the result apart is allowed, and what it costs depends on whether it leaves an equation
-behind. `match h : u.take a o with | ⟨old, u1⟩ => …` leaves one, and `own_unpack` — the first
-thing `own_tactic` does — reads it and puts `u1` back as `(u.take a o …).store`, so the proofs
-below are found as before. `let ⟨old, u1⟩ := u.take a o` leaves none: nothing in the context says
-what `u1` is, so the conditions of the next operation have to be passed by hand or tested by a `?`
-or `!` form. That is the writing `ownRingLabel!` in `Test/Macro.lean` uses, next to
-`ownRingLabel`, which does not destructure and writes no proof.
+Taking the result apart costs the proofs. A pattern that binds the store to a name of its own —
+`let ⟨old, u1⟩ := u.take a o`, or the same in a `match` — leaves nothing in the context saying
+what `u1` is, and the tactic has nothing to work from: the conditions of the next operation then
+have to be passed by hand or tested by a `?` or `!` form. That is the writing `ownRingLabel!` in
+`Test/Macro.lean` uses, next to `ownRingLabel`, which reads the fields and writes no proof.
 
 ### What the operations do
 
@@ -438,8 +436,8 @@ one about `OwnMap.alive` before the laws run.
 **What it does not prove.** Anything that needs the invariant rather than the history of the
 store: that the tail of an edge list is not the edge that owns it, for instance, which is true but
 is a fact about `OWf` and not about the operations the store was built by. Nor does it see
-through a store bound by a pattern `let`, which leaves no equation saying where the store came
-from (`match h : … with` does leave one, and `own_unpack` uses it). Where it stops, `put?` and
+through a store bound by a pattern, which leaves no equation saying where the store came
+from. Where it stops, `put?` and
 `free!` are the answer, or the proof passed by hand — the `autoParam` is a default, not a wall.
 `Test/OwnGraph.lean`'s `oDropFirstEdge` has one of each.
 
