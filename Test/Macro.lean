@@ -153,4 +153,67 @@ example (s : OwnGraph.Store) (p : OwnGraph.Node) (h : OwnGraph.node.owned s p = 
     OwnGraph.node.alive (OwnGraph.node.free s p h) p = false :=
   OwnGraph.node.free_dead s p h
 
+/-! ## The ownership operations on a generated schema
+
+`design.md`'s ownership examples, which are the hand-written `Test/OwnGraph.lean` ones written
+against the names `slot_schema` generates. -/
+
+/-- A new edge at the head of `a`'s list, with the old head moved under it: the `take`, the
+allocation into the field and the `put`, and no condition written down. -/
+def addEdge (s : OwnGraph.Store) (a b : OwnGraph.Node)
+    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
+  let t := OwnGraph.node.takeFirstEdge s a               -- the old head: ownership moves out
+  let r := OwnGraph.node.newIntoFirstEdge t.store a a b  -- the new head, owned by `a`
+  match h : t.taken.toOption with
+  | some o => OwnGraph.edge.putNext r.store r.ptr o      -- the old head is the new edge's now
+  | none => r.store
+
+/-- Walking an owned edge list: `dstU` and `nextU` read without a check, `label` through a weak
+pointer reads with one. -/
+def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.Edge)
+    (he : OwnGraph.edge.alive s e := by own_tactic) : UInt64 :=
+  match fuel with
+  | 0 => acc
+  | fuel + 1 =>
+    let d := OwnGraph.edge.dstU s e                       -- no check
+    let acc := acc + (OwnGraph.node.label s d).toUInt64   -- checked: `dst` is a weak pointer
+    let q := OwnGraph.edge.nextU s e                      -- no check
+    if h : q.raw = 0 then acc else sumEdges s fuel acc ⟨q.raw⟩
+
+/-- The same walk with a write in it: `own_tactic` carries the next edge's liveness across the
+write with `alive_set`. -/
+def bumpEdges (s : OwnGraph.Store) (fuel : Nat) (e : OwnGraph.Edge) (v : UInt32)
+    (he : OwnGraph.edge.alive s e := by own_tactic) : OwnGraph.Store :=
+  match fuel with
+  | 0 => s
+  | fuel + 1 =>
+    let d := OwnGraph.edge.dstU s e
+    let q := OwnGraph.edge.nextU s e
+    let s' := OwnGraph.node.setLabel s d v
+    if h : q.raw = 0 then s' else bumpEdges s' fuel ⟨q.raw⟩ v
+
+/-- `addEdge` hangs the new edge on `a` and leaves its `next` empty, there being no old head. -/
+example :
+    (let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+     let rb := OwnGraph.node.new ra.store 2
+     let s := addEdge rb.store ra.ptr rb.ptr
+     let e : OwnGraph.Edge := ⟨(OwnGraph.node.firstEdge s ra.ptr).raw⟩
+     (OwnGraph.node.label s (OwnGraph.edge.dst s e), (OwnGraph.edge.next s e).raw)) = (2, 0) := by
+  native_decide
+
+/-- The walk reads the label at the far end of the one-edge list. -/
+example :
+    (let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+     let rb := OwnGraph.node.new ra.store 2
+     let r := OwnGraph.node.newIntoFirstEdge rb.store ra.ptr ra.ptr rb.ptr
+     sumEdges r.store 4 0 r.ptr) = 2 := by native_decide
+
+/-- And the walk that writes reaches the same node. -/
+example :
+    (let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+     let rb := OwnGraph.node.new ra.store 2
+     let r := OwnGraph.node.newIntoFirstEdge rb.store ra.ptr ra.ptr rb.ptr
+     let s := bumpEdges r.store 4 r.ptr 7
+     OwnGraph.node.label s rb.ptr) = 7 := by native_decide
+
 end Macro
