@@ -55,13 +55,13 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 
 | ring, instructions | `gen` | `own-gen` | `slotmap` | `own` | `direct` | ceiling | `Std.HashMap` |
 |---|---|---|---|---|---|---|---|
-| n = 10⁵, ×10⁶, total | 390 | 657 | 630 | 732 | 553 | **316** | 388 |
+| n = 10⁵, ×10⁶, total | 390 | 645 | 630 | 732 | 553 | **316** | 388 |
 | build | 240 | 498 | 367 | 566 | 367 | 144 | 226 |
-| bump | 95 | 105 | 140 | 107 | 114 | 74 | 80 |
+| bump | 95 | 93 | 140 | 107 | 114 | 74 | 80 |
 | sum | 55 | 55 | 123 | 59 | 72 | 98 | 82 |
-| n = 10⁶, ×10⁹, total | 3.84 | 6.49 | 6.24 | 7.23 | 5.47 | **3.12** | 3.72 |
+| n = 10⁶, ×10⁹, total | 3.84 | 6.36 | 6.24 | 7.23 | 5.47 | **3.12** | 3.72 |
 | build | 2.34 | 4.89 | 3.60 | 5.57 | 3.60 | 1.41 | 2.10 |
-| bump | 0.95 | 1.05 | 1.40 | 1.07 | 1.14 | 0.74 | 0.80 |
+| bump | 0.95 | 0.93 | 1.40 | 1.07 | 1.14 | 0.74 | 0.80 |
 | sum | 0.55 | 0.55 | 1.23 | 0.59 | 0.72 | 0.97 | 0.82 |
 
 `total` is the three phases; freeing the store and starting the process are not in it.
@@ -70,18 +70,18 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 
 Each variant in its own process pinned to one core, five runs per process, the variants interleaved
 over three rounds; the figure is the minimum of the fifteen runs, so memory is already faulted in.
-The three rounds' minima of a variant's total agree within 4%.
+The three rounds' minima of a variant's total agree within 6%.
 
 | ring, ms | `gen` | `own-gen` | `slotmap` | `own` | `direct` | ceiling | `Std.HashMap` |
 |---|---|---|---|---|---|---|---|
-| n = 10⁵ total | 27.7 | 53.0 | 50.4 | 63.4 | 44.3 | **21.9** | 31.7 |
-| build | 17.8 | 42.0 | 32.2 | 51.1 | 32.0 | 9.3 | 16.6 |
-| bump | 6.4 | 7.3 | 9.3 | 7.4 | 7.5 | 4.7 | 5.2 |
-| sum | 3.3 | 3.5 | 8.5 | 4.5 | 4.4 | 7.7 | 9.5 |
-| n = 10⁶ total | 281 | 541 | 515 | 638 | 449 | **227** | 399 |
-| build | 178 | 428 | 330 | 515 | 324 | 100 | 202 |
-| bump | 64 | 74 | 92 | 74 | 76 | 47 | 53 |
-| sum | 36 | 37 | 89 | 48 | 47 | 79 | 141 |
+| n = 10⁵ total | 29.0 | 51.7 | 50.0 | 60.6 | 44.1 | **22.1** | 30.5 |
+| build | 18.8 | 41.1 | 31.4 | 49.7 | 31.7 | 9.4 | 15.6 |
+| bump | 6.8 | 7.0 | 9.9 | 7.1 | 7.8 | 4.7 | 5.2 |
+| sum | 3.1 | 3.4 | 8.5 | 3.6 | 4.2 | 7.6 | 9.4 |
+| n = 10⁶ total | 290 | 509 | 500 | 627 | 448 | **227** | 379 |
+| build | 184 | 400 | 313 | 513 | 324 | 99 | 188 |
+| bump | 68 | 70 | 98 | 70 | 75 | 47 | 54 |
+| sum | 34 | 37 | 86 | 39 | 45 | 79 | 134 |
 
 Where the time goes that instructions do not show, from `perf stat` on one run of the whole process
 at n = 10⁶:
@@ -89,18 +89,18 @@ at n = 10⁶:
 | | `gen` | ceiling | `Std.HashMap` |
 |---|---|---|---|
 | instructions | 4.08·10⁹ | 3.42·10⁹ | 4.33·10⁹ |
-| cycles | 1.28·10⁹ | 1.07·10⁹ | 1.76·10⁹ |
-| instructions per cycle | 3.19 | 3.20 | 2.46 |
-| L1 data-cache load misses | 14.7·10⁶ | 16.8·10⁶ | 32.8·10⁶ |
-| data-TLB load misses | 0.14·10⁶ | 0.20·10⁶ | 0.34·10⁶ |
+| cycles | 1.32·10⁹ | 1.07·10⁹ | 1.69·10⁹ |
+| instructions per cycle | 3.08 | 3.20 | 2.57 |
+| L1 data-cache load misses | 14.5·10⁶ | 16.6·10⁶ | 32.6·10⁶ |
+| data-TLB load misses | 15·10³ | 15·10³ | 22·10³ |
 
 - **The store wins on time by missing the cache half as often.** On the whole ring at n = 10⁶ the
-  generated store takes 281 ms against `Std.HashMap`'s 399, while their instructions are level.
+  generated store takes 290 ms against `Std.HashMap`'s 379, while their instructions are level.
   A slot map keeps an object's fields in consecutive words and finds a neighbour by a slot number,
-  so it has half the L1 misses and 40% of the TLB misses of the hash map, and retires 3.19
-  instructions per cycle against 2.46. `sum`, which is almost all reads, shows it most: 36 ms
-  against 141. The ceiling, on the same kind of word arrays, has the store's
-  instructions per cycle, so what separates the store from it is the instructions, not the cache.
+  so it has half the L1 misses and two thirds of the TLB misses of the hash map, and retires 3.08
+  instructions per cycle against 2.57. `sum`, which is almost all reads, shows it most: 34 ms
+  against 134. The ceiling, on the same kind of word arrays, retires about as many instructions
+  per cycle, so what separates the store from it is the instructions, not the cache.
 
 ### What the instructions show
 
@@ -131,11 +131,11 @@ at n = 10⁶:
   difference between typed accessors and the generic API on two different loop shapes, not two
   implementations. The typed accessors are also where the straight-line `new` and the shared
   liveness check are generated, which is most of the distance between the two columns.
-- **Ownership does not save instructions on this workload.** `own-gen` against `gen`: `sum` is
-  level (0.55 against 0.55) and `bump` takes 1.05 against 0.95, so the checks ownership removes cost
-  less than the bookkeeping it adds, while `build` takes 4.89 against 2.34 for the back-pointer and
-  owner words. Ownership is worth it for what it proves — an own field of a live object holds a live
-  object — not for speed.
+- **Ownership saves a little in the walk and costs in allocation.** `own-gen` against `gen`: `bump`
+  takes 0.93 against 0.95·10⁹ instructions, because the next edge an edge owns needs no liveness
+  check, and `sum` is level (0.55 against 0.55), while `build` takes 4.89 against 2.34 for the
+  back-pointer and owner words. Ownership is worth it for what it proves — an own field of a live
+  object holds a live object — more than for speed.
 - **Size classes are what the memory win is.** `widebench`, a schema with a one-word kind and a
   sixteen-word kind, 10⁶ and 1.25·10⁵ objects: **128 MB** peak resident memory. The small kind's
   slot is 2 words rather than the widest kind's 17, which is 33 MB of slots for this schema against

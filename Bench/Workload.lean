@@ -387,14 +387,14 @@ def ownGenBumpEdges (s : OwnGraph.Store) (e : Ptr OwnGraph.Kind.edge)
   | fuel + 1 =>
     let d := OwnGraph.edge.dstU s e h
     let q := OwnGraph.edge.nextU s e h
-    let v := OwnGraph.node.label s d
-    if hq : q.raw = 0 then OwnGraph.node.setLabel s d (v + 1)
+    -- One liveness check for the node's read and write back, as `genBumpEdges` has.
+    if hq : q.raw = 0 then OwnGraph.node.modifyLabel s d (· + 1)
     else
       -- The next edge is alive, and stays alive across the write.
       let hq' := OwnGraph.edge.alive_next s e h hq
-      have h' : OwnGraph.edge.alive (OwnGraph.node.setLabel s d (v + 1)) ⟨q.raw⟩ := by
-        rw [OwnGraph.edge.alive_set_node_label]; exact hq'
-      ownGenBumpEdges (OwnGraph.node.setLabel s d (v + 1)) ⟨q.raw⟩ h' fuel
+      have h' : OwnGraph.edge.alive (OwnGraph.node.modifyLabel s d (· + 1)) ⟨q.raw⟩ := by
+        rw [OwnGraph.node.modifyLabel_eq, OwnGraph.edge.alive_set_node_label]; exact hq'
+      ownGenBumpEdges (OwnGraph.node.modifyLabel s d (· + 1)) ⟨q.raw⟩ h' fuel
 
 open Macro in
 def bumpOwnGen (s₀ : OwnGraph.Store) (ns : Array (Ptr OwnGraph.Kind.node)) :

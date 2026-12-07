@@ -101,13 +101,13 @@ are counted with `valgrind --tool=callgrind`, which gives the same count on any 
 
 | | FlatStore | `Std.HashMap` |
 |---|---|---|
-| total, ms | 281 | 399 |
-| build | 178 | 202 |
-| bump | 64 | 53 |
-| sum | 36 | 141 |
+| total, ms | 290 | 379 |
+| build | 184 | 188 |
+| bump | 68 | 54 |
+| sum | 34 | 134 |
 | total, instructions ×10⁹ | 3.84 | 3.72 |
 
-The two do about the same number of instructions, and FlatStore takes 30% less time: it keeps an
+The two do about the same number of instructions, and FlatStore takes 24% less time: it keeps an
 object's fields next to each other and finds an object by computing its address, so it misses the
 cache half as often as the hash map. Every variant and how to reproduce the numbers:
 [`benchmarks.md`](benchmarks.md).
