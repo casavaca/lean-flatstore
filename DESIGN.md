@@ -58,17 +58,17 @@ is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not
 is a tagged word, and replacing one is a test of the old value for a reference count, which is
 nothing for a scalar.
 
-Making `read` and `readU64` `@[inline]` saves 3.5% of the instructions of `gen` (5.61·10⁹ against
-5.81·10⁹) and makes `lincheck` fail: the `own` variant's bump then copies the array on every
-write — its bump of 10⁵ nodes goes from 9 ms to 30 s — because the inlined read changes which
-reference the compiler keeps alive across the write. `put`, `write` and `writeU64` are inlined,
-`read` and `readU64` are not, and `lincheck` is the test that notices if that changes.
+Making `read` and `readU64` `@[inline]` is what `lincheck` forbids. It would save about 3.5% of
+the instructions of `gen`, and the `own` variant's bump then copies the array on every write — its
+bump of 10⁵ nodes goes from 9 ms to 30 s — because the inlined read makes the caller hold a
+reference to the field memory across the write. `put`, `write` and `writeU64` are inlined, `read`
+and `readU64` are not, and `lincheck` is the test that notices if that changes.
 
-Inlining the write side saves 2.2% of the instructions of `gen` (5.68·10⁹) for 3.5% more object
-code: a write that lands inside the array becomes a bounds compare and a store at the call site,
-and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory owned, so
-inlining it hands the caller no reference it did not already have, and every `lincheck` ratio
-stays at 2.0.
+Inlining the write side saves 2.5% of the instructions of `gen` (4.08·10⁹ against 4.19·10⁹) for 4%
+more object code: a write that lands inside the array becomes a bounds compare and a store at the
+call site, and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory
+owned, so inlining it hands the caller no reference it did not already have, and every `lincheck`
+ratio stays at 2.0.
 
 ## Layout
 
@@ -136,11 +136,12 @@ codec dictionary and no closure call.
 Per kind the macro also emits `GKind.edge.get2`, which reads two of that kind's fields under one
 liveness check, per field `GKind.node.modifyLabel`, which reads one and writes it back under one,
 and `GKind.node.setFirstEdgeU`, which writes given a liveness proof the caller already holds. For
-each pair of kinds it emits `GKind.node.alive_alloc_edge`, which moves such a proof across an
-allocation of the other kind, so a read, an `alloc` and a write back to the same object cost one
-check between them. The two fields of `get2` are arguments rather than part of the name, so a kind gets one
-definition and not one per pair; at a call site they are constructors, so the indices and the
-codecs are still literals:
+each pair of kinds it emits `GKind.node.alive_alloc_edge` and `GKind.node.alive_allocW_edge`,
+which move such a proof across an allocation of the other kind — the second for the `allocW` form
+a generated `new` has — so a read, an allocation and a write back to the same object cost one
+check between them. The two fields of `get2` are arguments rather than part of the name, so a
+kind gets one definition and not one per pair; at a call site they are constructors, so the
+indices and the codecs are still literals:
 
 ```lean
 let (d, q) := GKind.edge.get2 s e .dst .next
@@ -225,6 +226,7 @@ nothing, and a header is odd exactly when the slot is live, which is all the liv
 ```lean
 empty : MemMap K
 alloc : MemMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × MemMap K
+allocW : MemMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × MemMap K
 free  : MemMap K → Ptr k → MemMap K
 alive : MemMap K → Ptr k → Bool
 get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead pointer reads `dflt f`
@@ -243,10 +245,11 @@ field. `get2` and `modify` need no proof and no new law: they check liveness onc
 the same table at the same slot address for both halves, and each is equal to what it replaces
 (`get2_eq`, `modify_eq`), including on a dead pointer. `setA` is for the case the two cannot
 cover, a read and a write with something else in between: a caller that holds `alive s p` spends
-it on the write too. `alive_alloc_kind_ne` is what carries such a proof across an `alloc` of
-another kind — two kinds with different kind numbers never share a slot, so there is nothing to
-assume about the pointer. Together they take the ring benchmark's header reads from 3.6 to 2.7
-million per hundred thousand nodes.
+it on the write too. `alive_alloc_kind_ne`, and `alive_allocW_kind_ne` for the `allocW` a
+generated `new` goes through, are what carry such a proof across an allocation of another kind —
+two kinds with different kind numbers never share a slot, so there is nothing to assume about the
+pointer. Together they take the ring benchmark's header reads from 3.6 to 2.7 million per hundred
+thousand nodes.
 
 A `MemMap K` is a `Store K` together with the invariant `Wf`, which says that a live slot's header
 holds its kind. Every operation returns one, carrying the proof, so a user threads no invariant
@@ -274,6 +277,7 @@ write is in place.
 | `modify_eq` | `modify s p f g = set s p f (g (get s p f))` |
 | `setA_eq_set` | `setA s p f v h = set s p f v` |
 | `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).2 p = alive s p` |
+| `alive_allocW_kind_ne` | the same of `allocW`, the form a generated `new` allocates through |
 | `alive_set` | `set` does not change which pointers are alive |
 | `alloc_fresh` | the new pointer was dead and is alive with the given fields; every other pointer keeps its liveness and its fields |
 | `free_dead` | after `free s p`, `p` is dead; every other pointer keeps its liveness and its fields |
@@ -302,10 +306,12 @@ header, and then writes each field at its own address. A write makes room for th
 writes, so nothing above the memory carries a capacity condition: that is what keeps the laws
 below free of one.
 
-`allocW` is `alloc` with the run of field writes supplied as a function on the memory.
-`WritesFields k wr` says `wr` writes what `alloc`'s run over `fields k` writes, and `allocW_eq`
-says the two allocate the same object, so every law of `alloc` holds of it. That is how a generated
-`new` replaces the run with a straight line of writes without a second definition to relate.
+`allocW` is `alloc` with the run of field writes supplied as a function on the memory, and `alloc`
+is `allocW` of `initFields`, so there is one definition and not two. `WritesFields k wr` says `wr`
+writes what `alloc`'s run over `fields k` writes, and `allocW_eq` says the two allocate the same
+object, so every law of `alloc` holds of it. That is how a generated `new` replaces the run with a
+straight line of writes without a second definition to relate. The field values live inside
+`WritesFields`, which is a `Prop`, so they are erased at run time.
 
 ## Ownership
 
@@ -324,6 +330,7 @@ slot number, so without it one object's back-pointer could name another object's
 
 ```lean
 alloc     : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × OwnMap K
+allocW    : OwnMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × OwnMap K
 allocInto : OwnMap K → Ptr k → (o : Own k) → (init) → Ptr (target o) × OwnMap K
 put       : OwnMap K → Ptr k → (o : Own k) → Ptr (target o) → OwnMap K
 take      : OwnMap K → Ptr k → (o : Own k) → PtrN (target o) × OwnMap K
