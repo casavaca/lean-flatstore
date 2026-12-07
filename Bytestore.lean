@@ -1,4 +1,3 @@
-import Bytestore.Bits
 import Bytestore.Codec
 import Bytestore.Schema.Class
 import Bytestore.MemPrim.Mem

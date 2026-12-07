@@ -166,12 +166,6 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
       fields := fun k => match k with $fieldsArms:matchAlt*
       mem_fields {k} f := by cases k <;> cases f <;> simp))
 
-/-- The local names a destructured representation binds for class group `j`. -/
-private def clsLocalNames (j : Nat) : Name × Name × Name × Name :=
-  (Name.mkSimple s!"h{j}", Name.mkSimple s!"f{j}", Name.mkSimple s!"n{j}",
-    Name.mkSimple s!"d{j}")
-
-
 /-- The `OwnSchema` instance, when the schema declares own fields: the own-field type of each
 kind, the kind each field holds, the word it lives in, and the proofs. A kind with no own fields
 gets `Empty`, so every kind has the instance and `owns` is `[]` for those. -/
@@ -238,7 +232,7 @@ There is no separate representation, no `unsafeCast` and no `@[implemented_by]`:
 store **is** `_root_.Bytestore.MemPrim.MemMap`, so its laws are the laws of `Spec.lean` and nothing has to be
 related to anything. A kind and a field that are concrete constructors reduce the class, the slot
 width, the field index and the codec at compile time, so each access is one borrowed array get and
-a load — `Bench/MemRing32.lean` checks that in the generated C. -/
+a load. -/
 private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : Array KindSpec) :
     CommandElabM Unit := do
   let schema := schemaId.getId

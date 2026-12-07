@@ -29,7 +29,10 @@ lean_exe bench where
 lean_exe owndiff where
   root := `Test.OwnDiff
 
-/-- Times `alloc` on `UInt64` fields, with values below and at or above `2^63`. -/
+/-- Times `alloc` on a `UInt64` field, with values below and at or above `2^63`: above it a word
+is a heap number in the field memory rather than a tagged scalar. A default target so that
+`lake build` keeps it compiling. -/
+@[default_target]
 lean_exe encbench where
   root := `Bench.EncBench
 

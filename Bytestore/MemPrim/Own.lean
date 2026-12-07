@@ -17,10 +17,7 @@ The code of the owning field: its address inside its class's field memory, times
 class. The class has to be in there. Without it two owners in different classes whose fields sit at
 the same address inside their own tables would have the same code, and then `take` could not be
 shown to leave every other owner's invariant standing — the step needs "the child's back-pointer
-names this field, so no other field holds it". The two-level version stores the field's model
-address, which carries the class because a model slot is `slot * 32 + class`; its byte
-implementation stores the address inside the class's array, which does not, and nothing reads it
-there, so nothing ever noticed.
+names this field, so no other field holds it".
 -/
 
 namespace Bytestore
@@ -86,12 +83,6 @@ instance : Inhabited (OwnStore K) := ⟨empty⟩
 
 An own field is a word of its object's slot, written the way a data field's word is.
 -/
-
-/-- An own field's word is inside its slot. -/
-theorem fit_of_oindex {base w : Nat} {k : K} (o : Own k) (hw : slotWidth k ≤ w) :
-    base + oindex o < base + w := by
-  have := oindex_lt o
-  omega
 
 /-- Write `v` into the own field `o` of `x`. -/
 @[inline] def setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) : OwnStore K :=

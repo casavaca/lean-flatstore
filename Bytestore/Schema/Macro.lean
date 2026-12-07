@@ -85,15 +85,6 @@ def fieldWidth (ref : Syntax) (fieldName : Name) (type : Expr) : MetaM Nat := do
     withRef ref <| throwError "the `FieldCodec` of the field `{fieldName}` does not say how many \
       words it takes: `FieldCodec.words` for{indentExpr type}\nis not a literal."
 
-/-- The classes a schema uses, in order, and which one each kind is in. The store has one group
-of four fields per class in this list, so a kind of the same width as another shares its group. -/
-def classesOf (specs : Array KindSpec) : Array Nat × Array Nat :=
-  let sizes := specs.map (·.size)
-  let classes := sizes.foldl (init := #[]) fun acc n =>
-    let c := classOf n
-    if acc.contains c then acc else acc.push c
-  (classes, sizes.map fun n => (classes.idxOf? (classOf n)).getD 0)
-
 /-- Lay the fields of a kind out in a slot: the data fields in the order written, then the own
 fields, one word each. Own fields come last so that `oindex_ne` — no own word is a data word — is
 a comparison of literals. -/

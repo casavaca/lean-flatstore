@@ -1,4 +1,3 @@
-import Bytestore.Bits
 import Bytestore.MemPrim.Mem
 
 /-!
@@ -23,6 +22,13 @@ last generation is retired rather than freed, which is what makes a freed pointe
 -/
 
 namespace Bytestore
+
+/-- `omega` for goals about `UInt64` arithmetic: move everything to `Nat` first. -/
+macro "u64_omega" : tactic =>
+  `(tactic| (simp only [UInt64.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, ← UInt64.toNat_inj,
+      UInt64.toNat_add, UInt64.toNat_mul, UInt64.toNat_div, UInt64.toNat_mod, UInt64.toNat_ofNat,
+      Nat.toUInt64_eq, UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod] at *; try omega))
+
 namespace MemPrim
 
 /-- The largest generation a slot can reach. A slot that frees at this generation is retired. -/
@@ -57,9 +63,6 @@ theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h % 2 == 1) := by
       simp at hp
     simp only [Nat.toUInt64_eq] at hne
     rw [beq_eq_false_iff_ne.mpr hne, beq_eq_false_iff_ne.mpr hp]
-
-/-- The kind number in a live header. -/
-@[inline] def kindOf (h : Nat) : Nat := h / 2 ^ 20
 
 /-- The link in a dead header. -/
 @[inline] def linkOf (h : Nat) : Nat := h / 2 ^ 20
@@ -119,9 +122,6 @@ theorem raw_eq {r r' : Nat} (h1 : slotOf r = slotOf r') (h2 : genOf r = genOf r'
   rw [hdrAlive_eq]; unfold deadHdr; simp; omega
 
 @[simp] theorem zero_not_alive : hdrAlive 0 = false := by decide
-
-theorem kindOf_mkHdr {kd g : Nat} (hg : g ≤ maxGen) : kindOf (mkHdr kd g) = kd := by
-  unfold kindOf mkHdr maxGen at *; omega
 
 theorem genOfH_mkHdr {kd g : Nat} (hg : g ≤ maxGen) : genOfH (mkHdr kd g) = g := by
   rw [genOfH_eq]; unfold mkHdr maxGen at *; omega

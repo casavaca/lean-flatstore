@@ -10,8 +10,8 @@ The law makes a codec lossless by construction — a type with more than `2^(64 
 codec of `n` words — so a user's codec cannot hand back a value the program never wrote.
 
 Fields of a pointer type are the exception: a pointer is an unbounded `Nat` in the logic, so no
-lossless word encoding of it exists. Those codecs are built inside the library, in `Schema.lean`,
-through the internal `FieldCodec` class that a `Schema` actually asks for.
+lossless word encoding of it exists. Those codecs are built inside the library, in
+`Schema/Class.lean`, through the internal `FieldCodec` class that a `Schema` actually asks for.
 -/
 
 namespace Bytestore

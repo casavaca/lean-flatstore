@@ -5,8 +5,8 @@ import Test.Graph
 
 The sequence is generated from a seed and mixes allocation, writes, reads, frees and edge walks,
 so freed slots get reused under new generations. It is written against `Ops`, so any store that
-implements the six operations can run it: `Test/DiffTest.lean` runs it on the byte implementation
-and `Test/MemDiff.lean` on the one-definition slot map, both against the model.
+implements the six operations can run it: `Test/DiffTest.lean` runs it on the slot map, against
+the model.
 -/
 
 namespace Example

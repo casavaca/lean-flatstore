@@ -1,5 +1,19 @@
 import Bytestore
-open Bytestore Bytestore.Schema
+
+/-!
+# What a `UInt64` field costs above `2^63`
+
+A field memory is an `Array Nat`. A word below `2^63` is a tagged scalar in it; a word at or above
+`2^63` is a heap-allocated big number, so every write boxes and every read unboxes. This times the
+same run of allocations of a kind with one `UInt64` field, with the field below `2^63` and at it:
+
+```
+.lake/build/bin/encbench          -- the field is `i`
+.lake/build/bin/encbench big      -- the field is `2^63 + i`
+```
+-/
+
+open Bytestore Bytestore.Schema Bytestore.MemPrim
 
 inductive K1 | a
 abbrev F1 : K1 → Type | .a => Fin 2
@@ -25,8 +39,8 @@ instance : Schema K1 where
   mem_fields {k} f := by cases k; show f ∈ [(0 : Fin 2), 1]; match f with | 0 => simp | 1 => simp
   codec {k} f := match k, f with | .a, _ => inferInstance
 
-@[noinline] def build (n : Nat) (base : UInt64) : SlotMap K1 := Id.run do
-  let mut s : SlotMap K1 := SlotMap.empty
+@[noinline] def build (n : Nat) (base : UInt64) : MemMap K1 := Id.run do
+  let mut s : MemMap K1 := MemMap.empty
   for i in [:n] do
     let (_, s') := s.alloc K1.a fun _ => base + i.toUInt64
     s := s'
@@ -39,4 +53,4 @@ def main (args : List String) : IO Unit := do
     let t0 ← IO.monoNanosNow
     let s := build n base
     let t1 ← IO.monoNanosNow
-    IO.println s!"{args.head?} build {(t1 - t0) / 1000000} ms  alive0={s.alive (⟨1⟩ : Ptr K1.a)}"
+    IO.println s!"{if base == 0 then "small" else "big  "} {n} allocs in {(t1 - t0) / 1000000} ms  alive0={s.alive (⟨1⟩ : Ptr K1.a)}"

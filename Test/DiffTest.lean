@@ -3,8 +3,8 @@ import Test.Seq
 /-!
 # Differential test
 
-The same operation sequence runs on `MemMap Kind`, which is the byte implementation at run time,
-and on `Model Kind`, which runs as the model is written. Every observation must agree.
+The same operation sequence runs on `MemMap Kind`, the store that runs, and on `Model Kind`,
+which runs as the model is written. Every observation must agree.
 -/
 
 namespace Example

@@ -20,6 +20,7 @@ namespace Bytestore
 open Schema
 
 open OwnSchema
+open ModelBits
 
 /-- The model slot of the object a stored own word names, read as a pointer of kind `k`. -/
 @[inline] def gslot {K : Type} [OwnSchema K] (k : K) (w : Nat) : Nat := slotOf (graw (cls k) w)

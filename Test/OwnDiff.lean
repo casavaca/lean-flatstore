@@ -3,8 +3,8 @@ import Test.OwnSeq
 /-!
 # Differential test for the ownership operations
 
-The sequence of `Test/OwnSeq.lean` runs on `OwnMap OKind`, which is the byte implementation at run
-time, and on `OwnModel OKind`, which runs as the model is written. Every observation must agree.
+The sequence of `Test/OwnSeq.lean` runs on `OwnMap OKind`, the owning store that runs, and on
+`OwnModel OKind`, which runs as the model is written. Every observation must agree.
 -/
 
 namespace Example

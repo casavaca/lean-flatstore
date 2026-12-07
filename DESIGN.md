@@ -70,7 +70,6 @@ compiler keeps alive across the write. `put` is inlined, `read` and `write` are 
 bytestore/
 ├── Bytestore.lean
 ├── Bytestore/
-│   ├── Bits.lean              arithmetic lemmas
 │   ├── Codec.lean             encoding a field value as words
 │   ├── Schema/
 │   │   ├── Class.lean         Schema, OwnSchema, Ptr and PtrN
@@ -86,7 +85,7 @@ bytestore/
 └── Bench/                     the benchmarks, against what a user would write instead
 ```
 
-`Store.lean` is 209 lines: the whole slot map. `Spec.lean` and `Own.lean` are its proofs.
+`Store.lean` is 323 lines: the whole slot map. `Spec.lean` and `Own.lean` are its proofs.
 
 ## Writing a schema
 

@@ -1,5 +1,4 @@
 import Std.Data.HashMap
-import Bytestore.Bits
 import Bytestore.Schema.Class
 
 /-!
@@ -16,10 +15,72 @@ slot renumbered so. Everything below the pointer-level operations works on those
 objects of different classes never share a header or a field word, although their pointers can be
 the same number.
 
-The laws at the end of this file are the ones `Spec.lean` states for `SlotMap`.
+The laws at the end of this file are the ones `Spec.lean` states for `MemMap`.
 -/
 
 namespace Bytestore
+
+/-! ## The model's own packing
+
+A pointer and a header, packed the model's way, which is **not** the implementation's: a pointer
+is `slot * 2^20 + gen` and a live header is `1 + 2 * kind + gen * 2^32`, where the implementation
+packs both the other way round and in different widths. That is the point — the differential test
+compares what is read, not how it is stored, so an encoding bug on one side cannot hide behind the
+same bug on the other.
+
+The one number that must agree is `maxGen`: a slot freed at it is retired rather than reused, and
+that is behaviour a test can see. It is the implementation's `MemPrim.maxGen`.
+
+Everything here is `+`, `*`, `/` and `%` by powers of two, so `omega` proves it.
+-/
+
+namespace ModelBits
+
+/-- The last generation a slot is used under; the same number as `MemPrim.maxGen`. -/
+def maxGen : Nat := 2 ^ 19 - 1
+
+@[inline] def mkHdr (kd g : Nat) : Nat := 1 + 2 * kd + g * 2 ^ 32
+@[inline] def deadHdr (g : Nat) : Nat := g * 2 ^ 32
+/-- The generation recorded in a header. -/
+@[inline] def genH (h : Nat) : Nat := h / 2 ^ 32
+
+@[inline] def mkRaw (s g : Nat) : Nat := s * 2 ^ 20 + g
+@[inline] def slotOf (r : Nat) : Nat := r / 2 ^ 20
+@[inline] def genOf (r : Nat) : Nat := r % 2 ^ 20
+
+theorem mkHdr_inj {kd kd' g g' : Nat} (hk : kd < 2 ^ 31) (hk' : kd' < 2 ^ 31)
+    (h : mkHdr kd g = mkHdr kd' g') : kd = kd' ∧ g = g' := by
+  unfold mkHdr at h; omega
+
+theorem mkHdr_odd (kd g : Nat) : mkHdr kd g % 2 = 1 := by unfold mkHdr; omega
+theorem deadHdr_even (g : Nat) : deadHdr g % 2 = 0 := by unfold deadHdr; omega
+
+theorem genH_mkHdr {kd : Nat} (g : Nat) (hk : kd < 2 ^ 31) : genH (mkHdr kd g) = g := by
+  unfold genH mkHdr; omega
+
+theorem genH_deadHdr (g : Nat) : genH (deadHdr g) = g := by unfold genH deadHdr; omega
+
+theorem ne_mkHdr_of_even {x : Nat} (h : x % 2 = 0) (kd g : Nat) : x ≠ mkHdr kd g := by
+  intro e; have := mkHdr_odd kd g; omega
+
+theorem slotOf_mkRaw (s : Nat) {g : Nat} (hg : g < 2 ^ 20) : slotOf (mkRaw s g) = s := by
+  unfold slotOf mkRaw; omega
+
+theorem genOf_mkRaw (s : Nat) {g : Nat} (hg : g < 2 ^ 20) : genOf (mkRaw s g) = g := by
+  unfold genOf mkRaw; omega
+
+theorem genOf_lt (r : Nat) : genOf r < 2 ^ 20 := by unfold genOf; omega
+
+/-- A pointer is determined by its slot and generation. -/
+theorem raw_eq {r r' : Nat} (h1 : slotOf r = slotOf r') (h2 : genOf r = genOf r') : r = r' := by
+  unfold slotOf genOf at *; omega
+
+/-- A pointer with a nonzero generation is not `0`. -/
+theorem raw_ne_zero {r : Nat} (h : 1 ≤ genOf r) : r ≠ 0 := by unfold genOf at h; omega
+
+end ModelBits
+
+open ModelBits
 
 /-! ## The memories the model is kept in
 

@@ -5,8 +5,8 @@ import Test.OwnGraph
 
 The sequence mixes allocation, writes, puts, takes, frees and chain walks, so that back-pointers
 are set and cleared and freed slots are reused. It is written against `OOps`, so any store that
-implements the twelve operations can run it: `Test/OwnDiff.lean` runs it on the byte
-implementation, `Test/OwnMemDiff.lean` on the one-definition owning store, both against the model.
+implements the twelve operations can run it: `Test/OwnDiff.lean` runs it on the owning store,
+against the model.
 -/
 
 namespace Example

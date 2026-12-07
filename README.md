@@ -282,7 +282,6 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 ## Layout
 
 ```
-Bytestore/Bits.lean           arithmetic lemmas
 Bytestore/Codec.lean          Codec and the instances for the scalar types
 Bytestore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
 Bytestore/Schema/Macro.lean   a field's width, and how a slot is laid out
@@ -309,4 +308,5 @@ Bench/Hand.lean               the same workloads by hand on two `Array Nat`s, an
 Bench/Bench.lean              the driver: one variant per process, timed per phase
 Bench/Linear.lean             lincheck: the ring at n and 2n, which a silent copy would make quadratic
 Bench/Wide.lean               widebench: a one-word kind and a sixteen-word kind, time and peak memory
+Bench/EncBench.lean           encbench: what a UInt64 field costs once its value reaches 2^63
 ```

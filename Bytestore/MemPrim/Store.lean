@@ -9,8 +9,8 @@ size class a header memory of one word per slot and a field memory of `slotWidth
 slots contiguous. This is both what runs and what the laws of `Spec.lean` are proved about: there
 is no second definition and no refinement.
 
-The schema comes from `SlotMap/Schema.lean` unchanged — kinds, fields, field codecs, size classes
-and slot widths are the same as the two-level version uses.
+The schema comes from `Schema/Class.lean` — kinds, fields, field codecs, size classes and slot
+widths.
 -/
 
 namespace Bytestore
@@ -201,12 +201,6 @@ single write, with no loop and no closure. -/
 /-- The address of the word after the slot of `r` in a table of slot width `w`: the window a
 write to any of that slot's fields stays inside. -/
 @[inline] def slotEnd (w r : Nat) : Nat := slotBase w r + w
-
-/-- Writing one field of a slot stays inside that slot, wherever the slot starts. -/
-theorem fit_of_index {base w : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ w) :
-    base + index f + (codec f).words ≤ base + w := by
-  have h := index_fit (K := K) f
-  omega
 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
 @[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=

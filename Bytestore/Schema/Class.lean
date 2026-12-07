@@ -12,8 +12,9 @@ namespace Bytestore
 
 /-! ## What a field codec is inside the library
 
-`Schema` asks for a `FieldCodec`, which has both levels: the `Nat` words the model stores and the
-`UInt64` words the byte implementation stores, and says they agree below `2^64`. Its constructor
+`Schema` asks for a `FieldCodec`, which has both levels: the `Nat` words the memory holds and the
+`UInt64` words a field that is not `wide` is read and written as, and says they agree below
+`2^64`. Its constructor
 is private, and the only ways to get one are the instances below: from a user's `Codec`, where
 `wide` is `false` and each `Nat` word is the word itself; and for a pointer type, where `wide` is
 `true` because a pointer is an unbounded `Nat`. So a user cannot claim a lossy encoding by writing
@@ -123,12 +124,12 @@ def classOfFrom (n c : Nat) (fuel : Nat) : Nat :=
 /-- The smallest class at least `n` words wide; `n` up to `49152`, class `30`. -/
 def classOf (n : Nat) : Nat := classOfFrom n 0 30
 
-/-- A pointer to an object of kind `k`: `slot * 2^20 + generation`.
+/-- A pointer to an object of kind `k`: `slot * 2^19 + generation`, as `MemPrim/Bits.lean` packs
+it.
 
-A pointer from `alloc`, or read out of a field, has `raw < 2^64`, so the byte implementation keeps
-it in one word losslessly and needs no check when writing one. `Ptr.ofWord` builds such a pointer
-from a word; `Ptr.mk` takes any `Nat`, and a store that a larger one was written to is outside
-what `Refine.lean` covers. -/
+A pointer from `alloc`, or read out of a field, has `raw < 2^64`, so it fits one machine word.
+`Ptr.mk` takes any `Nat`, and a pointer field stores the `Nat` itself, so even a larger one reads
+back as it was written. -/
 structure Ptr {K : Type} (k : K) where
   raw : Nat
   deriving BEq, Hashable, DecidableEq, Inhabited, Repr
@@ -140,9 +141,6 @@ pointer of `2^63` or more is stored as it is, a big number, rather than being tr
 field never reads back a different pointer from the one written. `alloc` returns no such pointer
 before the slot limit, and only a pointer built by hand with `Ptr.mk` can reach it. -/
 @[inline] def ptrWord (n : Nat) : UInt64 := n.toUInt64
-
-/-- The pointer with the given word. -/
-@[inline] def Ptr.ofWord {K : Type} {k : K} (w : UInt64) : Ptr k := ⟨w.toNat⟩
 
 instance {K : Type} {k : K} : FieldCodec (Ptr k) where
   words := 1
