@@ -30,24 +30,29 @@ open Schema OwnSchema
 variable {K : Type} [OwnSchema K]
 
 /-- A slot map with ownership: the slot map, and one back-pointer memory per class. One memory per
-class rather than one for the whole store, so that a write reaches it as a borrowed projection. -/
+class rather than one for the whole store, so that a write reaches it as a borrowed projection.
+The number of memories is in the type, so reading a class's memory is an array read with no bounds
+check and no panic branch. -/
 structure OwnStore (K : Type) [OwnSchema K] where
   s : Store K
-  pars : Array Mem
+  pars : Vector Mem numCls
 
 namespace OwnStore
 
 /-- An owning slot map with no objects. -/
-def empty : OwnStore K := ⟨Store.empty, Array.replicate numCls Mem.empty⟩
+def empty : OwnStore K := ⟨Store.empty, Vector.replicate numCls Mem.empty⟩
 
 instance : Inhabited (OwnStore K) := ⟨empty⟩
 
-@[inline] def par (u : OwnStore K) (c : Nat) : Mem := u.pars[c]!
+@[inline] def par (u : OwnStore K) (c : Fin numCls) : Mem := u.pars[c.val]
 
-/-- Replace the back-pointer memory of class `c`. -/
-@[inline] def modifyPar (u : OwnStore K) (c : Nat) (g : Mem → Mem) : OwnStore K :=
+/-- Replace the back-pointer memory of class `c`. The memory is swapped out of the vector before
+`g` runs, so it is not shared and the write is in place. -/
+@[inline] def modifyPar (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem) : OwnStore K :=
   match u with
-  | ⟨s, pars⟩ => ⟨s, pars.modify c g⟩
+  | ⟨s, pars⟩ =>
+    match pars.swapAt c.val Mem.empty c.isLt with
+    | (m, pars) => ⟨s, pars.set c.val (g m) c.isLt⟩
 
 /-! ## Reading -/
 
@@ -64,7 +69,7 @@ instance : Inhabited (OwnStore K) := ⟨empty⟩
 
 /-- The back-pointer of `p`. -/
 @[inline] def parW (u : OwnStore K) {k : K} (p : Ptr k) : Nat :=
-  (u.par (cls k)).read (slotOf p.raw)
+  (u.par (clsIdx k)).read (slotOf p.raw)
 
 /-- Whether some own field holds `p`. `free` does nothing to an owned object. -/
 @[inline] def owned (u : OwnStore K) {k : K} (p : Ptr k) : Bool := u.parW p != 0
@@ -115,7 +120,7 @@ theorem fit_of_oindex {base w : Nat} {k : K} (o : Own k) (hw : slotWidth k ≤ w
 
 /-- Set the back-pointer of the object whose raw pointer is `w`, of kind `k'`. -/
 @[inline] def setPar (u : OwnStore K) (k' : K) (w v : Nat) : OwnStore K :=
-  u.modifyPar (cls k') fun m => m.write (slotOf w) v
+  u.modifyPar (clsIdx k') fun m => m.write (slotOf w) v
 
 /-! ## The operations -/
 
@@ -196,7 +201,6 @@ owner. -/
 whose back-pointer names the field. -/
 structure OWf (u : OwnStore K) : Prop where
   store : Wf u.s
-  size : u.pars.size = numCls
   own : ∀ {k : K} (x : Ptr k) (o : Own k), u.s.alive x = true →
     u.ownW x o = 0 ∨
       (u.s.alive (⟨u.ownW x o⟩ : Ptr (target o)) = true ∧
@@ -284,28 +288,24 @@ theorem hdr_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
 @[simp] theorem s_setPar (u : OwnStore K) (k' : K) (w v : Nat) : (u.setPar k' w v).s = u.s := by
   cases u; rfl
 
-@[simp] theorem size_pars_setPar (u : OwnStore K) (k' : K) (w v : Nat) :
-    (u.setPar k' w v).pars.size = u.pars.size := by
+/-- Swapping the memory out and putting the changed one back is a single `set`: the first write is
+the one `swapAt` does, and the second overwrites it. -/
+theorem modifyPar_eq (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem) :
+    u.modifyPar c g = ⟨u.s, u.pars.set c.val (g u.pars[c.val]) c.isLt⟩ := by
   cases u with
-  | mk s pars => simp [setPar, modifyPar]
+  | mk s pars => simp [modifyPar, swapAt_eq, Vector.set_set]
 
-theorem par_setPar_self (u : OwnStore K) (k' : K) (w v : Nat)
-    (hsizep : cls k' < u.pars.size) :
-    (u.setPar k' w v).par (cls k') = (u.par (cls k')).write (slotOf w) v := by
-  cases u with
-  | mk s pars =>
-    unfold setPar modifyPar par
-    simp only
-    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_left rfl, Array.getElem?_eq_getElem (by simpa using hsizep)]
-    rfl
+theorem par_setPar_self (u : OwnStore K) (k' : K) (w v : Nat) :
+    (u.setPar k' w v).par (clsIdx k') = (u.par (clsIdx k')).write (slotOf w) v := by
+  unfold setPar
+  rw [modifyPar_eq]
+  exact Vector.getElem_set_self (clsIdx k').isLt
 
-theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Nat) (hc : c ≠ cls k') :
-    (u.setPar k' w v).par c = u.par c := by
-  cases u with
-  | mk s pars =>
-    unfold setPar modifyPar par
-    simp only
-    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_right (fun e => hc e.symm)]
+theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Fin numCls)
+    (hc : c ≠ clsIdx k') : (u.setPar k' w v).par c = u.par c := by
+  unfold setPar
+  rw [modifyPar_eq]
+  exact Vector.getElem_set_ne (clsIdx k').isLt c.isLt (fun e => hc (Fin.ext e.symm))
 
 /-! ### Reading after a write -/
 
@@ -348,21 +348,20 @@ theorem ownW_setOwnW_other (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (
       · exact h
     rw [hc, fld_setOwnW u x o v, Mem.read_write_of_ne _ _ ha]
 
-theorem parW_setPar_self (u : OwnStore K) (k' : K) (q : Ptr k') (v : Nat)
-    (hsizep : cls k' < u.pars.size) : (u.setPar k' q.raw v).parW q = v := by
+theorem parW_setPar_self (u : OwnStore K) (k' : K) (q : Ptr k') (v : Nat) :
+    (u.setPar k' q.raw v).parW q = v := by
   unfold parW
-  rw [par_setPar_self u k' q.raw v hsizep, Mem.read_write_self]
+  rw [par_setPar_self u k' q.raw v, Mem.read_write_self]
 
 theorem parW_setPar_other (u : OwnStore K) (k' k'' : K) (w v : Nat) (q : Ptr k'')
-    (hsizep : cls k' < u.pars.size)
     (hne : cls k'' ≠ cls k' ∨ slotOf q.raw ≠ slotOf w) :
     (u.setPar k' w v).parW q = u.parW q := by
   unfold parW
   rcases hne with hc | hs
-  · rw [par_setPar_other u k' w v (cls k'') hc]
-  · by_cases hc : cls k'' = cls k'
-    · rw [hc, par_setPar_self u k' w v hsizep, Mem.read_write_of_ne _ _ hs]
-    · rw [par_setPar_other u k' w v (cls k'') hc]
+  · rw [par_setPar_other u k' w v (clsIdx k'') (fun e => hc (cls_of_clsIdx e))]
+  · by_cases hc : clsIdx k'' = clsIdx k'
+    · rw [hc, par_setPar_self u k' w v, Mem.read_write_of_ne _ _ hs]
+    · rw [par_setPar_other u k' w v (clsIdx k'') hc]
 
 /-! ### A data write touches no own word and no back-pointer -/
 
@@ -420,14 +419,13 @@ written is framed by `owner_unique`.
 -/
 
 theorem owf_empty : OWf (empty : OwnStore K) := by
-  refine ⟨wf_empty, by simp [empty, numCls], fun x o hx => ?_⟩
+  refine ⟨wf_empty, fun x o hx => ?_⟩
   rw [show (empty : OwnStore K).s = Store.empty from rfl, alive_empty x] at hx
   exact absurd hx (by simp)
 
 theorem owf_set {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     OWf (u.set p f v) := by
-  refine ⟨by rw [s_set]; exact wf_set hw.store p f v, by rw [pars_set]; exact hw.size,
-    fun x o hx => ?_⟩
+  refine ⟨by rw [s_set]; exact wf_set hw.store p f v, fun x o hx => ?_⟩
   rw [s_set, alive_set _ p f v _] at hx
   rw [ownW_set u p f v x o hx, parW_set, s_set, alive_set _ p f v _]
   exact hw.own x o hx
@@ -460,7 +458,6 @@ theorem put_eq_self {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (t
 
 theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) : OWf (u.put n o c) := by
-  have hsizec : cls (target o) < u.pars.size := by rw [hw.size]; exact cls_lt (target o)
   by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
   case neg => rw [put_eq_self h]; exact hw
   case pos =>
@@ -473,7 +470,7 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
         u.s.alive q := by
     intro k' q
     rw [alive_setPar, alive_setOwnW u n o c.raw q]
-  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_⟩
   · -- The slot map is untouched but for one field word, which `Wf` does not speak about.
     rw [s_setPar]
     cases u with
@@ -491,7 +488,6 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
           rfl
       · rw [tab_setOwnW_other ⟨st, pars⟩ n o c.raw cc hcc]
         exact hw.store.tabs cc
-  · rw [size_pars_setPar, pars_setOwnW]; exact hw.size
   · rw [halive] at hx
     -- The field that was written, or another one.
     by_cases hsame : cls k' = cls k ∧ oaddr x o' = oaddr n o
@@ -509,13 +505,11 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
       have hoo' : o' = o := oindex_inj hidx
       subst hoo
       subst hoo'
-      have hsizec' : cls (target o') < (u.setOwnW x o' c.raw).pars.size := by
-        rw [pars_setOwnW]; exact hsizec
       refine Or.inr ⟨?_, ?_⟩
       · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw, halive]
         exact hc
       · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw]
-        exact parW_setPar_self (u.setOwnW x o' c.raw) (target o') c _ hsizec'
+        exact parW_setPar_self (u.setOwnW x o' c.raw) (target o') c _
     · -- Another field: its word is untouched, and so is its child's back-pointer.
       have hne : cls k' ≠ cls k ∨ oaddr x o' ≠ oaddr n o := by
         by_cases hcl : cls k' = cls k
@@ -526,8 +520,6 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
       · exact Or.inl hz
       refine Or.inr ⟨by rw [halive]; exact hal, ?_⟩
       -- The child's back-pointer moved only for `c`, and `c` had none.
-      have hsizec' : cls (target o) < (u.setOwnW n o c.raw).pars.size := by
-        rw [pars_setOwnW]; exact hsizec
       have hne2 : cls (target o') ≠ cls (target o) ∨
           slotOf (⟨u.ownW x o'⟩ : Ptr (target o')).raw ≠ slotOf c.raw := by
         by_cases hcl : cls (target o') = cls (target o)
@@ -536,11 +528,11 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
           refine Or.inr (fun hs => ?_)
           have hsame' : u.parW c = u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) := by
             unfold parW
-            rw [hcl, hs]
+            rw [clsIdx_of_cls hcl, hs]
           rw [hsame', hpar] at hpc
           exact absurd hpc (by omega)
       rw [parW_setPar_other (u.setOwnW n o c.raw) (target o) (target o') c.raw
-        (ownerCode n o + 1) _ hsizec' hne2, parW_setOwnW]
+        (ownerCode n o + 1) _ hne2, parW_setOwnW]
       exact hpar
 
 theorem take_eq {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k}
@@ -557,7 +549,6 @@ theorem take_eq_self {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k}
 
 theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
     OWf (u.take n o).2 := by
-  have hsizec : cls (target o) < u.pars.size := by rw [hw.size]; exact cls_lt (target o)
   by_cases h : u.s.alive n && u.ownW n o != 0
   case neg => rw [take_eq_self h]; exact hw
   case pos =>
@@ -574,9 +565,7 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
       ((u.setOwnW n o 0).setPar (target o) (u.ownW n o) 0).s.alive q = u.s.alive q := by
     intro k' q
     rw [alive_setPar, alive_setOwnW u n o 0 q]
-  have hsizec' : cls (target o) < (u.setOwnW n o 0).pars.size := by
-    rw [pars_setOwnW]; exact hsizec
-  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_⟩
   · rw [s_setPar]
     cases u with
     | mk st pars =>
@@ -593,7 +582,6 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
           rfl
       · rw [tab_setOwnW_other ⟨st, pars⟩ n o 0 cc hcc]
         exact hw.store.tabs cc
-  · rw [size_pars_setPar, pars_setOwnW]; exact hw.size
   · rw [halive] at hx
     by_cases hsame : cls k' = cls k ∧ oaddr x o' = oaddr n o
     · -- The emptied field reads `0`.
@@ -631,7 +619,7 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
           have hsame' : u.parW (⟨u.ownW n o⟩ : Ptr (target o)) =
               u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) := by
             unfold parW
-            rw [hcl, hs]
+            rw [clsIdx_of_cls hcl, hs]
           rw [hpar, hpar'] at hsame'
           have hcode : ownerCode n o = ownerCode x o' := by omega
           obtain ⟨hk, hraw, hidx⟩ := owner_unique hn hx hcode
@@ -639,7 +627,7 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
           subst hkk
           exact hsame ⟨rfl, by unfold oaddr; rw [hraw, hidx]⟩
       rw [parW_setPar_other (u.setOwnW n o 0) (target o) (target o') (u.ownW n o) 0 _
-        hsizec' hne2, parW_setOwnW]
+        hne2, parW_setOwnW]
       exact hpar'
 
 /-! ### `alloc`
@@ -774,7 +762,7 @@ theorem alloc_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
 
 /-- The store the ownership layer leaves differs from the slot map's only in field words, which
 is not what `Wf` speaks about. -/
-theorem wf_of_fld (st : Store K) (pars : Array Mem) {k : K} (x : Ptr k) (hw : Wf st) :
+theorem wf_of_fld (st : Store K) (pars : Vector Mem numCls) {k : K} (x : Ptr k) (hw : Wf st) :
     Wf ((OwnStore.clearOwns ⟨st, pars⟩ x).s) := by
   refine ⟨fun c => ?_⟩
   refine tabWf_of_hdr (hw.tabs c) ?_ ?_ ?_
@@ -795,7 +783,6 @@ the whole of `alloc` around. -/
 theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
     (p : Ptr k) (st' : Store K) (halloc : u.s.alloc k init = (p, st')) :
     OWf ((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0) := by
-  have hsizep : cls k < u.pars.size := by rw [hw.size]; exact cls_lt k
   obtain ⟨halivep, hdeadp, -, hframe⟩ := alloc_fresh hw.store k init
   have hwa : Wf st' := by rw [← show (u.s.alloc k init).2 = st' from by rw [halloc]]
                           exact wf_alloc hw.store k init
@@ -834,10 +821,9 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
     intro k' q
     rw [alive_setPar]
     exact alive_clearOwns ⟨st', u.pars⟩ p q
-  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_⟩
   · rw [s_setPar]
     exact wf_of_fld st' u.pars p hwa
-  · rw [size_pars_setPar, pars_clearOwns]; exact hw.size
   · rw [halive] at hx
     by_cases hnew : kindIdx k' = kindIdx k ∧ x.raw = p.raw
     · -- The new object: every own field of it was just emptied.
@@ -901,8 +887,7 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
       · rw [halive, (hframe (⟨u.ownW x o'⟩ : Ptr (target o')) (hne_of_alive _ hal)).1]
         exact hal
       · -- The only back-pointer written is the new object's, which nothing owned.
-        rw [parW_setPar_other _ k (target o') p.raw 0 _
-          (by rw [pars_clearOwns]; exact hsizep) ?_, parW_clearOwns]
+        rw [parW_setPar_other _ k (target o') p.raw 0 _ ?_, parW_clearOwns]
         · exact hpar
         · by_cases hc : cls (target o') = cls k
           case neg => exact Or.inl hc
@@ -935,17 +920,6 @@ would agree and the owners would be the same object.
     · rfl
     · rw [s_setPar]
 
-@[simp] theorem size_pars_clearPars (u : OwnStore K) {k : K} (x : Ptr k) (os : List (Own k)) :
-    (clearPars u x os).pars.size = u.pars.size := by
-  induction os generalizing u with
-  | nil => rfl
-  | cons o os ih =>
-    show (clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) x os).pars.size = _
-    rw [ih]
-    split
-    · rfl
-    · rw [size_pars_setPar]
-
 theorem ownW_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k)) (y : Ptr k')
     (o' : Own k') : (clearPars u x os).ownW y o' = u.ownW y o' := by
   unfold ownW
@@ -956,7 +930,7 @@ theorem alive_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own 
 
 /-- Clearing the back-pointers of what one object holds leaves every other back-pointer alone. -/
 theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k))
-    (q : Ptr k') (hsizep : ∀ o : Own k, cls (target o) < u.pars.size)
+    (q : Ptr k')
     (hne : ∀ o ∈ os, u.ownW x o ≠ 0 →
       (cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.ownW x o))) :
     (clearPars u x os).parW q = u.parW q := by
@@ -968,15 +942,14 @@ theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List 
     by_cases hz : u.ownW x o = 0
     · rw [show (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) = u from by
         rw [ite_eq_left (by simpa using hz)]]
-      exact ih u hsizep (fun o' ho' => hne o' (List.mem_cons_of_mem _ ho'))
+      exact ih u (fun o' ho' => hne o' (List.mem_cons_of_mem _ ho'))
     · rw [show (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) =
         u.setPar (target o) (u.ownW x o) 0 from by rw [ite_eq_right (by simpa using hz)]]
       rw [ih (u.setPar (target o) (u.ownW x o) 0)
-        (by intro o''; rw [size_pars_setPar]; exact hsizep o'')
         (fun o' ho' => by
           rw [ownW_setPar]
           exact hne o' (List.mem_cons_of_mem _ ho')),
-        parW_setPar_other u (target o) k' (u.ownW x o) 0 q (hsizep o)
+        parW_setPar_other u (target o) k' (u.ownW x o) 0 q
           (hne o List.mem_cons_self hz)]
 
 @[simp] theorem s_freeSlot (u : OwnStore K) {k : K} (p : Ptr k) :
@@ -1011,8 +984,6 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
   case pos =>
   obtain ⟨hp, hpar0⟩ := by simpa [Bool.and_eq_true, beq_iff_eq] using h
   rw [free_eq h]
-  have hpars : ∀ (o : Own k), cls (target o) < u.pars.size := fun o => by
-    rw [hw.size]; exact cls_lt (target o)
   -- Liveness: only `p` dies.
   have halive : ∀ {k' : K} (q : Ptr k'), kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw →
       ((clearPars u p (owns k)).freeSlot p).s.alive q = u.s.alive q := by
@@ -1021,11 +992,9 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
   have hdeadp : ((clearPars u p (owns k)).freeSlot p).s.alive p = false := by
     rw [s_freeSlot]
     exact (free_dead p).1
-  refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_⟩
   · rw [s_freeSlot, s_clearPars]
     exact wf_free hw.store p
-  · rw [pars_freeSlot, size_pars_clearPars]
-    exact hw.size
   · -- A live object after the free is not `p`, so its own word and its child stand.
     have hxne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw := by
       by_cases hk : kindIdx k' = kindIdx k
@@ -1056,11 +1025,12 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
           refine Or.inr (fun e => ?_)
           rw [show u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) = u.parW p from by
             unfold parW
-            rw [show cls (target o') = cls k from by rw [kindIdx_inj hk], e]] at hparx
+            rw [show clsIdx (target o') = clsIdx k from
+              clsIdx_of_cls (by rw [kindIdx_inj hk]), e]] at hparx
           rw [hpar0] at hparx
           exact absurd hparx (by omega)
     · -- Its back-pointer was not one of those cleared, by the same uniqueness.
-      rw [parW_freeSlot, parW_clearPars_other u p (owns k) _ hpars (fun o ho hzo => ?_)]
+      rw [parW_freeSlot, parW_clearPars_other u p (owns k) _ (fun o ho hzo => ?_)]
       · exact hparx
       -- If it were, the child's back-pointer would name both fields.
       by_cases hc : cls (target o') = cls (target o)
@@ -1072,7 +1042,7 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
         have hsame : u.parW (⟨u.ownW p o⟩ : Ptr (target o)) =
             u.parW (⟨u.ownW x o'⟩ : Ptr (target o')) := by
           unfold parW
-          rw [hc, hs]
+          rw [clsIdx_of_cls hc, hs]
         rw [hparo, hparx] at hsame
         have hcode : ownerCode p o = ownerCode x o' := by omega
         obtain ⟨hk, hraw, -⟩ := owner_unique hp hxold hcode
@@ -1334,19 +1304,17 @@ theorem child_take_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (x 
 
 /-- `put` gives one object an owner; every other object's owner word reads as before. -/
 theorem owned_put_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
-    (q : Ptr k') (hsizep : cls (target o) < u.pars.size)
-    (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf c.raw) :
+    (q : Ptr k') (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf c.raw) :
     (u.put n o c).owned q = u.owned q := by
   unfold owned
   by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
   case neg => rw [put_eq_self h]
   case pos =>
-    rw [put_eq h, parW_setPar_other (u.setOwnW n o c.raw) (target o) k' c.raw _ q
-      (by rw [pars_setOwnW]; exact hsizep) hne, parW_setOwnW]
+    rw [put_eq h, parW_setPar_other (u.setOwnW n o c.raw) (target o) k' c.raw _ q hne,
+      parW_setOwnW]
 
 /-- `take` takes one object's owner away; every other object's owner word reads as before. -/
 theorem owned_take_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k')
-    (hsizep : cls (target o) < u.pars.size)
     (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.ownW n o)) :
     (u.take n o).2.owned q = u.owned q := by
   unfold owned
@@ -1355,31 +1323,29 @@ theorem owned_take_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q 
   case pos =>
     rw [take_eq h]
     simp only
-    rw [parW_setPar_other (u.setOwnW n o 0) (target o) k' (u.ownW n o) _ q
-      (by rw [pars_setOwnW]; exact hsizep) hne, parW_setOwnW]
+    rw [parW_setPar_other (u.setOwnW n o 0) (target o) k' (u.ownW n o) _ q hne,
+      parW_setOwnW]
 
 /-- `put` gives `c` an owner. -/
 theorem owned_put_self (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
-    (hsizep : cls (target o) < u.pars.size) (hn : u.s.alive n) (hc : u.s.alive c)
+    (hn : u.s.alive n) (hc : u.s.alive c)
     (hpc : u.parW c = 0) (hno : u.ownW n o = 0) :
     (u.put n o c).owned c = true := by
   have h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0 := by
     simp [hn, hc, hpc, hno]
   unfold owned
-  rw [put_eq h, parW_setPar_self (u.setOwnW n o c.raw) (target o) c _
-    (by rw [pars_setOwnW]; exact hsizep)]
+  rw [put_eq h, parW_setPar_self (u.setOwnW n o c.raw) (target o) c _]
   simp [ownerCode]
 
 /-- After `take`, what it held has no owner. -/
 theorem owned_take_self (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
-    (hsizep : cls (target o) < u.pars.size) (hn : u.s.alive n) (hz : u.ownW n o ≠ 0) :
+    (hn : u.s.alive n) (hz : u.ownW n o ≠ 0) :
     (u.take n o).2.owned (⟨u.ownW n o⟩ : Ptr (target o)) = false := by
   have h : u.s.alive n && u.ownW n o != 0 := by simp [hn, hz]
   unfold owned
   rw [take_eq h]
   simp only
-  rw [parW_setPar_self (u.setOwnW n o 0) (target o) (⟨u.ownW n o⟩ : Ptr (target o)) _
-    (by rw [pars_setOwnW]; exact hsizep)]
+  rw [parW_setPar_self (u.setOwnW n o 0) (target o) (⟨u.ownW n o⟩ : Ptr (target o)) _]
   simp
 
 /-! ### What `alloc` and `free` leave alone -/
@@ -1390,13 +1356,12 @@ theorem alive_alloc (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f)
   exact alive_clearOwns ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 q
 
 /-- The new object has no owner. -/
-theorem owned_alloc_self (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f) :
+theorem owned_alloc_self (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
     (u.alloc k init).2.owned (u.alloc k init).1 = false := by
-  have hsizep : cls k < u.pars.size := by rw [hw.size]; exact cls_lt k
   unfold owned
   rw [alloc_eq]
   simp only
-  rw [parW_setPar_self _ k (u.s.alloc k init).1 0 (by rw [pars_clearOwns]; exact hsizep)]
+  rw [parW_setPar_self _ k (u.s.alloc k init).1 0]
   simp
 
 /-- Every own field of the new object is empty. -/
@@ -1463,16 +1428,14 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
   rw [alive_alloc u k init x, (hframe x hne).1, ite_eq_left hx, ite_eq_left hx, hword]
 
 /-- `alloc` clears the new object's owner word and no other. -/
-theorem owned_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
+theorem owned_alloc_other (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f)
     {k' : K} (q : Ptr k')
     (hne : cls k' ≠ cls k ∨ slotOf q.raw ≠ slotOf ((u.s.alloc k init).1).raw) :
     (u.alloc k init).2.owned q = u.owned q := by
-  have hsizep : cls k < u.pars.size := by rw [hw.size]; exact cls_lt k
   unfold owned
   rw [alloc_eq]
   simp only
-  rw [parW_setPar_other _ k k' ((u.s.alloc k init).1).raw 0 q
-    (by rw [pars_clearOwns]; exact hsizep) hne, parW_clearOwns]
+  rw [parW_setPar_other _ k k' ((u.s.alloc k init).1).raw 0 q hne, parW_clearOwns]
   rfl
 
 /-- `free` leaves every other object's own fields alone. -/
@@ -1487,17 +1450,15 @@ theorem child_free_other (u : OwnStore K) {k k' : K} (p : Ptr k) (x : Ptr k')
     rw [ownW_freeSlot _ p x o', ownW_clearPars, s_freeSlot, alive_free_other p x hne, s_clearPars]
 
 /-- `free` clears the owner words of what the freed object held, and no others. -/
-theorem owned_free_other (u : OwnStore K) (hw : OWf u) {k k' : K} (p : Ptr k) (q : Ptr k')
+theorem owned_free_other (u : OwnStore K) {k k' : K} (p : Ptr k) (q : Ptr k')
     (hne : ∀ o : Own k, u.ownW p o ≠ 0 →
       (cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.ownW p o))) :
     (u.free p).owned q = u.owned q := by
-  have hpars : ∀ (o : Own k), cls (target o) < u.pars.size := fun o => by
-    rw [hw.size]; exact cls_lt (target o)
   unfold owned
   by_cases h : u.s.alive p && u.parW p == 0
   case neg => rw [free_eq_self h]
   case pos =>
-    rw [free_eq h, parW_freeSlot, parW_clearPars_other u p (owns k) q hpars (fun o _ hz => hne o hz)]
+    rw [free_eq h, parW_freeSlot, parW_clearPars_other u p (owns k) q (fun o _ hz => hne o hz)]
 
 end OwnStore
 
@@ -1593,9 +1554,6 @@ owner. -/
   | (c, u') => (c, u'.put n o c)
 
 /-! ### The laws -/
-
-private theorem sizep (u : OwnMap K) (k : K) : cls k < u.store.pars.size := by
-  rw [u.wf.size]; exact cls_lt k
 
 /-! The slot map's laws, on the owning store. -/
 
@@ -1694,12 +1652,12 @@ theorem child_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (x : 
 theorem owned_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (q : Ptr k') (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf c.raw) :
     (u.put n o c).owned q = u.owned q :=
-  OwnStore.owned_put_other u.store n o c q (u.sizep (target o)) hne
+  OwnStore.owned_put_other u.store n o c q hne
 
 theorem owned_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k')
     (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.store.ownW n o)) :
     (u.take n o).2.owned q = u.owned q :=
-  OwnStore.owned_take_other u.store n o q (u.sizep (target o)) hne
+  OwnStore.owned_take_other u.store n o q hne
 
 /-! `put` and `take` read back. -/
 
@@ -1724,7 +1682,7 @@ theorem child_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive 
 theorem owned_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hpc : u.owned c = false)
     (he : (u.child n o).toOption = none) : (u.put n o c).owned c = true := by
-  refine OwnStore.owned_put_self u.store n o c (u.sizep (target o)) hn hc ?_ ?_
+  refine OwnStore.owned_put_self u.store n o c hn hc ?_ ?_
   · unfold owned OwnStore.owned at hpc
     simpa using hpc
   · unfold child OwnStore.child at he
@@ -1743,7 +1701,7 @@ theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
       (∀ o : Own k, (u.alloc k init).2.child (u.alloc k init).1 o = .nil) ∧
       (∀ f, (u.alloc k init).2.get (u.alloc k init).1 f = init f) := by
   obtain ⟨halive, hbefore, hfields, -⟩ := MemPrim.alloc_fresh u.wf.store k init
-  refine ⟨?_, hbefore, OwnStore.owned_alloc_self u.store u.wf k init,
+  refine ⟨?_, hbefore, OwnStore.owned_alloc_self u.store k init,
     OwnStore.child_alloc_self u.store k init, ?_⟩
   · show (u.store.alloc k init).2.s.alive _ = true
     rw [OwnStore.alive_alloc u.store k init]
@@ -1767,7 +1725,7 @@ theorem child_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f)
 theorem owned_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
     (q : Ptr k') (hne : cls k' ≠ cls k ∨ slotOf q.raw ≠ slotOf ((u.alloc k init).1).raw) :
     (u.alloc k init).2.owned q = u.owned q :=
-  OwnStore.owned_alloc_other u.store u.wf k init q hne
+  OwnStore.owned_alloc_other u.store k init q hne
 
 theorem child_free_other (u : OwnMap K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k')
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw) :
@@ -1778,7 +1736,7 @@ theorem owned_free_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k')
     (hne : ∀ o : Own k, u.store.ownW p o ≠ 0 →
       (cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.store.ownW p o))) :
     (u.free p).owned q = u.owned q :=
-  OwnStore.owned_free_other u.store u.wf p q hne
+  OwnStore.owned_free_other u.store p q hne
 
 /-! ### A live pointer
 

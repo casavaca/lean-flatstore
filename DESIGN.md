@@ -256,7 +256,9 @@ below free of one.
 
 A schema may mark pointer fields as **own fields**. `OwnMap K` is the slot map with them, and keeps
 one more word per slot: a back-pointer to the own field that owns the object in it. Each class gets
-a third memory for those words, in a second array beside the tables.
+a third memory for those words, in a `Vector Mem 32` beside the tables — reached through the same
+`clsIdx k : Fin 32`, so a back-pointer access is one `lean_array_fget` and no law has a hypothesis
+about how many of those memories there are.
 
 The back-pointer is not the owning field's word index alone but `oaddr * 32 + cls`, plus one, with
 `0` meaning unowned. The class has to be in it: two objects of different classes can have the same
