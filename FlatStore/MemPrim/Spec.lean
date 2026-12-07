@@ -180,12 +180,12 @@ theorem slot_eq_of_in_slot {ka kb : K} (hc : cls ka = cls kb) {x : Ptr ka} {p : 
 theorem swapAt_eq {α : Type _} {n : Nat} (xs : Vector α n) (i : Nat) (x : α) (h : i < n) :
     xs.swapAt i x h = (xs[i], xs.set i x h) := rfl
 
-/-- Swapping the table out and putting the changed one back is a single `set`: the first write is
-the one `swapAt` does, and the second overwrites it. -/
+/-- Taking the table out and putting the changed one back is a single `set`: the first write is
+the one `clearTab` does, and the second overwrites it. -/
 theorem modifyTab_eq (st : Store K) (c : Fin numCls) (g : Table → Table) :
     st.modifyTab c g = ⟨st.tabs.set c.val (g st.tabs[c.val]) c.isLt⟩ := by
   cases st with
-  | mk tabs => simp [Store.modifyTab, swapAt_eq, Vector.set_set]
+  | mk tabs => simp [Store.modifyTab, clearTab_eq, Vector.set_set]
 
 theorem tab_modifyTab_self (st : Store K) (c : Fin numCls) (g : Table → Table) :
     (st.modifyTab c g).tab c = g (st.tab c) := by
@@ -787,7 +787,7 @@ theorem alloc_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
         ⟨st.tabs.set (cls k).val (allocTab (st.tab (cls k)) k init) (cls k).isLt⟩) := by
   cases st with
   | mk tabs =>
-    simp only [Store.alloc, Store.allocW, Store.tab, allocTab, swapAt_eq, Vector.set_set]
+    simp only [Store.alloc, Store.allocW, Store.tab, allocTab, clearTab_eq, Vector.set_set]
 
 theorem fst_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
     ((st.alloc k init).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 := by

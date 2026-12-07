@@ -44,13 +44,46 @@ instance : Inhabited (Store K) := ⟨Store.empty⟩
 
 @[inline] def Store.tab (st : Store K) (c : Fin numCls) : Table := st.tabs[c.val]
 
-/-- Replace the table of class `c`. The table is swapped out of the vector before `f` runs, so the
-memories inside it are not shared and the write is in place. -/
+/-- The vector with `Table.empty` where the table of class `c` was.
+
+Out of line, and with the table itself passed in, borrowed, and read for nothing: that is what
+lets a write reuse the table's cell instead of allocating a new one.
+
+The compiler frees the cell of a value it has taken apart so that the next allocation of the same
+shape can have it, and it frees the cell at the last place the value is read. A call that does not
+name the table is not such a place, so without this parameter the cell is freed while the vector
+still holds the table — the cell is then shared, the reuse fails, and every write allocates a table
+and frees the old one. Named here, the cell is freed after the slot has been cleared, and the table
+the caller holds is the only reference to it.
+
+The parameter has to be read for the compiler to keep it, and a guard that is true whatever the
+table holds is how it is read. The read has to be one the compiler cannot see through, or it
+removes the parameter again: an address of `c.val + t.next * 0` is folded to `c.val` and the
+parameter goes with it.
+
+`clearTab` is `irreducible` because of that guard: unfolding it reaches the write only through a
+comparison of two copies of a whole table field, and anything that tries to evaluate the condition
+— a `decide`, an `rfl` — evaluates the operations the table was built by instead of stopping.
+`clearTab_eq` is the equation, and nothing below needs any more than that. -/
+@[noinline] def clearTab (tabs : Vector Table numCls) (c : Fin numCls) (t : @& Table) :
+    Vector Table numCls :=
+  if t.next == t.next then tabs.set c.val Table.empty c.isLt else tabs
+
+theorem clearTab_eq (tabs : Vector Table numCls) (c : Fin numCls) (t : Table) :
+    clearTab tabs c t = tabs.set c.val Table.empty c.isLt := by
+  simp [clearTab]
+
+attribute [irreducible] clearTab
+
+/-- Replace the table of class `c`. The table is taken out of the vector before `f` runs, so the
+memories inside it are not shared and the write is in place; the second write to the vector
+overwrites the `Table.empty` the first left, which `modifyTab_eq` says. -/
 @[inline] def Store.modifyTab (st : Store K) (c : Fin numCls) (f : Table → Table) : Store K :=
   match st with
   | ⟨tabs⟩ =>
-    match tabs.swapAt c.val Table.empty c.isLt with
-    | (t, tabs) => ⟨tabs.set c.val (f t) c.isLt⟩
+    let t := tabs[c.val]
+    let tabs := clearTab tabs c t
+    ⟨tabs.set c.val (f t) c.isLt⟩
 
 /-! ## Reading -/
 
@@ -374,12 +407,12 @@ theorem writesFields_of {K : Type} [Schema K] (k : K) (wr : Mem → Nat → Mem)
   match st with
   | ⟨tabs⟩ =>
     -- The table is taken out of the vector before it is written, so nothing is shared.
-    match tabs.swapAt (cls k).val Table.empty (cls k).isLt with
-    | (t, tabs) =>
-      match claim t (kindIdx k) with
-      | (r, ⟨hdr, fld, next, head⟩) =>
-        (⟨r⟩, ⟨tabs.set (cls k).val
-          ⟨hdr, wr fld (slotBase (slotWidth k) r), next, head⟩ (cls k).isLt⟩)
+    let t := tabs[(cls k).val]
+    let tabs := clearTab tabs (cls k) t
+    match claim t (kindIdx k) with
+    | (r, ⟨hdr, fld, next, head⟩) =>
+      (⟨r⟩, ⟨tabs.set (cls k).val
+        ⟨hdr, wr fld (slotBase (slotWidth k) r), next, head⟩ (cls k).isLt⟩)
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
