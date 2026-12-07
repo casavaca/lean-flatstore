@@ -271,7 +271,7 @@ The loop shape is the one `direct` uses, so the two are comparable.
 open Macro in
 /-- Push a new edge on `a`'s list: read the head, allocate the edge holding it, and write the new
 head back. One liveness check covers the read and the write, with the allocation in between —
-allocating an edge cannot change whether a node is alive, which is `alive_alloc_edge`. -/
+allocating an edge cannot change whether a node is alive, which is `alive_allocW_edge`. -/
 @[inline] def genPushEdge (s : GKind.Store) (a b : Ptr GKind.node) : GKind.Store :=
   if h : GKind.node.alive s a then
     let old := GKind.node.firstEdgeU s a h
@@ -279,7 +279,7 @@ allocating an edge cannot change whether a node is alive, which is `alive_alloc_
     GKind.node.setFirstEdgeU r.2 a (.of r.1)
       (show GKind.node.alive (GKind.edge.new s a b old).2 a by
         unfold GKind.edge.new
-        rw [GKind.node.alive_alloc_edge]
+        rw [GKind.node.alive_allocW_edge]
         exact h)
   else s
 

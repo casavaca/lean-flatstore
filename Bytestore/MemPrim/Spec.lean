@@ -1478,6 +1478,17 @@ theorem alive_alloc_kind_ne (u : MemMap K) (k' : K) (init : (f : Field k') → T
     (u.alloc k' init).2.alive p = u.alive p :=
   ((alloc_fresh u k' init).2.2.2 p (Or.inl h)).1
 
+/-- The same of `allocW`, which is what a generated `new` is: `WritesFields` says it allocates
+what some `alloc` allocates (`allocW_eq`), and the kind numbers still differ. -/
+theorem alive_allocW_kind_ne (u : MemMap K) (k' : K) (wr : Mem → Nat → Mem)
+    (hw : WritesFields k' wr) {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
+    (u.allocW k' wr hw).2.alive p = u.alive p :=
+  -- The field values stay inside the proof: naming them in the goal would make `hw` their
+  -- `Exists.intro`, which is `WritesFields` only up to unfolding it.
+  Exists.elim hw fun init hi => by
+    rw [allocW_eq u k' wr hw init hi]
+    exact alive_alloc_kind_ne u k' init p h
+
 theorem free_dead (u : MemMap K) {k : K} (p : Ptr k) :
     (u.free p).alive p = false ∧
     ∀ {k' : K} (q : Ptr k'), (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) →

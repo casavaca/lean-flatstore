@@ -412,6 +412,14 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
             (init : (f : $ft2) → @$tyId $kind2Id f) :
             $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
           _root_.Bytestore.MemPrim.MemMap.alive_alloc_kind_ne s $kind2Id init p (by decide)))
+      -- The same of `allocW`, which is the form a generated `new` has.
+      let lemWName := mkIdent (ns ++ Name.mkSimple ("alive_allocW_" ++ spec2.name.getString!))
+      elabCommand (← `(command|
+        @[simp] theorem $lemWName (s : $storeId) (p : $ptrId)
+            (wr : _root_.Bytestore.Mem → Nat → _root_.Bytestore.Mem)
+            (hw : _root_.Bytestore.MemPrim.WritesFields $kind2Id wr) :
+            $aliveId (s.allocW $kind2Id wr hw).2 p = $aliveId s p :=
+          _root_.Bytestore.MemPrim.MemMap.alive_allocW_kind_ne s $kind2Id wr hw p (by decide)))
 
 /-- The owning store: the generic owning slot map itself, with the typed operations.
 
