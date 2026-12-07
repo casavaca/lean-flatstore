@@ -1,14 +1,19 @@
 # FlatStore
 
-FlatStore is a Lean library for programs that keep many small objects that point at each other —
-the nodes and edges of a graph, the cells of a linked list, the nodes of a syntax tree — and change
-them as they run. You describe your objects once; FlatStore gives you functions to create, read,
-write and free them, and theorems about what each of those does. Its usage is similar to Rust's
+FlatStore is an attempt to work on memory directly from Lean code, the way C does: objects laid out
+as words in flat memory, found by computing an address, read and written in place — but in plain
+Lean, so that every operation comes with a theorem about the code that actually runs.
+
+The memory is a growable array of machine words, written and read by address. On it FlatStore
+builds a heap of typed objects: you describe your objects once, and it gives you functions to
+create, read, write and free them, with the theorems. Usage is similar to Rust's
 [`slotmap`](https://docs.rs/slotmap) crate: creating an object gives you a handle, and the handle of
 a freed object stays invalid instead of reaching whatever is created in its place.
 
 Every operation takes the store and returns the changed store, the way `Std.HashMap` does. Because
 your code holds the only reference to the store, Lean changes it in place rather than copying it.
+A word holds a value below `2^63` directly; a larger value still works, as a Lean big number that is
+allocated, which is slower.
 
 ## Example
 
