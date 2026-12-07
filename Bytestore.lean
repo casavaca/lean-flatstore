@@ -1,7 +1,5 @@
 import Bytestore.Bits
 import Bytestore.Codec
-import Bytestore.Mem
-import Bytestore.Sealed
 import Bytestore.Schema.Class
 import Bytestore.MemPrim.Mem
 import Bytestore.MemPrim.Bits

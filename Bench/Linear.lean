@@ -5,10 +5,10 @@ import Test.OwnGraph
 /-!
 # The linearity check
 
-A write that would copy a store's byte arrays turns a pass over `n` objects into `O(n²)` work
-without failing anywhere, so this checks the shape of the curve: the ring workload at `n` and at
-`2n`, where the total must grow by less than `3×`. `LEAN_ABORT_ON_NONLINEAR=1` catches a copy of a
-store that is marked linear, and this catches the rest.
+A write that would copy a store's arrays turns a pass over `n` objects into `O(n²)` work without
+failing anywhere, so this checks the shape of the curve: the ring workload at `n` and at `2n`,
+where the total must grow by less than `3×`. A memory is an ordinary `Array Nat`, which the
+runtime does not mark linear, so this is the only check there is.
 -/
 
 open Example

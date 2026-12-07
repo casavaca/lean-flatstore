@@ -15,8 +15,8 @@ bits 20 up   the kind number of the object, or, while the slot is dead, the free
 
 The top field is **unbounded** in the logic, which is what keeps every law below unconditional:
 nothing here says a store holds fewer than so many slots. At run time a link of a store that held
-`2^43` slots would push the word to `2^63`, where `Mem.write` aborts — out of memory, as for
-`Array`, and `64 TiB` of headers away.
+`2^43` slots would push the word to `2^63`, where it stops being a scalar in the array and is
+stored as a big number — `64 TiB` of headers away.
 
 A pointer packs the slot and the generation the same way round: `slot * 2^19 + gen`. A slot at its
 last generation is retired rather than freed, which is what makes a freed pointer stay dead.

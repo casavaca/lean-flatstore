@@ -164,9 +164,10 @@ theorem Store.getA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.a
 
 /-- One word of a field.
 
-A field whose words can reach `2^64` — only a pointer's can — goes in as a `Nat`, which aborts at
-run time if it no longer fits a word rather than storing a pointer that reads back as another one.
-Every other word goes in as the word itself, which is the same `Nat` and never aborts. -/
+A field whose words can reach `2^64` — only a pointer's can — goes in as a `Nat`, which is
+stored as it is even when it no longer fits a word, rather than as a truncated pointer that reads
+back as another one. Every other word goes in as the word itself, a `UInt64` that is the same
+`Nat`. -/
 @[inline] def writeOne (m : Mem) (a : Nat) (v : Nat) (wide : Bool) : Mem :=
   if wide then m.write a v else m.writeU64 a v.toUInt64
 

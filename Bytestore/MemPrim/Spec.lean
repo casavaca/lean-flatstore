@@ -7,8 +7,8 @@ The laws of the slot map, proved about the definitions of `Store.lean` — the o
 is no model and no refinement: each law is about the memory the machine writes.
 
 Every law is unconditional. Nothing here bounds the number of slots, the size of a pointer or the
-value of a field: the memory is unbounded in the logic, and the run-time aborts of `Mem` stand for
-out of memory the way `Array`'s do.
+value of a field: the memory is unbounded in the logic, and at run time it is an array, which runs
+out of memory the way any `Array` does.
 -/
 
 namespace Bytestore
@@ -1366,7 +1366,7 @@ instance : Inhabited (MemMap K) := ⟨empty⟩
 
 Each of the three operations below takes the store out of the record first. Projecting it while
 the record still holds it leaves the memory shared, and then every write copies it — the record is
-destructured so that the write is in place, which `LEAN_ABORT_ON_NONLINEAR=1` checks. -/
+destructured so that the write is in place, which `lincheck` checks. -/
 @[inline] def set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : MemMap K :=
   match u with
   | ⟨st, h⟩ => ⟨st.set p f v, wf_set h p f v⟩

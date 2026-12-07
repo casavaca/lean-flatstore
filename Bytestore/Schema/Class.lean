@@ -122,9 +122,9 @@ structure Ptr {K : Type} (k : K) where
 /-- The word a pointer would be stored as, which is the `Nat` itself when it fits.
 
 A pointer field is `wide`, so the store writes its `Nat` with `Mem.write` and never this word: a
-pointer of `2^63` or more aborts there rather than being truncated, so a field never reads back a
-different pointer from the one written. `alloc` returns no such pointer before the slot limit
-aborts, and only a pointer built by hand with `Ptr.mk` can reach it. -/
+pointer of `2^63` or more is stored as it is, a big number, rather than being truncated, so a
+field never reads back a different pointer from the one written. `alloc` returns no such pointer
+before the slot limit, and only a pointer built by hand with `Ptr.mk` can reach it. -/
 @[inline] def ptrWord (n : Nat) : UInt64 := n.toUInt64
 
 /-- The pointer with the given word. -/

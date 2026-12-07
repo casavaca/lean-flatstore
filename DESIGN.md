@@ -10,13 +10,16 @@ B-tree) reuse the same memory and schema layers.
 
 **There is one definition of each operation.** The slot map is written once, as ordinary Lean, over
 a memory of unbounded naturals; its laws are proved about that definition; and the same definition
-is what runs, because the memory underneath it is a growable array of words at run time. Nothing is
+is what runs, because the memory underneath it is a growable array at run time. Nothing is
 written twice and nothing has to be shown to agree with anything.
 
 ## What is trusted
 
-**Five functions.** Each is a definition in the logic with an `@[implemented_by]` wrapper that runs
-instead, and that pairing is the whole of the trust:
+**Nothing beyond Lean itself.** A `Mem` is an `Array Nat` taken up to what it reads: in the logic a
+`Quotient` by "every address reads the same", and `read` and `write` are `Quotient.lift` of
+`Array.getD` and of a write that grows the array with zeros to reach the address. A `Quotient` is
+its representative at run time, so the compiled program is the same definition the laws are proved
+about, with no `unsafeCast`, no `@[implemented_by]`, no `@[extern]` and no C:
 
 ```lean
 Mem.empty    : Mem
@@ -26,107 +29,47 @@ Mem.readU64  : Mem → Nat → UInt64
 Mem.writeU64 : Mem → Nat → UInt64 → Mem
 ```
 
-In the logic a `Mem` is a function `Nat → Nat`, sealed (below), and these five are its identity,
-its application and its update — plain definitions, so their laws are *proved*:
-
 ```lean
 empty.read i = 0
 (m.write i v).read j = if j = i then v else m.read j
 ```
 
-At run time a `Mem` is a `Words`, a growable array of 64-bit words, and each of the five is an
-`@[implemented_by]` wrapper that casts, calls into `c/mem.c`, and casts back. **That is the whole
-trusted surface**: that these five compute what their definitions say, as long as a value fits a
-word and an address fits the address space. Above them the library is ordinary verified Lean —
-every address, every header, every free-list link is `Nat` arithmetic the kernel checks.
+Trusted as for any Lean program: the kernel, the compiler, the runtime. The laws depend on
+`propext`, `Classical.choice` and `Quot.sound` and on nothing else.
 
-**Addresses.** `Mem.addrLimit` is `2^43` words, `64 TiB`, and it bounds every primitive:
+**Values and addresses.** A `Nat` below `2^63` is stored in the array as a tagged scalar, eight
+bytes, with no allocation; one at or above it is a Lean big number, which is allocated. So no
+value is out of range, and `writeU64` of a word at or above `2^63` costs an allocation instead of
+being a word: measured on a field of such words, a write is 27× and a read back 32× the cost of
+one below `2^63`, which is the price of the limit being gone rather than an abort. A header word,
+a pointer and every address stay below `2^63`, so nothing else pays it. An address is bounded by
+the memory of the machine and by nothing else: a write far
+past the end grows the array with zeros and exhausts memory the way `Array.mkArray` does, and a
+read past the end answers `0` whatever the address, since `Array.getD` takes a `Nat`.
 
-- `write` and `writeU64` **abort** the process at an address of `addrLimit` or more, and `write`
-  also aborts at a value of `2^63` or more. Both are out-of-memory aborts, handled the way Lean's
-  own runtime handles an array capacity it cannot represent
-  (`lean_internal_panic_out_of_memory`): the program stops, and never reads back a value the logic
-  disagrees with.
-- `read` and `readU64` **answer `0`** past the end of the array, and an address too large to be
-  one is past the end. Answering `0` is what the logic says, because an array holds only words
-  that were written and the writes abort at `addrLimit`.
+**Why a program cannot tell two equal memories apart.** `Mem` is a `Quotient`, so a function out of
+it must come with a proof that it respects the relation, and a function that respects "every
+address reads the same" cannot depend on how long the array is or on what the unwritten tail
+holds. There is nothing to seal.
 
-  The test is in `c/mem.c`, in `bytestore_words_read`, which takes the word index as the Lean `Nat`
-  it already is — nothing is converted on the Lean side — compares it against the array's size in
-  words, and treats an index too large to be a machine word (a Lean bignum) as past the end. No
-  index is scaled or converted before that comparison, so nothing can wrap, and the compiled read
-  needs no test of its own. `Test/Wrap.lean` checks this in the logic and in the compiled program,
-  and `c/verify/harness.c` has two CBMC harnesses for it, one for a scalar index and one for a
-  bignum.
+**What the quotient costs.** `Array.getD` of an address inside the array is a bounds check and a
+load. A write inside the array is a bounds check and a store in place; at the end of the array it
+is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not unboxed: a value
+is a tagged word, and replacing one is a test of the old value for a reference count, which is
+nothing for a scalar.
 
-Also trusted, as for any Lean program: the kernel, the compiler, the runtime, and `c/mem.c`, whose
-read and write CBMC checks against what the five primitives need of them (see below). On the Lean
-side they are `opaque` declarations in `Bytestore/Mem.lean`, with no body: no proof sees them.
-`abortOutOfMemory` is an `@[extern]` declaration trusted to abort the process and nothing else; it
-asks for `Nonempty α` rather than `Inhabited α`, because the call never returns and requiring a
-value would mean every type an abort can occur in needs a public way to produce an arbitrary one.
-`Test/AbortCheck.lean` spawns itself to check that both aborts really stop the process.
-
-### Sealing the memory
-
-`Mem` is a structure whose one field is a `Sealed (Nat → Nat)` (`Bytestore/Sealed.lean`): a
-predicate that holds of the function alone, the proof that it does, and a `Squash` of an opaque
-type. A private constructor is not enough, because Lean generates a public `casesOn`: with the
-function as a plain field, this is accepted —
-
-```lean
-def peek (m : Mem) : Nat := Mem.casesOn (motive := fun _ => Nat) m (fun f => f 0)
-theorem peek_eq : peek (Mem.empty.write 0 7) = 7 := rfl   -- checks
-#eval peek (Mem.empty.write 0 7)                          -- prints 0
-```
-
-— a proof and a program disagreeing about one expression, because the compiled code reads the
-array of words as a closure. Through a `Sealed`, eliminating a `Mem` yields a predicate and a proof,
-which the compiler erases, and a `Squash`, which only a function into a subsingleton can consume;
-reading the function is `Sealed.val`, which goes through `Classical.choose` and is noncomputable.
-The `Squash` of an opaque type is also what makes the compiler represent a `Mem` as a
-reference-counted object rather than a scalar.
-
-**This is the only place a seal is needed.** A store is a transparent record of tables of `Mem`s:
-taking one apart gives memories whose words can only be read through the five primitives, where the
-logic and the run time agree.
-
-Because of the seal, the laws depend on `Classical.choice`, with `propext` and `Quot.sound`.
-
-### What the seal relies on
-
-The seal is not a feature of Lean but a use of four of its behaviours, and a Lean upgrade can
-change any of them without a word: the code keeps compiling, and a program and the logic quietly
-disagree again. So each behaviour has a test in `Test/Sealed.lean` that `lake build` checks, and an
-upgrade that changes one fails the build at the test that names it:
-
-| behaviour | what it gives the seal | test |
-|---|---|---|
-| **private** constructors and fields are out of reach in other files | no other file builds a `Mem` or a `Sealed`, or reads their fields by name | `#guard_msgs` on `Mem.mk`, `m.sealed`, `Sealed.mk`, `s.pred` |
-| **elimination**: the compiler erases propositions and proofs, an `∃` eliminates only into `Prop`, and a `Squash` only into a subsingleton, over an `opaque` type | `Mem.casesOn` and `Sealed.casesOn` are public, and yield nothing a program can use | `#guard_msgs` on `peek`, deciding the predicate, taking the witness of the `∃`, lifting the handle into `Nat` |
-| **noncomputable**: code that uses `Classical.choose` is rejected by the compiler | `Sealed.val` reads the value in the logic only | `#guard_msgs` on `s.val` and `u.choose` in a compiled `def` |
-| **representation**: a structure with one relevant field is compiled as that field, and a `Squash` of an `opaque` type is kept as an object | at run time a `Mem` is the pointer to its words, which `unsafeCast` relies on | the compiled IR of a write and a read, locked by `#guard_msgs`; `native_decide` reads across many writes and many growths of the array |
-
-The errors are the exact text Lean prints, and the IR is the exact output of the compiler, so the
-tests also fail when only the wording or the code layout changes. Then read the new output, check
-the behaviour in the table still holds, and update the expected text.
-
-Lean's own mechanism for a type whose run-time form differs from its logical one is not available
-to a library: the compiler's special treatment of `Array`, `Thunk`, `Nat` and the rest comes from
-the fixed list `builtinRuntimeTypes` in `Lean/Compiler/LCNF/Util.lean`, which a user's type cannot
-join. Hence a structure, `unsafeCast` in `implemented_by` wrappers, and the tests above.
+Making `read` and `readU64` `@[inline]` saves 3.5% of the instructions of `gen` (5.71·10⁹ against
+5.91·10⁹) and makes `lincheck` fail: the `own` variant's bump then copies the array on every
+write — its ratio goes from 2.0 to 3.8 — because the inlined read changes which reference the
+compiler keeps alive across the write. `put` is inlined, `read` and `write` are not, and
+`lincheck` is the test that notices if that changes.
 
 ## Layout
 
 ```
 bytestore/
-├── c/
-│   ├── mem.c                  the word array: read, write, growth, and the capacity abort
-│   └── verify/                CBMC harnesses and the sanitizer test for mem.c
 ├── Bytestore.lean
 ├── Bytestore/
-│   ├── Sealed.lean            the seal: a predicate, its proof, and a Squash
-│   ├── Mem.lean               the opaque declarations of c/mem.c: Words and its functions
 │   ├── Bits.lean              arithmetic lemmas
 │   ├── Codec.lean             encoding a field value as words
 │   ├── Schema/
@@ -134,7 +77,7 @@ bytestore/
 │   │   ├── Macro.lean         a field's width, and how a slot is laid out
 │   │   └── Syntax.lean        the `slot_schema` command
 │   └── MemPrim/
-│       ├── Mem.lean           the five trusted primitives and their laws
+│       ├── Mem.lean           the memory: five primitives and their laws
 │       ├── Bits.lean          the header word and how a pointer is packed
 │       ├── Store.lean         the slot map: every operation, written once
 │       ├── Spec.lean          its invariant, its laws, and MemMap
@@ -241,8 +184,8 @@ bits 20 up   the kind number, or, while the slot is dead, the free list's link: 
 **The top field is unbounded in the logic, and that is what makes every law unconditional.**
 Nothing in the laws says a store holds fewer than so many slots: a link grows as a `Nat` and the
 arithmetic stays exact. At run time a store that had handed out `2^43` slots would push a header
-word to `2^63`, where `Mem.write` aborts — `64 TiB` of headers away, so that is the out-of-memory
-abort and nothing else.
+word to `2^63`, where it stops being a tagged scalar in the array and is stored as a big number —
+`64 TiB` of headers away.
 
 The free list lives in the dead headers themselves, so freeing and reusing a slot allocates
 nothing, and a header is odd exactly when the slot is live, which is all the liveness test reads.
@@ -368,31 +311,13 @@ def sumEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → UInt
 A `LivePtr` belongs to one store value: code that writes in a loop moves it with `afterSet` and
 friends, which is free at run time but shows in the source.
 
-## 64-bit memory access
+## The array under a memory
 
-A memory is a Lean scalar array with 8-byte elements, and `c/mem.c` reads and writes its elements
-as `uint64_t`, the way `lean.h` reads a `FloatArray` as `double`: word `i` is element `i`, with no
-bytes to assemble. `c/mem.c` holds the three functions the primitives call — the empty array, a
-read, a write — and the out-of-memory abort; `Bytestore/Mem.lean` declares them `opaque`, so the
-logic knows nothing about them, and `MemPrim/Mem.lean` states what they are trusted to compute.
-
-A scalar array is the carrier because it is what the runtime already knows how to share, copy and
-free, and `lean_sarray_ensure_exclusive` gives the in-place write when the array is not shared,
-exactly as for `FloatArray.uset`.
-
-CBMC verifies the read and the write for every input up to a bound:
-
-```
-cbmc --bounds-check --pointer-check --conversion-check --unsigned-overflow-check \
-     --unwind 30 -I c/verify/stub --function verify_write c/verify/harness.c
-```
-
-and `c/verify/santest.c` runs them over the indices around the array bounds and across a growth
-under UBSan and ASan.
-
-A write past the end grows the array to reach it and zeroes only the new words. When the capacity
-is exceeded the array moves to one of at least twice the capacity (and at least 512 words), and the
-rest of that capacity is left untouched, so a program faults in only the memory it uses.
+A memory is an `Array Nat`: word `i` is element `i`, and a `Nat` below `2^63` is stored in the
+element itself as a tagged scalar, so a field is eight bytes and a read of it allocates nothing.
+`Array.set` writes in place when the array has one reference, and `Array.push` grows it with
+doubling capacity, so a run of writes at consecutive new addresses is amortised constant time.
+There is no C and no `unsafe` in the library.
 
 ## Testing
 
@@ -413,10 +338,9 @@ The store and the models pack a pointer differently — the models have no 19-bi
 each side keeps its own pointers, and the tests hash what a pointer *leads to* (whether a field is
 empty, the label of the object a pointer names) rather than its value.
 
-Run them with `LEAN_ABORT_ON_NONLINEAR=1`: the word arrays are marked linear when they
-grow, so a write that copies one instead of updating it in place aborts rather than quietly costing a
-copy. That is the check that found the one soundness-relevant bug of the memory layer, a write loop
-whose memory argument the compiler passed *borrowed* because the caller still held it.
+`LEAN_ABORT_ON_NONLINEAR=1` has no effect on these arrays: it aborts on a copy of an array the
+runtime marked linear, and only the old C memory marked its arrays. A silent copy now shows only as
+`lincheck` going quadratic.
 
 A branch between taking a store's record apart and writing it holds a second reference to the
 memories, and then every write copies them; that is the shape the check is there to catch, and why

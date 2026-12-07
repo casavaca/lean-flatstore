@@ -33,8 +33,8 @@ variable {S : Type} [Ops S]
 /-- One step of the sequence.
 
 The record is destructured first, so that the store is held by a local and not by the record while
-it is written: otherwise every write copies it. Running the test with `LEAN_ABORT_ON_NONLINEAR=1`
-fails if that ever happens again.
+it is written: otherwise every write copies it. `lincheck` is what notices if that happens again —
+the copy is silent, and shows only as the ring workload going quadratic.
 -/
 def step : Run S → UInt64 → Run S
   | ⟨s, nodes, freed, obs⟩, rnd =>
