@@ -206,8 +206,8 @@ class OwnSchema (K : Type) extends Schema K where
 
 open OwnSchema
 
-/-- An own field's word is a word of the slot, and a slot is at most `65536` words. -/
-theorem oindex_lt' {K : Type} [OwnSchema K] {k : K} (o : Own k) : oindex o < 65536 := by
+/-- An own field's word is a word of the slot, and a slot is at most `2^16` words. -/
+theorem oindex_lt' {K : Type} [OwnSchema K] {k : K} (o : Own k) : oindex o < 2 ^ 16 := by
   have := oindex_lt o
   have := slotWidth_lt k
   omega

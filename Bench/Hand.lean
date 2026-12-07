@@ -23,7 +23,7 @@ structure Hand where
   match h with
   | ⟨hdr, fld, next⟩ =>
     let g : UInt64 := (hdr.read next.toNat >>> 32) + 1
-    ((next <<< 20) ||| g, ⟨hdr.write next (1 + 2 * kd + g * 4294967296), fld, next + 1⟩)
+    ((next <<< 20) ||| g, ⟨hdr.write next (1 + 2 * kd + g * 2 ^ 32), fld, next + 1⟩)
 
 @[inline] def Hand.rd (h : Hand) (r : UInt64) (j : UInt64) : UInt64 :=
   h.fld.read (Hand.off r j).toNat

@@ -24,31 +24,31 @@ open Bytestore
 Without the address test this read answered `7` in the compiled program and `0` in the logic.
 -/
 
-example : (Mem.empty.write 0 7).read 2305843009213693952 = 0 := by
+example : (Mem.empty.write 0 7).read (2 ^ 61) = 0 := by
   rw [Mem.read_write]
   simp
 
-example : (Mem.empty.write 0 7).read 2305843009213693952 = 0 := by native_decide
+example : (Mem.empty.write 0 7).read (2 ^ 61) = 0 := by native_decide
 
-example : (Mem.empty.write 0 7).readU64 2305843009213693952 = 0 := by native_decide
+example : (Mem.empty.write 0 7).readU64 (2 ^ 61) = 0 := by native_decide
 
 /-! ## `2 ^ 64`: where a conversion would truncate -/
 
-example : (Mem.empty.write 0 7).read 18446744073709551616 = 0 := by
+example : (Mem.empty.write 0 7).read (2 ^ 64) = 0 := by
   rw [Mem.read_write]
   simp
 
-example : (Mem.empty.write 0 7).read 18446744073709551616 = 0 := by native_decide
+example : (Mem.empty.write 0 7).read (2 ^ 64) = 0 := by native_decide
 
 /-! ## Around the limit itself -/
 
-example : (Mem.empty.write 0 7).read 8796093022208 = 0 := by native_decide
+example : (Mem.empty.write 0 7).read (2 ^ 43) = 0 := by native_decide
 
 /-- Just below the limit: still a real address, and nothing was written there. -/
-example : (Mem.empty.write 0 7).read 8796093022207 = 0 := by native_decide
+example : (Mem.empty.write 0 7).read (2 ^ 43 - 1) = 0 := by native_decide
 
 /-- A word written just below the limit reads back — the limit is not a hole in the memory. -/
-example : ((Mem.empty.write 8796093022207 5).read 8796093022207) = 5 := by
+example : ((Mem.empty.write (2 ^ 43 - 1) 5).read (2 ^ 43 - 1)) = 5 := by
   rw [Mem.read_write]
   simp
 

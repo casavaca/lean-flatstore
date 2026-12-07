@@ -141,7 +141,7 @@ shared with the old model while they are written.
 -/
 
 /-- The field word `j` of the slot of the model's object `r`. A slot is at most `2^16` words. -/
-@[inline] def off (r j : Nat) : Nat := slotOf r * 65536 + j
+@[inline] def off (r j : Nat) : Nat := slotOf r * 2 ^ 16 + j
 
 /-- Whether the model's object `r` is alive with kind number `kd`. -/
 @[inline] def aliveRaw (m : Model K) (kd r : Nat) : Bool :=
@@ -442,7 +442,7 @@ theorem index_add_le {k : K} (f : Field k) (i : Nat) (hi : i ≤ (codec f).words
     index f + i ≤ slotWidth k := by
   have := index_fit f; omega
 
-theorem index_add_lt {k : K} (f : Field k) (i : Fin (codec f).words) : index f + i < 65536 := by
+theorem index_add_lt {k : K} (f : Field k) (i : Fin (codec f).words) : index f + i < 2 ^ 16 := by
   have := index_fit f; have := slotWidth_lt k; omega
 
 /-- Two words of two fields of one object coincide only if they are the same word of the same
@@ -453,7 +453,7 @@ theorem word_eq {k : K} {f g : Field k} {i j : Nat} (hi : i < (codec f).words)
   · subst hfg; exact ⟨rfl, by omega⟩
   · rcases index_disj hfg with e | e <;> omega
 
-theorem off_inj {r r' j j' : Nat} (hj : j < 65536) (hj' : j' < 65536)
+theorem off_inj {r r' j j' : Nat} (hj : j < 2 ^ 16) (hj' : j' < 2 ^ 16)
     (h : off r j = off r' j') : slotOf r = slotOf r' ∧ j = j' := by
   unfold off at h; omega
 
@@ -539,7 +539,7 @@ theorem claim_spec (m : Model K) (k : K) :
   cases hcl : ListMem.get fl (cls k) with
   | cons g rest =>
     have hg := I.free_ok (cls k) g (by rw [hcl]; exact List.mem_cons_self)
-    have hgen : genH (hdr.read g) + 1 < 1048576 := by
+    have hgen : genH (hdr.read g) + 1 < 2 ^ 20 := by
       have := hg.2.2.2; unfold maxGen at this; omega
     simp only [claim, hcl, List.head!, List.tail, reduceCtorEq, dite_false]
     have hs := slotOf_mkRaw g hgen
@@ -573,7 +573,7 @@ theorem claim_spec (m : Model K) (k : K) :
     have hgd : (next.read (cls k) * 32 + cls k) / 32 = next.read (cls k) := by omega
     have h0 : hdr.read (next.read (cls k) * 32 + cls k) = 0 := by
       apply I.above; rw [hgz, hgd]; omega
-    have hgen : genH (hdr.read (next.read (cls k) * 32 + cls k)) + 1 < 1048576 := by
+    have hgen : genH (hdr.read (next.read (cls k) * 32 + cls k)) + 1 < 2 ^ 20 := by
       rw [h0]; decide
     simp only [claim, hcl, dite_true]
     have hs := slotOf_mkRaw (next.read (cls k) * 32 + cls k) hgen

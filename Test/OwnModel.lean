@@ -104,7 +104,7 @@ theorem slot_ne_claim (m : Model K) (k : K) {k' : K} (x : Ptr k') (hx : m.alive 
 
 /-- `alloc` writes only the new slot's words. -/
 theorem alloc_fld_other (m : Model K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (x : Ptr k')
-    (hx : m.alive x = true) {j : Nat} (hj : j < 65536) :
+    (hx : m.alive x = true) {j : Nat} (hj : j < 2 ^ 16) :
     (m.alloc k init).2.fld.read (off (gr x) j) = m.fld.read (off (gr x) j) := by
   have hs := slot_ne_claim m k x hx
   simp only [alloc]

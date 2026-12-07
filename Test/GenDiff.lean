@@ -108,7 +108,7 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
     | 4 => s := GK.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.edge) GK.EdgeField.next ⟨rm⟩
     | 5 => s := GK.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.edge) GK.EdgeField.dst ⟨rm⟩
     | 6 =>
-      if (rnd / 65536).toNat % 2 == 0 then
+      if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
         s := GK.node.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.node)
       else
         s := GK.edge.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.edge)

@@ -36,7 +36,7 @@ instance : Schema K1 where
 
 def main (args : List String) : IO Unit := do
   let n := 2000000
-  let base : UInt64 := if args.head? == some "big" then 0x8000000000000000 else 0
+  let base : UInt64 := if args.head? == some "big" then 2 ^ 63 else 0
   for _ in [:3] do
     let t0 ← IO.monoNanosNow
     let s := build n base

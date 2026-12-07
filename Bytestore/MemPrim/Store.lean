@@ -57,12 +57,13 @@ runs, so the memories inside it are not shared and the write is in place. -/
 /-- The header word a live slot of kind number `kd` at the generation of `r` holds.
 
 Built in one machine word and converted once, which is what `hdrAt_eq` says. Both parts fit a
-word whatever `r` is: `% 524288` bounds the generation, and the kind number is below `2^31` — the
+word whatever `r` is: `% 2 ^ 19` bounds the generation, and the kind number is below `2^31` — the
 bound every schema proves as `kindIdx_lt` — which the guard tests. The guard is written as a shift
-against a small literal because a `Nat` literal of `2^31` or more is not a tagged constant but a
+against a small power because a `Nat` constant of `2^31` or more is not a tagged constant but a
 heap value with a once-check, which would cost more than it saves. -/
 @[inline] def hdrAt (kd r : Nat) : Nat :=
-  if kd >>> 20 < 2048 then (1 + 2 * (r.toUInt64 % 524288) + kd.toUInt64 * 1048576).toNat
+  if kd >>> 20 < 2 ^ 11 then
+    (1 + 2 * (r.toUInt64 % (2 ^ 19 : Nat).toUInt64) + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64).toNat
   else mkHdr kd (genOf r)
 
 theorem hdrAt_eq (kd r : Nat) : hdrAt kd r = mkHdr kd (genOf r) := by
@@ -70,7 +71,7 @@ theorem hdrAt_eq (kd r : Nat) : hdrAt kd r = mkHdr kd (genOf r) := by
   split
   case isFalse => rfl
   case isTrue h =>
-    have hkd : kd < 2147483648 := by omega
+    have hkd : kd < 2 ^ 31 := by omega
     simp only [genOf_eq]; unfold mkHdr
     u64_omega
 
@@ -222,10 +223,10 @@ theorem fit_of_index {base w : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ 
 The word is built in registers and stored with `writeU64`, which is `write` of its `Nat` — so
 this is `write i (mkHdr kd g)`, as `writeHdr_eq` says. Both parts fit a word: a kind number is
 below `2^31` (`kindIdx_lt`) and a generation at most `maxGen`, and the guards test exactly that,
-written as shifts against small literals. -/
+written as shifts against small powers. -/
 @[inline] def writeHdr (m : Mem) (i kd g : Nat) : Mem :=
-  if kd >>> 20 < 2048 && g >>> 10 < 512 then
-    m.writeU64 i (1 + 2 * g.toUInt64 + kd.toUInt64 * 1048576)
+  if kd >>> 20 < 2 ^ 11 && g >>> 10 < 2 ^ 9 then
+    m.writeU64 i (1 + 2 * g.toUInt64 + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64)
   else m.write i (mkHdr kd g)
 
 theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mkHdr kd g) := by
@@ -234,11 +235,11 @@ theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mk
   case isFalse => rfl
   case isTrue h =>
     obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp h
-    have hkd : kd < 2147483648 := by
+    have hkd : kd < 2 ^ 31 := by
       have := of_decide_eq_true h1
       simp only [Nat.shiftRight_eq_div_pow] at this
       omega
-    have hg : g < 524288 := by
+    have hg : g < 2 ^ 19 := by
       have := of_decide_eq_true h2
       simp only [Nat.shiftRight_eq_div_pow] at this
       omega
@@ -250,7 +251,8 @@ theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mk
 `mkRawFast_eq` says: a slot number is below `2^44` before the memory runs out, and a generation is
 at most `maxGen`. -/
 @[inline] def mkRawFast (s g : Nat) : Nat :=
-  if s >>> 22 < 4194304 && g >>> 10 < 512 then (s.toUInt64 * 524288 + g.toUInt64).toNat
+  if s >>> 22 < 2 ^ 22 && g >>> 10 < 2 ^ 9 then
+    (s.toUInt64 * (2 ^ 19 : Nat).toUInt64 + g.toUInt64).toNat
   else mkRaw s g
 
 theorem mkRawFast_eq (s g : Nat) : mkRawFast s g = mkRaw s g := by
@@ -259,11 +261,11 @@ theorem mkRawFast_eq (s g : Nat) : mkRawFast s g = mkRaw s g := by
   case isFalse => rfl
   case isTrue h =>
     obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp h
-    have hs : s < 17592186044416 := by
+    have hs : s < 2 ^ 44 := by
       have := of_decide_eq_true h1
       simp only [Nat.shiftRight_eq_div_pow] at this
       omega
-    have hg : g < 524288 := by
+    have hg : g < 2 ^ 19 := by
       have := of_decide_eq_true h2
       simp only [Nat.shiftRight_eq_div_pow] at this
       omega

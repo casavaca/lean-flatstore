@@ -21,10 +21,10 @@ namespace AbortCheck
 open Bytestore
 
 /-- One word past the largest address a memory may have. -/
-def pastTheLimit : Nat := 8796093022208
+def pastTheLimit : Nat := 2 ^ 43
 
 /-- A value that no longer fits a word. -/
-def tooWide : Nat := 9223372036854775808
+def tooWide : Nat := 2 ^ 63
 
 def child (which : String) : IO Unit := do
   let m :=

@@ -26,13 +26,13 @@ namespace Bytestore
 namespace MemPrim
 
 /-- The largest generation a slot can reach. A slot that frees at this generation is retired. -/
-def maxGen : Nat := 524287
+def maxGen : Nat := 2 ^ 19 - 1
 
 /-- The header of a live slot of kind number `kd` at generation `g`. -/
-@[inline] def mkHdr (kd g : Nat) : Nat := 1 + 2 * g + kd * 1048576
+@[inline] def mkHdr (kd g : Nat) : Nat := 1 + 2 * g + kd * 2 ^ 20
 
 /-- The header of a dead slot at generation `g` whose free list link is `l` (`0` at the end). -/
-@[inline] def deadHdr (l g : Nat) : Nat := 2 * g + l * 1048576
+@[inline] def deadHdr (l g : Nat) : Nat := 2 * g + l * 2 ^ 20
 
 /-- Whether a header says the slot holds an object. The bit is below bit 64, so the word form is
 the `Nat` one for every header (`hdrAlive_eq`). -/
@@ -40,10 +40,10 @@ the `Nat` one for every header (`hdrAlive_eq`). -/
 
 theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h % 2 == 1) := by
   unfold hdrAlive
-  have hmod : h.toUInt64.toNat = h % 18446744073709551616 := by u64_omega
+  have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
   have hval : (h.toUInt64 % 2).toNat = h % 2 := by
     rw [UInt64.toNat_mod, hmod]
-    show h % 18446744073709551616 % 2 = h % 2
+    show h % 2 ^ 64 % 2 = h % 2
     omega
   by_cases hp : h % 2 = 1
   · have : h.toUInt64 % 2 = 1 := by
@@ -59,38 +59,38 @@ theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h % 2 == 1) := by
     rw [beq_eq_false_iff_ne.mpr hne, beq_eq_false_iff_ne.mpr hp]
 
 /-- The kind number in a live header. -/
-@[inline] def kindOf (h : Nat) : Nat := h / 1048576
+@[inline] def kindOf (h : Nat) : Nat := h / 2 ^ 20
 
 /-- The link in a dead header. -/
-@[inline] def linkOf (h : Nat) : Nat := h / 1048576
+@[inline] def linkOf (h : Nat) : Nat := h / 2 ^ 20
 
 /-- The generation in a header.
 
 The bits it takes are below bit 64, so they are the same bits of the word — which is what makes
 the word form equal to the `Nat` one for **every** header, with no bound to test:
 `genOfH_eq` says so. -/
-@[inline] def genOfH (h : Nat) : Nat := (h.toUInt64 / 2 % 524288).toNat
+@[inline] def genOfH (h : Nat) : Nat := (h.toUInt64 / 2 % (2 ^ 19 : Nat).toUInt64).toNat
 
-theorem genOfH_eq (h : Nat) : genOfH h = h / 2 % 524288 := by
+theorem genOfH_eq (h : Nat) : genOfH h = h / 2 % 2 ^ 19 := by
   unfold genOfH
-  have hmod : h.toUInt64.toNat = h % 18446744073709551616 := by u64_omega
+  have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
   rw [UInt64.toNat_mod, UInt64.toNat_div, hmod]
-  have : h % 18446744073709551616 / 2 % 524288 = h / 2 % 524288 := by omega
+  have : h % 2 ^ 64 / 2 % 2 ^ 19 = h / 2 % 2 ^ 19 := by omega
   simpa using this
 
 /-- The pointer of slot `s` at generation `g`. -/
-@[inline] def mkRaw (s g : Nat) : Nat := s * 524288 + g
+@[inline] def mkRaw (s g : Nat) : Nat := s * 2 ^ 19 + g
 
 /-- The slot a pointer names. -/
-@[inline] def slotOf (r : Nat) : Nat := r / 524288
+@[inline] def slotOf (r : Nat) : Nat := r / 2 ^ 19
 
 /-- The generation a pointer names. The bits are below bit 64, so the word form is the `Nat` one
 for every pointer (`genOf_eq`), however large it is. -/
-@[inline] def genOf (r : Nat) : Nat := (r.toUInt64 % 524288).toNat
+@[inline] def genOf (r : Nat) : Nat := (r.toUInt64 % (2 ^ 19 : Nat).toUInt64).toNat
 
-theorem genOf_eq (r : Nat) : genOf r = r % 524288 := by
+theorem genOf_eq (r : Nat) : genOf r = r % 2 ^ 19 := by
   unfold genOf
-  have hmod : r.toUInt64.toNat = r % 18446744073709551616 := by u64_omega
+  have hmod : r.toUInt64.toNat = r % 2 ^ 64 := by u64_omega
   rw [UInt64.toNat_mod, hmod]
   exact Nat.mod_mod_of_dvd r (by decide)
 

@@ -64,7 +64,7 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
   for _ in [:steps] do
     rnd := nextRand rnd
     let pick : Nat := if raws.isEmpty then 0 else (rnd / 7).toNat % raws.size
-    let pick2 : Nat := if raws.isEmpty then 0 else (rnd / 1048583).toNat % raws.size
+    let pick2 : Nat := if raws.isEmpty then 0 else (rnd / (2 ^ 20 + 7 : Nat).toUInt64).toNat % raws.size
     let r : Nat := raws[pick]?.getD 0
     let r2 : Nat := raws[pick2]?.getD 0
     let ur : Nat := uraws[pick]?.getD 0
@@ -109,7 +109,7 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       s := s'; u := u'
       ts := ts.push (if q.raw = 0 then 1 else 2); tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 8 =>
-      if (rnd / 65536).toNat % 2 == 0 then
+      if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
         s := OK.node.ofree s ⟨r⟩; u := u.free (⟨ur⟩ : Ptr OK.node)
       else
         s := OK.edge.ofree s ⟨r⟩; u := u.free (⟨ur⟩ : Ptr OK.edge)

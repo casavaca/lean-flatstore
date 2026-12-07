@@ -200,7 +200,7 @@ def step : Run S → UInt64 → Run S
       let s := Ops.set s (⟨r⟩ : Ptr Shape.pair) PairF.tag true
       ⟨s, raws, h, tr⟩
     | 6 =>
-      let s := match (rnd / 65536).toNat % 3 with
+      let s := match (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 3 with
         | 0 => Ops.free s (⟨r⟩ : Ptr Shape.tiny)
         | 1 => Ops.free s (⟨r⟩ : Ptr Shape.pair)
         | _ => Ops.free s (⟨r⟩ : Ptr Shape.big)
