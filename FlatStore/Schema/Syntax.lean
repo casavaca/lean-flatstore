@@ -75,6 +75,11 @@ resolves to `FlatStore.Ptr` inside the generated declarations. -/
 private def ptrTypeName (schema kind : Name) : Name :=
   Name.str schema kind.getString!.capitalize
 
+/-- The name of a kind's maybe-empty pointer type: `node` of schema `Graph` becomes `Graph.Node?`.
+It is what an own field reads as and what a `take` hands back, so it is a type a user writes. -/
+private def ptrQTypeName (schema kind : Name) : Name :=
+  Name.str schema (kind.getString!.capitalize ++ "?")
+
 /-- `setLabel` from `label`. -/
 private def setterName (field : Name) : Name :=
   Name.mkSimple ("set" ++ field.getString!.capitalize)
@@ -377,6 +382,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
   for spec in specs do
     elabCommand (← `(command| abbrev $(mkIdent (ptrTypeName schema spec.name)) :=
       Ptr $(mkIdent (kindCtorName schema spec.name))))
+    elabCommand (← `(command| abbrev $(mkIdent (ptrQTypeName schema spec.name)) :=
+      Ptr? $(mkIdent (kindCtorName schema spec.name))))
   -- `alive` and `owned` of every kind first: an own field of one kind names the other kind's
   -- liveness and ownership in the conditions of its `put`.
   for spec in specs do
@@ -402,19 +409,27 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     let aliveId := mkIdent (ns ++ `alive)
     -- `new`: the data fields in order, as named arguments; an own field starts empty.
     let newId := mkIdent (ns ++ `new)
-    let mut binders : Array (TSyntax ``Lean.Parser.Term.funBinder) := #[]
+    let mut binders :
+        Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
+      #[]
     let mut newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
     for f in spec.fields do
       let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-      binders := binders.push (←
-        `(Lean.Parser.Term.funBinder| ($(mkIdent f.name):ident : $tyStx)))
+      -- A declaration's binder, built rather than quoted: `($x : $T)` in a quotation where
+      -- declaration binders go would parse as a type ascription, as in `newInto` below.
+      binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+        #[mkAtom "(", mkNullNode #[mkIdent f.name],
+          mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[], mkAtom ")"]⟩
       newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr|
         | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
     let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
+    -- The result type is written out rather than inferred: an inferred one is the type `allocW`
+    -- gives, where the store and the handle have been unfolded to `OwnMap Graph.Kind` and
+    -- `Ptr Graph.Kind.node`, and that is what `#check` and the error messages would then show.
     elabCommand (← `(command|
-      @[own_facts, inline] def $newId := fun (s : $storeId) $binders* =>
-        (s.allocW $kindId $wrStx $pfStx :
-          _root_.FlatStore.Alloced $ptrId $storeId)))
+      @[own_facts, inline] def $newId (s : $storeId) $binders* :
+          _root_.FlatStore.Alloced $ptrId $storeId :=
+        s.allocW $kindId $wrStx $pfStx))
     let freeId := mkIdent (ns ++ `free)
     let ownedId := mkIdent (ns ++ `owned)
     if owning then
@@ -472,6 +487,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let ownPat := mkIdent (oid ++ o.name)
       let tgtKindId := mkIdent (kindCtorName schema o.target)
       let tgtPtrId := mkIdent (ptrTypeName schema o.target)
+      let tgtPtrQId := mkIdent (ptrQTypeName schema o.target)
       let getId := mkIdent (ns ++ o.name)
       let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
       let putId := mkIdent (ns ++ Name.mkSimple ("put" ++ o.name.getString!.capitalize))
@@ -481,10 +497,10 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let tgtOwnedId := mkIdent (tgtNs ++ `owned)
       elabCommand (← `(command|
         @[own_facts, reducible, inline] def $getId (s : $storeId) (p : $ptrId) :
-            Ptr? $tgtKindId := s.child p $ownPat))
+            $tgtPtrQId := s.child p $ownPat))
       elabCommand (← `(command|
         @[own_facts, inline] def $uId (s : $storeId) (p : $ptrId)
-            (h : $aliveId s p := by own_tactic) : Ptr? $tgtKindId := s.childA p $ownPat h))
+            (h : $aliveId s p := by own_tactic) : $tgtPtrQId := s.childA p $ownPat h))
       -- `put` in its three forms: the conditions as proofs, as `none`, as a panic.
       elabCommand (← `(command|
         @[own_facts, inline] def $putId (s : $storeId) (p : $ptrId) (c : $tgtPtrId)
@@ -501,17 +517,17 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       elabCommand (← `(command|
         @[own_facts, inline] def $takeId (s : $storeId) (p : $ptrId)
             (h : $aliveId s p := by own_tactic) :
-            _root_.FlatStore.Taken (Ptr? $tgtKindId) $storeId :=
+            _root_.FlatStore.Taken $tgtPtrQId $storeId :=
           s.take p $ownPat h))
       elabCommand (← `(command|
         @[inline] def $(mkIdent (takeId.getId.getString! ++ "?" |> Name.mkSimple |> (ns ++ ·)))
             (s : $storeId) (p : $ptrId) :
-            Option (_root_.FlatStore.Taken (Ptr? $tgtKindId) $storeId) :=
+            Option (_root_.FlatStore.Taken $tgtPtrQId $storeId) :=
           s.take? p $ownPat))
       elabCommand (← `(command|
         @[inline] def $(mkIdent (takeId.getId.getString! ++ "!" |> Name.mkSimple |> (ns ++ ·)))
             (s : $storeId) (p : $ptrId) :
-            _root_.FlatStore.Taken (Ptr? $tgtKindId) $storeId := s.take! p $ownPat))
+            _root_.FlatStore.Taken $tgtPtrQId $storeId := s.take! p $ownPat))
       -- Allocate straight into the field: the target kind's `new`, and the `put` with nothing
       -- in between, so a chain of own fields is built one operation per link.
       let some ti := specs.findIdx? (·.name == o.target) | throwError "unknown kind"
