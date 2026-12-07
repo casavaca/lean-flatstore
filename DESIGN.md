@@ -325,6 +325,26 @@ element itself as a tagged scalar, so a field is eight bytes and a read of it al
 doubling capacity, so a run of writes at consecutive new addresses is amortised constant time.
 There is no C and no `unsafe` in the library.
 
+## Limits
+
+Where each dimension stops, and what happens past it. Compile-time limits stop the schema from
+building; run-time limits never give a wrong answer, at most a slower one.
+
+| Dimension | Limit | Past it |
+|---|---|---|
+| Fields of one kind | about 50–100 in practice | `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by `cases f <;> cases g`, which is `n²` goals. Measured with one kind of `n` `UInt32` fields at the default `maxHeartbeats`: 25 fields 10 s, 50 fields 25 s, 100 fields a heartbeat timeout after about 5 minutes. A larger `maxHeartbeats` buys a little; the growth stays quadratic. |
+| Kinds of one schema | quadratic in the same way | `slotWidth_cls` is `cases k <;> cases k'`; each pair is lighter than a field pair. Not measured. |
+| Words of one object | `49152` (class 30) | `classOf` searches up to class 30 and `slotWidth_lt` asks for less than `2^16`; a wider kind gets a width its fields do not fit, and `index_fit` fails when the schema is built. |
+| Kind numbers | below `2^31` | `kindIdx_lt`. |
+| Reuses of one slot | `maxGen = 2^19 - 1` generations | The slot is retired rather than freed, so a freed pointer stays dead; its words are not reused. |
+| Slots of one class | none in the logic | A pointer is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and becomes a Lean big number in a field: correct, slower. |
+| Field values | none in the logic | A word at or above `2^63` is a big number in the array. `encbench` measures a `UInt64` field with its top bit set at 6× the time of one below `2^63`. |
+| Memory | the machine's | As for any Lean `Array`. |
+
+The fields-per-kind limit is the one a user meets. Its fix is to state `index` as a prefix sum of
+the field widths in declaration order and prove disjointness once from that, so the macro's
+per-schema obligation is linear.
+
 ## Testing
 
 The models the tests compare against live under `Test/`, because that is all they are for:
