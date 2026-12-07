@@ -1,0 +1,162 @@
+# bytestore design
+
+bytestore is a Lean library of mutable data structures whose contents live in flat arrays of 64-bit words.
+User code is pure: it passes a store value in and gets a new one back, the way it would use
+`Std.HashMap`. The store is updated in place because user code holds the only reference to it.
+
+**There is one definition of each operation.** The slot map is written once, as ordinary Lean, over
+a memory of unbounded naturals; its laws are proved about that definition; and the same definition
+is what runs, because the memory underneath it is a growable array at run time. Nothing is
+written twice and nothing has to be shown to agree with anything.
+
+This file is what every structure shares: the memory, what is trusted, codecs, testing and the
+layout of the source. The slot map itself is [`slotmap/design.md`](slotmap/design.md).
+
+## What is trusted
+
+**Nothing beyond Lean itself.** A `Mem` is an `Array Nat` taken up to what it reads: in the logic a
+`Quotient` by "every address reads the same", and `read` and `write` are `Quotient.lift` of
+`Array.getD` and of a write that grows the array with zeros to reach the address. A `Quotient` is
+its representative at run time, so the compiled program is the same definition the laws are proved
+about, with no `unsafeCast`, no `@[implemented_by]`, no `@[extern]` and no C:
+
+```lean
+Mem.empty    : Mem
+Mem.read     : Mem → Nat → Nat
+Mem.write    : Mem → Nat → Nat → Mem
+Mem.readU64  : Mem → Nat → UInt64
+Mem.writeU64 : Mem → Nat → UInt64 → Mem
+```
+
+```lean
+empty.read i = 0
+(m.write i v).read j = if j = i then v else m.read j
+```
+
+Trusted as for any Lean program: the kernel, the compiler, the runtime. The laws depend on
+`propext`, `Classical.choice` and `Quot.sound` and on nothing else.
+
+**Values and addresses.** A `Nat` below `2^63` is stored in the array as a tagged scalar, eight
+bytes, with no allocation; one at or above it is a Lean big number, which is allocated. So no
+value is out of range, and `writeU64` of a word at or above `2^63` costs an allocation instead of
+being a word: measured on a field of such words, a write is 27× and a read back 32× the cost of
+one below `2^63`, which is the price of the limit being gone rather than an abort. A header word,
+a pointer and every address stay below `2^63`, so nothing else pays it. An address is bounded by
+the memory of the machine and by nothing else: a write far
+past the end grows the array with zeros and exhausts memory the way `Array.mkArray` does, and a
+read past the end answers `0` whatever the address, since `Array.getD` takes a `Nat`.
+`Test/Wrap.lean` checks that an address too large for a machine word reads `0`.
+
+**Why a program cannot tell two equal memories apart.** `Mem` is a `Quotient`, so a function out of
+it must come with a proof that it respects the relation, and a function that respects "every
+address reads the same" cannot depend on how long the array is or on what the unwritten tail
+holds. There is nothing to seal.
+
+**What the quotient costs.** `Array.getD` of an address inside the array is a bounds check and a
+load. A write inside the array is a bounds check and a store in place; at the end of the array it
+is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not unboxed: a value
+is a tagged word, and replacing one is a test of the old value for a reference count, which is
+nothing for a scalar.
+
+Making `read` and `readU64` `@[inline]` is what `lincheck` forbids. It would save about 3.5% of
+the instructions of `gen`, and the `own` variant's bump then copies the array on every write — its
+bump of 10⁵ nodes goes from 9 ms to 30 s — because the inlined read makes the caller hold a
+reference to the field memory across the write. `put`, `write` and `writeU64` are inlined, `read`
+and `readU64` are not, and `lincheck` is the test that notices if that changes.
+
+Inlining the write side saves 2.5% of the instructions of `gen` (4.08·10⁹ against 4.19·10⁹) for 4%
+more object code: a write that lands inside the array becomes a bounds compare and a store at the
+call site, and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory
+owned, so inlining it hands the caller no reference it did not already have, and every `lincheck`
+ratio stays at 2.0.
+
+## The array under a memory
+
+A memory is an `Array Nat`: word `i` is element `i`, and a `Nat` below `2^63` is stored in the
+element itself as a tagged scalar, so a field is eight bytes and a read of it allocates nothing.
+`Array.set` writes in place when the array has one reference, and `Array.push` grows it with
+doubling capacity, so a run of writes at consecutive new addresses is amortised constant time.
+There is no C and no `unsafe` in the library.
+
+## Codecs
+
+A field takes a fixed number of words, fixed where the schema is written. `Codec α n` says how an
+`α` fits in `n` words and proves the round trip, which makes it lossless: a type with more values
+than `n` words hold has no codec, so a field of such a type is rejected where it is declared, with
+a message that names the type. The library has codecs for `UInt8/16/32/64` and `Bool`, each one
+word, and its own for `Ptr k` and `PtrN k`, a pointer that may be absent. `n` belongs to the
+instance, so `get` and `set` of a field touch exactly its `n` words and a one-word field is one
+load or one store.
+
+A schema asks for a `FieldCodec`, which carries both the `Nat` words the store holds and the
+`UInt64` words a scalar field is read as, and the proof that they agree below `2^64`. Its
+constructor is private: the instances are the one derived from a user's `Codec` and the library's
+own for pointer types, whose single `Nat` word is unbounded because a pointer is. So a user cannot
+declare an encoding that round-trips in the logic while a word truncates it.
+
+## Testing
+
+The models the tests compare against live under `Test/`, because that is all they are for:
+`Test/Model.lean` and `Test/OwnModel.lean` are the slot map and the ownership layer written again,
+independently, over `Nat`-indexed hash maps. Nothing in the library imports them.
+
+| test | what it compares |
+|---|---|
+| `difftest` | a sequence of allocations, writes, reads and frees on `MemMap` and on the model |
+| `owndiff` | the same for the ownership operations |
+| `ownfuzz` | the ownership operations on arbitrary pointers: an object owning itself, a cycle of owners, freeing an owned object, taking from an empty field |
+| `shapetest` | kinds of different sizes, with fields of one, two and four words |
+| `gendiff`, `owngendiff` | the stores `slot_schema` generates, against the models |
+| `lincheck` | the ring workload at `n` and `2n`: a silent copy of a memory would show as `n^2` |
+
+The store and the models pack a pointer differently — the models have no 19-bit generation — so
+each side keeps its own pointers, and the tests hash what a pointer *leads to* (whether a field is
+empty, the label of the object a pointer names) rather than its value.
+
+`LEAN_ABORT_ON_NONLINEAR=1` has no effect on these arrays: it aborts on a copy of an array the
+runtime marked linear, and only the old C memory marked its arrays. A silent copy now shows only as
+`lincheck` going quadratic.
+
+A branch between taking a store's record apart and writing it holds a second reference to the
+memories, and then every write copies them; that is the shape the check is there to catch, and why
+the liveness test sits in `alive` rather than at each use of a word.
+
+**Linearity is checked at run time, not in the types.** A record that holds a store must be
+destructured before a write, or it keeps a second reference to the memory and every write copies
+it. The store's own operations are written that way; the `markLinear` check catches a regression
+only on a path the tests run. `lincheck` covers the rest of the shape: it times the ring workload
+at `n` and `2n` and fails if any variant's time grows threefold.
+
+## Layout
+
+```
+Bytestore/Codec.lean          Codec and the instances for the scalar types
+Bytestore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
+Bytestore/Schema/Macro.lean   a field's width, and how a slot is laid out
+Bytestore/Schema/Syntax.lean  the slot_schema command: the schema, the stores, the accessors
+Bytestore/MemPrim/Mem.lean    the memory: five primitives and their laws
+Bytestore/MemPrim/Bits.lean   the header word and how a pointer is packed
+Bytestore/MemPrim/Store.lean  the slot map: every operation, written once
+Bytestore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
+Bytestore/MemPrim/Own.lean    ownership: the operations, the invariant, OwnMap and LivePtr
+Test/Model.lean               the slot map written again, independently: what difftest compares to
+Test/OwnModel.lean            the same for ownership
+Test/Macro.lean               the graph schema written with slot_schema, plain and owning
+Test/Graph.lean               the same schema written by hand, a client proof, and the workload
+Test/OwnGraph.lean            the same graph with the edge list owned, and a pass that deletes an edge
+Test/DiffTest.lean            the differential test
+Test/OwnDiff.lean             the differential test for the ownership operations
+Test/OwnFuzz.lean             the ownership operations on arbitrary pointers
+Test/Shapes.lean              kinds of different sizes, with one-, two- and four-word fields
+Test/GenDiff.lean             the generated store against the model
+Test/OwnGenDiff.lean          the generated owning store against the ownership model
+Test/Wrap.lean                that an address too large for a word reads 0, not another word
+Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
+Bench/Hand.lean               the same workloads by hand on two `Array Nat`s, and words with no slots
+Bench/Bench.lean              the driver: one variant per process, timed per phase
+Bench/Linear.lean             lincheck: the ring at n and 2n, which a silent copy would make quadratic
+Bench/Wide.lean               widebench: a one-word kind and a sixteen-word kind, time and peak memory
+Bench/EncBench.lean           encbench: what a UInt64 field costs once its value reaches 2^63
+```
+
+`Store.lean` is 323 lines: the whole slot map. `Spec.lean` and `Own.lean` are its proofs.

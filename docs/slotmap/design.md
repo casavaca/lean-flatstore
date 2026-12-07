@@ -1,97 +1,8 @@
-# bytestore design
-
-bytestore is a Lean library of mutable data structures whose contents live in flat arrays of 64-bit words.
-User code is pure: it passes a store value in and gets a new one back, the way it would use
-`Std.HashMap`. The store is updated in place because user code holds the only reference to it.
+# The slot map
 
 The first structure is a **slot map**: the store hands out a key when an object is allocated, and
-the key leads directly to the object's slot. Later structures (a hash table with user keys, a
-B-tree) reuse the same memory and schema layers.
-
-**There is one definition of each operation.** The slot map is written once, as ordinary Lean, over
-a memory of unbounded naturals; its laws are proved about that definition; and the same definition
-is what runs, because the memory underneath it is a growable array at run time. Nothing is
-written twice and nothing has to be shown to agree with anything.
-
-## What is trusted
-
-**Nothing beyond Lean itself.** A `Mem` is an `Array Nat` taken up to what it reads: in the logic a
-`Quotient` by "every address reads the same", and `read` and `write` are `Quotient.lift` of
-`Array.getD` and of a write that grows the array with zeros to reach the address. A `Quotient` is
-its representative at run time, so the compiled program is the same definition the laws are proved
-about, with no `unsafeCast`, no `@[implemented_by]`, no `@[extern]` and no C:
-
-```lean
-Mem.empty    : Mem
-Mem.read     : Mem → Nat → Nat
-Mem.write    : Mem → Nat → Nat → Mem
-Mem.readU64  : Mem → Nat → UInt64
-Mem.writeU64 : Mem → Nat → UInt64 → Mem
-```
-
-```lean
-empty.read i = 0
-(m.write i v).read j = if j = i then v else m.read j
-```
-
-Trusted as for any Lean program: the kernel, the compiler, the runtime. The laws depend on
-`propext`, `Classical.choice` and `Quot.sound` and on nothing else.
-
-**Values and addresses.** A `Nat` below `2^63` is stored in the array as a tagged scalar, eight
-bytes, with no allocation; one at or above it is a Lean big number, which is allocated. So no
-value is out of range, and `writeU64` of a word at or above `2^63` costs an allocation instead of
-being a word: measured on a field of such words, a write is 27× and a read back 32× the cost of
-one below `2^63`, which is the price of the limit being gone rather than an abort. A header word,
-a pointer and every address stay below `2^63`, so nothing else pays it. An address is bounded by
-the memory of the machine and by nothing else: a write far
-past the end grows the array with zeros and exhausts memory the way `Array.mkArray` does, and a
-read past the end answers `0` whatever the address, since `Array.getD` takes a `Nat`.
-
-**Why a program cannot tell two equal memories apart.** `Mem` is a `Quotient`, so a function out of
-it must come with a proof that it respects the relation, and a function that respects "every
-address reads the same" cannot depend on how long the array is or on what the unwritten tail
-holds. There is nothing to seal.
-
-**What the quotient costs.** `Array.getD` of an address inside the array is a bounds check and a
-load. A write inside the array is a bounds check and a store in place; at the end of the array it
-is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not unboxed: a value
-is a tagged word, and replacing one is a test of the old value for a reference count, which is
-nothing for a scalar.
-
-Making `read` and `readU64` `@[inline]` is what `lincheck` forbids. It would save about 3.5% of
-the instructions of `gen`, and the `own` variant's bump then copies the array on every write — its
-bump of 10⁵ nodes goes from 9 ms to 30 s — because the inlined read makes the caller hold a
-reference to the field memory across the write. `put`, `write` and `writeU64` are inlined, `read`
-and `readU64` are not, and `lincheck` is the test that notices if that changes.
-
-Inlining the write side saves 2.5% of the instructions of `gen` (4.08·10⁹ against 4.19·10⁹) for 4%
-more object code: a write that lands inside the array becomes a bounds compare and a store at the
-call site, and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory
-owned, so inlining it hands the caller no reference it did not already have, and every `lincheck`
-ratio stays at 2.0.
-
-## Layout
-
-```
-bytestore/
-├── Bytestore.lean
-├── Bytestore/
-│   ├── Codec.lean             encoding a field value as words
-│   ├── Schema/
-│   │   ├── Class.lean         Schema, OwnSchema, Ptr and PtrN
-│   │   ├── Macro.lean         a field's width, and how a slot is laid out
-│   │   └── Syntax.lean        the `slot_schema` command
-│   └── MemPrim/
-│       ├── Mem.lean           the memory: five primitives and their laws
-│       ├── Bits.lean          the header word and how a pointer is packed
-│       ├── Store.lean         the slot map: every operation, written once
-│       ├── Spec.lean          its invariant, its laws, and MemMap
-│       └── Own.lean           ownership: the operations, the invariant, OwnMap, LivePtr
-├── Test/                      the models, the differential tests, a client proof
-└── Bench/                     the benchmarks, against what a user would write instead
-```
-
-`Store.lean` is 323 lines: the whole slot map. `Spec.lean` and `Own.lean` are its proofs.
+the key leads directly to the object's slot, with no hashing. This is Rust's `slotmap` with the
+laws proved. The memory under it, codecs and testing are in [`../design.md`](../design.md).
 
 ## Writing a schema
 
@@ -124,6 +35,7 @@ So every law is the law from `Spec.lean` — `GKind.node.label_set_self` *is*
 `unsafeCast` at all. A literal kind and field reduce the class, the slot width, the field index and
 the codec at compile time, so an access compiles to one borrowed array get, a bounds compare, two
 projections and a load, with no match, no dictionary call and no reference counting on the table.
+`MemMap K` is the same store for a schema written by hand.
 
 A kind's `new` goes one step further than the accessors. `alloc` initializes the fields by walking
 the schema's field list at run time, where a field is a list element rather than a constructor, so
@@ -151,6 +63,15 @@ let s := GKind.node.modifyLabel s d (· + 1)
 `GKind.edge.get2_eq` and `GKind.node.modifyLabel_eq` are `MemMap.get2_eq` and `MemMap.modify_eq`,
 so neither needs a law of its own.
 
+Reading has two forms, as `Std.HashMap` has: the generated getter returns `dflt f` for a dead
+pointer — what the field's codec reads out of all-zero words, which is `0`, `false` or the null
+pointer for the library's codecs — and the `U` form takes a proof that the pointer is alive and skips
+the check:
+
+```lean
+if h : GKind.node.alive s p then GKind.node.labelU s p h else 0
+```
+
 A field type with no `Codec` is reported where the schema is written, naming the type.
 
 Own fields are declared in the same place, and the command then generates the `OwnSchema` instance
@@ -168,9 +89,7 @@ the unchecked reads the ownership layer is for: `OKind.node.firstEdgeU` reads th
 proof that the object is alive, `OKind.node.alive_firstEdge` says what it holds is alive, and
 `OKind.edge.oalive_oset_node_label` carries such a proof across a data write.
 
-## Slot map
-
-### Schema
+## Schema
 
 A `Schema` is a type `K` of kinds, for each kind its fields, and for each field its type, a codec
 and the first word of the slot it takes. Each kind also names a **size class** and that class's slot
@@ -178,30 +97,19 @@ width: kinds of one class share a table, and the widths are 1, 2, 3, 4, 6, 8, 12
 most half again as wide as the one before, so a slot is less than half again as wide as the kind's
 fields and a kind pays for its own fields rather than for the widest kind's.
 
-A user's `Codec α n` stores a value in `n` words and proves the round trip, which makes it
-lossless: a type with more values than `n` words hold has no codec, so a field of such a type is
-rejected where it is declared. `n` belongs to the instance, so `get` and `set` of a field touch
-exactly its `n` words and a one-word field is one load or one store.
-
-A schema asks for a `FieldCodec`, which carries both the `Nat` words the store holds and the
-`UInt64` words a scalar field is read as, and the proof that they agree below `2^64`. Its
-constructor is private: the instances are the one derived from a user's `Codec` and the library's
-own for pointer types, whose single `Nat` word is unbounded because a pointer is. So a user cannot
-declare an encoding that round-trips in the logic while a word truncates it.
-
 `Schema` also asks for a number per kind, written into every object's header, and the proof that
 distinct kinds get distinct numbers — without it a `Ptr k` could be alive on an object of another
 kind and its fields read with the wrong codecs. The schema proves that every field's words fit the
 slot (`index_fit`) and that two fields of a kind do not overlap (`index_disj`).
 
-### Pointers
+## Pointers
 
 `Ptr k` holds one `Nat`: `raw = slot * 2^19 + gen`, the slot number and the slot's generation when
 the object was allocated. In the logic `slot` has no bound; at run time a store holds fewer than
 `2^43` slots, so `raw < 2^63` and a pointer is an unboxed scalar — no allocation, no reference
 count.
 
-### The header word
+## The header word
 
 One header word per slot, contiguous:
 
@@ -221,7 +129,7 @@ word to `2^63`, where it stops being a tagged scalar in the array and is stored 
 The free list lives in the dead headers themselves, so freeing and reusing a slot allocates
 nothing, and a header is odd exactly when the slot is live, which is all the liveness test reads.
 
-### Operations
+## Operations
 
 ```lean
 empty : MemMap K
@@ -265,7 +173,12 @@ address arithmetic, with no conversion between a bounded and an unbounded form. 
 table out of the vector first (`Vector.swapAt`), so the memories inside it are not shared and the
 write is in place.
 
-### Laws
+## Laws
+
+The laws of the slot map and of ownership, no `sorry`, depending only on `propext`,
+`Classical.choice` and `Quot.sound`. **None of them has a capacity hypothesis**: the store's
+arithmetic is `Nat`, so the laws hold of every store, and a run-time limit is only memory,
+not a side condition.
 
 | law | statement |
 |---|---|
@@ -279,32 +192,34 @@ write is in place.
 | `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).2 p = alive s p` |
 | `alive_allocW_kind_ne` | the same of `allocW`, the form a generated `new` allocates through |
 | `alive_set` | `set` does not change which pointers are alive |
+| `raw_ne_zero` | a live pointer is not the default pointer |
 | `alloc_fresh` | the new pointer was dead and is alive with the given fields; every other pointer keeps its liveness and its fields |
 | `free_dead` | after `free s p`, `p` is dead; every other pointer keeps its liveness and its fields |
-| `freed_dead_forever` | a pointer that has been freed is dead in every store reached from there |
+| `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` | a pointer that has been freed reads as dead in every store reached from there, however many operations later |
 
 They hold for every pointer, live or dead, including one built by hand out of a `Nat` too large for
 a word: `alive` reads the header of the slot the pointer names, and a slot past the ones in use is
-dead. **None of them has a capacity hypothesis**, because the logic's arithmetic has no capacity,
-and `getA` is covered by the same laws as `get`.
+dead. They carry no invariant for the client to thread through, and `getA` is covered by the same
+laws as `get`. `Test/Graph.lean` proves a client fact (`addEdge` puts the new edge at the head of
+the list) from the laws alone.
 
-### Generations and retired slots
+## Generations and retired slots
 
 `free` clears the live bit and keeps the generation; an `alloc` that reuses the slot increments it,
 so every pointer to the slot's earlier objects compares unequal and reads as dead. The kind in the
 header makes a pointer of one kind dead on a slot holding another.
 
 A slot whose generation has reached `maxGen = 2^19 - 1` is retired when freed: it leaves the free
-list and is never reused, which is what makes `freed_dead_forever` hold with no bound on the number
-of operations. A retired slot keeps its memory; a program that allocates and frees in a tight loop
-retires one slot per `2^19 - 1` uses of it.
+list and is never reused, which is what makes a freed pointer dead forever with no bound on the
+number of operations. A retired slot keeps its memory; a program that allocates and frees in a
+tight loop retires one slot per `2^19 - 1` uses of it.
 
-### alloc
+## alloc
 
 `alloc` takes the first slot on the class's free list, or the next never-used one, writes the
 header, and then writes each field at its own address. A write makes room for the address it
 writes, so nothing above the memory carries a capacity condition: that is what keeps the laws
-below free of one.
+free of one.
 
 `allocW` is `alloc` with the run of field writes supplied as a function on the memory, and `alloc`
 is `allocW` of `initFields`, so there is one definition and not two. `WritesFields k wr` says `wr`
@@ -315,16 +230,32 @@ straight line of writes without a second definition to relate. The field values 
 
 ## Ownership
 
-A schema may mark pointer fields as **own fields**. `OwnMap K` is the slot map with them, and keeps
-one more word per slot: a back-pointer to the own field that owns the object in it. Each class gets
-a third memory for those words, in a `Vector Mem 32` beside the tables — reached through the same
-`cls k : Fin 32`, so a back-pointer access is one `lean_array_fget` and no law has a hypothesis
-about how many of those memories there are.
+`OwnMap K` is the slot map where the schema marks some pointer fields as **own fields**. Every
+object has at most one owner, and an object is freed through its owner, so an own field of a live
+object always holds a live object. `OwnMap` carries that invariant, and keeps one more word per
+slot: a back-pointer to the own field that owns the object in it. Each class gets a third memory
+for those words, in a `Vector Mem 32` beside the tables — reached through the same `cls k : Fin 32`,
+so a back-pointer access is one `lean_array_fget` and no law has a hypothesis about how many of
+those memories there are.
 
 The back-pointer is not the owning field's word index alone but `oaddr * 32 + cls`, plus one, with
 `0` meaning unowned. The class has to be in it: two objects of different classes can have the same
 slot number, so without it one object's back-pointer could name another object's field, and
 `owner_unique` — two own fields holding the same object are the same field — would be false.
+
+For a schema written by hand, `OwnMap K` is the same store as the generated `OKind.OStore`:
+
+```lean
+-- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
+def addEdge (u : OwnMap OKind) (a b : ONode) : OwnMap OKind :=
+  let (old, u) := u.take a ONodeO.firstEdge          -- detach the old head: ownership moves
+  let (e, u) := u.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
+    | OEdgeF.src => a
+    | OEdgeF.dst => b
+  match old.toOption with
+  | some o => u.put e OEdgeO.next o                  -- the old head is now owned by the new edge
+  | none => u
+```
 
 ### What the operations do
 
@@ -350,18 +281,26 @@ The invariant `OWf` says that every own field of a live object is empty or holds
 the field's target kind whose back-pointer names that field. `alive_childN` is what it buys: what an
 own field of a live object holds is alive, so a walk down an owned chain needs no check.
 
-The frame laws say what the operations do *not* change: `get_put` and `get_take` write one own word
-and so leave every live object's data fields as they were; `child_set` and `owned_set`, a data write
-touches neither an own word nor an owner word; `child_put_other`, `owned_put_other`,
-`child_take_other` and `owned_take_other`, `put` and `take` change one own field and one owner word;
-`child_alloc_other` and `owned_alloc_other`, `alloc` writes the new object's words only; and
-`owned_free_other`, `free` clears the owner words of what the freed object held and no others.
+| law | what it says (ownership) |
+|---|---|
+| `alive_child`, `alive_childN`, `alive_childN'` | what an own field of a live object holds is alive — this is what removes the check |
+| `child_put`, `child_take` | `put` fills an empty own field, `take` empties it |
+| `owned_put` | what `put` placed in a field is owned afterwards, so `free` leaves it alone |
+| `alloc_fresh` | a new object is alive, unowned, with empty own fields, and with the fields it was given |
+| `get_put`, `get_take` | `put` and `take` write one own word, so every live object's data fields read as before |
+| `child_set`, `owned_set` | a data write touches neither an own word nor an owner word |
+| `child_put_other`, `owned_put_other`, `child_take_other`, `owned_take_other` | `put` and `take` change one own field and one owner word, and nothing else |
+| `child_alloc_other`, `owned_alloc_other`, `child_free_other`, `owned_free_other` | `alloc` writes the new object's words only; `free` clears the owner words of what the freed object held and no others |
+| `alive_set`, `alive_put`, `alive_take` | a data write, a `put` and a `take` do not change which objects are alive |
+| `childA_eq_child`, `childN_eq_child`, `getA_eq_get` | the unchecked reads read what the checked ones read |
+| `get_set_self`, `get_set_other`, `get_dead`, `alive_set`, `raw_ne_zero` | the data-field laws of the plain slot map, over the owning store |
 
 ### Live pointers
 
 `OwnMap.LivePtr u k` is a pointer together with a proof that it is alive in the store `u` — one
 field at run time, the pointer. `getL` reads a field through one with no liveness check, and
-`childN` walks an own field with none either:
+`childN` walks an own field with none either, because the invariant already gives the result's
+liveness:
 
 ```lean
 def sumEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → UInt64 → UInt64
@@ -375,15 +314,8 @@ def sumEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → UInt
 ```
 
 A `LivePtr` belongs to one store value: code that writes in a loop moves it with `afterSet` and
-friends, which is free at run time but shows in the source.
-
-## The array under a memory
-
-A memory is an `Array Nat`: word `i` is element `i`, and a `Nat` below `2^63` is stored in the
-element itself as a tagged scalar, so a field is eight bytes and a read of it allocates nothing.
-`Array.set` writes in place when the array has one reference, and `Array.push` grows it with
-doubling capacity, so a run of writes at consecutive new addresses is amortised constant time.
-There is no C and no `unsafe` in the library.
+friends, which is free at run time but shows in the source; a store that has freed anything
+invalidates its live pointers, which are then read again from the store.
 
 ## Limits
 
@@ -405,48 +337,20 @@ The fields-per-kind limit is the one a user meets. Its fix is to state `index` a
 the field widths in declaration order and prove disjointness once from that, so the macro's
 per-schema obligation is linear.
 
-## Testing
-
-The models the tests compare against live under `Test/`, because that is all they are for:
-`Test/Model.lean` and `Test/OwnModel.lean` are the slot map and the ownership layer written again,
-independently, over `Nat`-indexed hash maps. Nothing in the library imports them.
-
-| test | what it compares |
-|---|---|
-| `difftest` | a sequence of allocations, writes, reads and frees on `MemMap` and on the model |
-| `owndiff` | the same for the ownership operations |
-| `ownfuzz` | the ownership operations on arbitrary pointers: an object owning itself, a cycle of owners, freeing an owned object, taking from an empty field |
-| `shapetest` | kinds of different sizes, with fields of one, two and four words |
-| `gendiff`, `owngendiff` | the stores `slot_schema` generates, against the models |
-| `lincheck` | the ring workload at `n` and `2n`: a silent copy of a memory would show as `n^2` |
-
-The store and the models pack a pointer differently — the models have no 19-bit generation — so
-each side keeps its own pointers, and the tests hash what a pointer *leads to* (whether a field is
-empty, the label of the object a pointer names) rather than its value.
-
-`LEAN_ABORT_ON_NONLINEAR=1` has no effect on these arrays: it aborts on a copy of an array the
-runtime marked linear, and only the old C memory marked its arrays. A silent copy now shows only as
-`lincheck` going quadratic.
-
-A branch between taking a store's record apart and writing it holds a second reference to the
-memories, and then every write copies them; that is the shape the check is there to catch, and why
-the liveness test sits in `alive` rather than at each use of a word.
-
-## Benchmarks
-
-`Bench/Bench.lean` runs one variant per process, timed per phase, because a run that follows another
-in the same process reuses memory the first one mapped and is measured faster than it is. The ring
-workload builds `n` nodes with two edges each, walks every edge list writing as it goes, then reads
-every node and its neighbours. `README.md` has the numbers, against `hand` (the same workload
-written directly on word arrays, no store and no proofs), `direct` (the same traversal with no
-ownership checks) and `Std.HashMap`.
-
-What they show, in one line: an access is one borrowed array get and a load with no dictionary call
-and no reference counting, and what the store costs over hand-written code is the *arithmetic* — an
-address is a `Nat`, so computing one is a tagged multiply and add where hand-written code has a
-shift and an add in registers.
-
-## Later structures
-
-A hash table with user keys and a B-tree reuse `Mem` and the schema layer unchanged. Neither needs
-anything new of the trusted base: they are more `Nat` arithmetic over the same five primitives.
+- **Objects are fixed size.** Every kind's fields must fit in its slot; a variable-length part (an
+  operand array, a string) needs a separate allocation, which this version does not provide.
+- **A field is a fixed number of words.** A type whose values do not fit in a fixed number of
+  words has to live in a side table. `Char` has no codec yet: it needs a proof about valid code
+  points.
+- **An address is a `Nat`, which costs 1.19× the instructions of hand-written code** (see the
+  benchmarks, where a proved `UInt64` fast path in ordinary Lean is measured and is worse). The
+  lever that would close it is a memory whose addresses are `UInt64`, which puts a capacity bound
+  back into the memory rather than arithmetic the kernel checks; it has not been taken.
+- **A store holds fewer than `2^43` slots.** Nothing in the laws mentions it; a store that reached
+  it would have exhausted memory first.
+- **A `UInt64` field whose values have the top bit set is about 30× slower** than one below `2^63`
+  — writing it allocates and reading it back as a word unpacks a bignum (1.0·10⁶ writes: 5 ms
+  against 137 ms; 5·10⁶ reads: 12 ms against 387 ms), and `encbench` shows it on allocation:
+  2·10⁶ allocations of a kind with one `UInt64` field take 77 ms below `2^63` and 433 ms at it.
+  Nothing else in the store reaches `2^63`: a header word, a pointer and every address stay below
+  it.
