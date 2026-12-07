@@ -16,7 +16,7 @@ as it goes, then reads every node and its neighbours.
 -/
 
 namespace Example
-open Bytestore Bytestore.MemPrim
+open FlatStore FlatStore.MemPrim
 
 /-! ## The slot map, written directly -/
 

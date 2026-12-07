@@ -21,7 +21,7 @@ Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and all
 `churn-slotmap`. Memory layer alone: `words`.
 -/
 
-open Example Bytestore Bytestore.MemPrim
+open Example FlatStore FlatStore.MemPrim
 
 /-- Each phase is a function that is not inlined, so that its work happens between the two clock
 readings around the call. -/

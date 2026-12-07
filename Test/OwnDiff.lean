@@ -8,7 +8,7 @@ The sequence of `Test/OwnSeq.lean` runs on `OwnMap OKind`, the owning store that
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.OwnSchema FlatStore.MemPrim
 
 def omain (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 20000

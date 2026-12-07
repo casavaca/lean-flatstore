@@ -1,5 +1,5 @@
 import Std.Data.HashMap
-import Bytestore.Schema.Class
+import FlatStore.Schema.Class
 
 /-!
 # The model
@@ -18,7 +18,7 @@ the same number.
 The laws at the end of this file are the ones `Spec.lean` states for `MemMap`.
 -/
 
-namespace Bytestore
+namespace FlatStore
 
 /-! ## The model's own packing
 
@@ -948,4 +948,4 @@ theorem freed_alloc (m : Model K) (k : K) (init : (f : Field k) → Ty f) {r : N
 
 end Model
 
-end Bytestore
+end FlatStore

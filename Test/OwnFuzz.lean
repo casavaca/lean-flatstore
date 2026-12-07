@@ -18,7 +18,7 @@ hashed is whether a field is empty and the label of the node a pointer leads to.
 ```
 -/
 namespace Example
-open Bytestore Bytestore.MemPrim
+open FlatStore FlatStore.MemPrim
 /-- The ownership operations as a class, so that the test runs on the model too. -/
 class OOps (S : Type) where
   empty : S
@@ -65,7 +65,7 @@ instance : OOps (OwnModel OKind) where
 
 
 end Example
-open Bytestore Example
+open FlatStore Example
 
 structure St (S : Type) where
   s : S

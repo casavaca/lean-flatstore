@@ -1,6 +1,6 @@
-# bytestore design
+# FlatStore design
 
-bytestore is a Lean library of mutable data structures whose contents live in flat arrays of 64-bit words.
+FlatStore is a Lean library of mutable data structures whose contents live in flat arrays of 64-bit words.
 User code is pure: it passes a store value in and gets a new one back, the way it would use
 `Std.HashMap`. The store is updated in place because user code holds the only reference to it.
 
@@ -130,15 +130,15 @@ runs the ring workload at `n` and `2n` and fails if any variant's time grows thr
 ## Layout
 
 ```
-Bytestore/Codec.lean          Codec and the instances for the scalar types
-Bytestore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
-Bytestore/Schema/Macro.lean   a field's width, and how a slot is laid out
-Bytestore/Schema/Syntax.lean  the slot_schema command: the schema, the stores, the accessors
-Bytestore/MemPrim/Mem.lean    the memory: five primitives and their laws
-Bytestore/MemPrim/Bits.lean   the header word and how a pointer is packed
-Bytestore/MemPrim/Store.lean  the slot map: every operation, written once
-Bytestore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
-Bytestore/MemPrim/Own.lean    ownership: the operations, the invariant, OwnMap and LivePtr
+FlatStore/Codec.lean          Codec and the instances for the scalar types
+FlatStore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
+FlatStore/Schema/Macro.lean   a field's width, and how a slot is laid out
+FlatStore/Schema/Syntax.lean  the slot_schema command: the schema, the stores, the accessors
+FlatStore/MemPrim/Mem.lean    the memory: five primitives and their laws
+FlatStore/MemPrim/Bits.lean   the header word and how a pointer is packed
+FlatStore/MemPrim/Store.lean  the slot map: every operation, written once
+FlatStore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
+FlatStore/MemPrim/Own.lean    ownership: the operations, the invariant, OwnMap and LivePtr
 Test/Model.lean               the slot map written again, independently: what difftest compares to
 Test/OwnModel.lean            the same for ownership
 Test/Macro.lean               the graph schema written with slot_schema, plain and owning

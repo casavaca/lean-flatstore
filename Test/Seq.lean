@@ -10,7 +10,7 @@ the model.
 -/
 
 namespace Example
-open Bytestore Bytestore.MemPrim
+open FlatStore FlatStore.MemPrim
 
 /-- What one run observes: everything the test compares. -/
 structure Obs where

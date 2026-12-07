@@ -1,4 +1,4 @@
-# bytestore
+# FlatStore
 
 Mutable data structures in Lean whose contents live in flat arrays of machine-word-sized cells.
 User code stays pure: it passes the store in and gets a new one back, the way it uses
@@ -41,7 +41,7 @@ ownership and the laws are in [`docs/slotmap/design.md`](docs/slotmap/design.md)
 ## What is proved, what is trusted
 
 Nothing is trusted beyond Lean itself. A memory is an `Array Nat` taken up to what it reads (a
-`Quotient`), and `empty`, `read`, `write`, `readU64` and `writeU64` in `Bytestore/MemPrim/Mem.lean`
+`Quotient`), and `empty`, `read`, `write`, `readU64` and `writeU64` in `FlatStore/MemPrim/Mem.lean`
 are ordinary definitions with no `unsafeCast`, `implemented_by` or C. Everything above them —
 every address, every header word, every free-list link — is `Nat` arithmetic the kernel checks.
 The laws have no `sorry` and depend only on `propext`, `Classical.choice` and `Quot.sound`. See

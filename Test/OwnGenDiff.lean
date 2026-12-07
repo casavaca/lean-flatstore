@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 import Test.OwnModel
 
 /-!
@@ -15,7 +15,7 @@ a pointer leads to rather than its value.
 -/
 
 namespace OwnGenDiff
-open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.OwnSchema FlatStore.MemPrim
 
 slot_schema OK where
   | node => label : UInt32, own firstEdge : edge

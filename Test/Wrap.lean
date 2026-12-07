@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 
 /-!
 # An address that does not fit a machine word
@@ -16,7 +16,7 @@ which runs the compiled primitives.
 -/
 
 namespace Wrap
-open Bytestore
+open FlatStore
 
 /-! ## `2 ^ 61`: where a byte offset would wrap
 

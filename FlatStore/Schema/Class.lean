@@ -1,4 +1,4 @@
-import Bytestore.Codec
+import FlatStore.Codec
 
 /-!
 # Schemas and pointers
@@ -8,7 +8,7 @@ type has a `Codec`, which fixes how many words the field takes. An `OwnSchema` a
 which hold a pointer and own what it points at.
 -/
 
-namespace Bytestore
+namespace FlatStore
 
 /-! ## What a field codec is inside the library
 
@@ -107,7 +107,7 @@ schema nothing: `decN` is total, so every field type already has this value and 
 
 end Schema
 
-/-- The size classes `bytestore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
+/-- The size classes `FlatStore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
 most half again as wide as the one before, so a kind's slot is less than half again as wide as its
 fields. `classOf n` is the class for a kind of `n` words and `classWidth c` the width of class `c`;
 a schema written by hand, or generated, writes the numbers these give for each kind — `classOf n`
@@ -225,4 +225,4 @@ theorem oindex_lt' {K : Type} [OwnSchema K] {k : K} (o : Own k) : oindex o < 2 ^
   omega
 
 
-end Bytestore
+end FlatStore

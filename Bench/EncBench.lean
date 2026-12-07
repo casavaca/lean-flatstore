@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 
 /-!
 # What a `UInt64` field costs above `2^63`
@@ -13,7 +13,7 @@ same run of allocations of a kind with one `UInt64` field, with the field below 
 ```
 -/
 
-open Bytestore Bytestore.Schema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.MemPrim
 
 inductive K1 | a
 abbrev F1 : K1 → Type | .a => Fin 2

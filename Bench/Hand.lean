@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 
 /-!
 # The workloads written by hand
@@ -10,7 +10,7 @@ reach.
 -/
 
 namespace Example
-open Bytestore Bytestore.MemPrim
+open FlatStore FlatStore.MemPrim
 
 /-- Nodes have 2 words (label, firstEdge), edges 3 (src, dst, next); `width` is 3. -/
 structure Hand where

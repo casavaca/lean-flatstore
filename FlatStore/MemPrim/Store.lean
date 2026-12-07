@@ -1,5 +1,5 @@
-import Bytestore.MemPrim.Bits
-import Bytestore.Schema.Class
+import FlatStore.MemPrim.Bits
+import FlatStore.Schema.Class
 
 /-!
 # The slot map, written once
@@ -13,7 +13,7 @@ The schema comes from `Schema/Class.lean` — kinds, fields, field codecs, size 
 widths.
 -/
 
-namespace Bytestore
+namespace FlatStore
 namespace MemPrim
 open Schema
 
@@ -409,4 +409,4 @@ at its last generation is retired instead and stays off the list. -/
   if st.alive p then st.modifyTab (cls k) (freeAt · p.raw) else st
 
 end MemPrim
-end Bytestore
+end FlatStore

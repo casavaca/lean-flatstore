@@ -18,7 +18,7 @@ above `2^63` as a Lean big number, so no value is out of range; an address is li
 of the machine and nothing else.
 -/
 
-namespace Bytestore
+namespace FlatStore
 
 namespace Mem
 
@@ -170,4 +170,4 @@ theorem ext {m n : Mem} (h : ∀ i, m.read i = n.read i) : m = n := by
 
 end Mem
 
-end Bytestore
+end FlatStore

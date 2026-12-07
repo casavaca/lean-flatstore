@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 import Test.Model
 
 /-!
@@ -15,7 +15,7 @@ differential test can run the same code on the model. A user writes `MemMap Kind
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.MemPrim
 
 inductive Kind | node | edge
   deriving DecidableEq, Repr

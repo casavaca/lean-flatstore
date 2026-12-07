@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 import Test.Model
 
 /-!
@@ -16,7 +16,7 @@ two run in different size classes.
 -/
 
 namespace GenDiff
-open Bytestore Bytestore.Schema
+open FlatStore FlatStore.Schema
 
 slot_schema GK where
   | node => label : UInt32, firstEdge : PtrN GK.edge

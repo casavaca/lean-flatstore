@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 import Test.OwnModel
 
 /-!
@@ -13,7 +13,7 @@ own field of a live object holds a live object.
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.OwnSchema FlatStore.MemPrim
 
 inductive OKind | node | edge
   deriving DecidableEq, Repr

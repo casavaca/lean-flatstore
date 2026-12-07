@@ -8,7 +8,7 @@ which runs as the model is written. Every observation must agree.
 -/
 
 namespace Example
-open Bytestore Bytestore.MemPrim
+open FlatStore FlatStore.MemPrim
 
 def main (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 20000

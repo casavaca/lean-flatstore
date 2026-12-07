@@ -16,7 +16,7 @@ Own fields are written only by `put` and `take`; `set` writes data fields. Weak 
 ordinary data fields of type `Ptr` or `PtrN` and are checked on use, as in the plain slot map.
 -/
 
-namespace Bytestore
+namespace FlatStore
 open Schema
 
 open OwnSchema
@@ -890,4 +890,4 @@ theorem freed_alloc (s : OwnModel K) {k : K} (p : Ptr k) (k' : K)
 
 end OwnModel
 
-end Bytestore
+end FlatStore

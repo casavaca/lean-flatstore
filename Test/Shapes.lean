@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 import Test.OwnModel
 
 /-!
@@ -12,7 +12,7 @@ another kind, and compares everything the two sides answer.
 -/
 
 namespace Shapes
-open Bytestore Bytestore.Schema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.MemPrim
 
 /-- Two words. -/
 structure Pair where

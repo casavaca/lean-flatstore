@@ -1,5 +1,5 @@
-import Bytestore.MemPrim.Spec
-import Bytestore.Schema.Class
+import FlatStore.MemPrim.Spec
+import FlatStore.Schema.Class
 
 /-!
 # Ownership, written once
@@ -20,7 +20,7 @@ shown to leave every other owner's invariant standing — the step needs "the ch
 names this field, so no other field holds it".
 -/
 
-namespace Bytestore
+namespace FlatStore
 namespace MemPrim
 open Schema OwnSchema
 
@@ -1808,4 +1808,4 @@ end LivePtr
 end OwnMap
 
 end MemPrim
-end Bytestore
+end FlatStore

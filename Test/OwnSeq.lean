@@ -10,7 +10,7 @@ against the model.
 -/
 
 namespace Example
-open Bytestore Bytestore.Schema Bytestore.OwnSchema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.OwnSchema FlatStore.MemPrim
 
 def onextRand (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
 

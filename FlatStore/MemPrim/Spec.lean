@@ -1,4 +1,4 @@
-import Bytestore.MemPrim.Store
+import FlatStore.MemPrim.Store
 
 /-!
 # The laws
@@ -11,7 +11,7 @@ value of a field: the memory is unbounded in the logic, and at run time it is an
 out of memory the way any `Array` does.
 -/
 
-namespace Bytestore
+namespace FlatStore
 namespace MemPrim
 open Schema
 
@@ -1518,4 +1518,4 @@ theorem freed_alloc (u : MemMap K) {k : K} (p : Ptr k) (k' : K) (init : (f : Fie
 end MemMap
 
 end MemPrim
-end Bytestore
+end FlatStore

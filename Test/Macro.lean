@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 
 /-!
 # The graph schema, written with `slot_schema`
@@ -9,7 +9,7 @@ hand-written version spells out in sixty lines is six here.
 -/
 
 namespace Macro
-open Bytestore Bytestore.Schema
+open FlatStore FlatStore.Schema
 
 slot_schema GKind where
   | node => label : UInt32, firstEdge : PtrN GKind.edge

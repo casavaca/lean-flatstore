@@ -1,4 +1,4 @@
-import Bytestore
+import FlatStore
 import Test.Model
 
 /-!
@@ -11,7 +11,7 @@ reports the time and the peak resident memory, which is what the layout is about
 -/
 
 namespace Wide
-open Bytestore Bytestore.Schema Bytestore.MemPrim
+open FlatStore FlatStore.Schema FlatStore.MemPrim
 
 inductive K | small | wide
   deriving DecidableEq, Repr

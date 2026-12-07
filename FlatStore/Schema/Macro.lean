@@ -1,5 +1,5 @@
 import Lean
-import Bytestore.MemPrim.Own
+import FlatStore.MemPrim.Own
 
 /-!
 # `slot_schema`: a schema, its accessors and its store, generated
@@ -30,7 +30,7 @@ found (by synthesizing its `FieldCodec` and reducing `words`), and how the words
 out into a slot. `Syntax.lean` holds the command itself.
 -/
 
-namespace Bytestore.Macro
+namespace FlatStore.Macro
 open Lean Meta Elab Command Schema
 
 /-- A field as written: its name and its type. -/
@@ -96,4 +96,4 @@ def layout (specs : Array (Name × Expr × Nat)) (ownSpecs : Array (Name × Name
     (acc.push { name, target, index := at_ }, at_ + 1)
   (fields, owns, size)
 
-end Bytestore.Macro
+end FlatStore.Macro

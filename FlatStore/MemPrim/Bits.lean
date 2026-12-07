@@ -1,4 +1,4 @@
-import Bytestore.MemPrim.Mem
+import FlatStore.MemPrim.Mem
 
 /-!
 # The header word, and how a pointer is packed
@@ -21,7 +21,7 @@ A pointer packs the slot and the generation the same way round: `slot * 2^19 + g
 last generation is retired rather than freed, which is what makes a freed pointer stay dead.
 -/
 
-namespace Bytestore
+namespace FlatStore
 
 /-- `omega` for goals about `UInt64` arithmetic: move everything to `Nat` first. -/
 macro "u64_omega" : tactic =>
@@ -152,4 +152,4 @@ theorem mkRaw_ne_zero {s g : Nat} (hg : 1 ≤ g) : mkRaw s g ≠ 0 := by
   unfold mkRaw; omega
 
 end MemPrim
-end Bytestore
+end FlatStore

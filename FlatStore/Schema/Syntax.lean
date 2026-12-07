@@ -1,4 +1,4 @@
-import Bytestore.Schema.Macro
+import FlatStore.Schema.Macro
 
 /-!
 # The `slot_schema` command
@@ -17,8 +17,8 @@ kinds, then the field types (whose types may mention the kinds), then the instan
 accessors (which need the widths, and so the field types' codecs).
 -/
 
-namespace Bytestore
-open Lean Meta Elab Command Term Bytestore.Macro
+namespace FlatStore
+open Lean Meta Elab Command Term FlatStore.Macro
 
 /-- One field: `label : UInt32`, or `own firstEdge : edge` for a field that owns what it holds.
 An own field is one word, a pointer to an object of the kind named after the colon. -/
@@ -44,7 +44,7 @@ private def kindNamespace (schema kind : Name) : Name := Name.str schema kind.ge
 
 /-- The name of a kind's pointer type: `Kind.node` becomes `Kind.Node`. Capitalised and outside
 the kind's own namespace, so that a field type written `Ptr Kind.node` still resolves to
-`Bytestore.Ptr` inside the generated declarations. -/
+`FlatStore.Ptr` inside the generated declarations. -/
 private def ptrTypeName (schema kind : Name) : Name :=
   Name.str schema kind.getString!.capitalize
 
@@ -73,10 +73,10 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec)
     for f in spec.fields do
       let fieldPat := mkIdent (ft.getId ++ f.name)
       let idxLit := Syntax.mkNumLit (toString f.index)
-      body ← `(_root_.Bytestore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
+      body ← `(_root_.FlatStore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
         $fieldPat ($(mkIdent f.name) : Schema.Ty (k := $kindId) $fieldPat))
     let wr ← `(fun $mId $baseId => $body)
-    let pf ← `(_root_.Bytestore.MemPrim.writesFields_of $kindId _
+    let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
       (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
     return (wr, pf)
 
@@ -257,7 +257,7 @@ private def elabOwnSchema (schemaId : Ident) (specs : Array KindSpec) : CommandE
 ones at a concrete kind and field.
 
 There is no separate representation, no `unsafeCast` and no `@[implemented_by]`: the generated
-store **is** `_root_.Bytestore.MemPrim.MemMap`, so its laws are the laws of `Spec.lean` and nothing has to be
+store **is** `_root_.FlatStore.MemPrim.MemMap`, so its laws are the laws of `Spec.lean` and nothing has to be
 related to anything. A kind and a field that are concrete constructors reduce the class, the slot
 width, the field index and the codec at compile time, so each access is one borrowed array get and
 a load. -/
@@ -266,10 +266,10 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
   let schema := schemaId.getId
   let storeId := mkIdent (schema ++ `Store)
   let tyId := mkIdent (schema ++ `Ty)
-  elabCommand (← `(command| abbrev $storeId := _root_.Bytestore.MemPrim.MemMap $schemaId))
+  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.MemMap $schemaId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
   elabCommand (← `(command|
-    def $emptyId : $storeId := _root_.Bytestore.MemPrim.MemMap.empty))
+    def $emptyId : $storeId := _root_.FlatStore.MemPrim.MemMap.empty))
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (schema ++ spec.name)
@@ -344,22 +344,22 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
       elabCommand (← `(command|
         theorem $selfName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
             $getId ($setId s p v) p = v :=
-          _root_.Bytestore.MemPrim.MemMap.get_set_self s p $fieldPat v h))
+          _root_.FlatStore.MemPrim.MemMap.get_set_self s p $fieldPat v h))
       elabCommand (← `(command|
         theorem $deadName (s : $storeId) (p : $ptrId) (h : $aliveId s p = false) :
             $getId s p =
-              (_root_.Bytestore.Schema.dflt (k := $kindId) $fieldPat : $tyStx) :=
-          _root_.Bytestore.MemPrim.MemMap.get_dead s p $fieldPat h))
+              (_root_.FlatStore.Schema.dflt (k := $kindId) $fieldPat : $tyStx) :=
+          _root_.FlatStore.MemPrim.MemMap.get_dead s p $fieldPat h))
       elabCommand (← `(command|
         theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
             $uId s p h = $getId s p :=
-          _root_.Bytestore.MemPrim.MemMap.getA_eq_get s p $fieldPat h))
+          _root_.FlatStore.MemPrim.MemMap.getA_eq_get s p $fieldPat h))
       let suId := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U"))
       let suName := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U_eq"))
       elabCommand (← `(command|
         theorem $suName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
             $suId s p v h = $setId s p v :=
-          _root_.Bytestore.MemPrim.MemMap.setA_eq_set s p $fieldPat
+          _root_.FlatStore.MemPrim.MemMap.setA_eq_set s p $fieldPat
             (show Schema.Ty (k := $kindId) $fieldPat from v) h))
       let modId := mkIdent (ns ++ modifierName f.name)
       let modName := mkIdent (ns ++ Name.mkSimple
@@ -367,7 +367,7 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
       elabCommand (← `(command|
         theorem $modName (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) :
             $modId s p g = $setId s p (g ($getId s p)) :=
-          _root_.Bytestore.MemPrim.MemMap.modify_eq s p $fieldPat
+          _root_.FlatStore.MemPrim.MemMap.modify_eq s p $fieldPat
             (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat
               from g)))
     let get2Id := mkIdent (ns ++ `get2)
@@ -375,10 +375,10 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
     elabCommand (← `(command|
       theorem $get2Name (s : $storeId) (p : $ptrId) (f g : $ft) :
           $get2Id s p f g = (s.get p f, s.get p g) :=
-        _root_.Bytestore.MemPrim.MemMap.get2_eq s p f g))
+        _root_.FlatStore.MemPrim.MemMap.get2_eq s p f g))
     elabCommand (← `(command|
       theorem $aliveSetName (s : $storeId) (p : $ptrId) :
-          $aliveId ($freeId s p) p = false := (_root_.Bytestore.MemPrim.MemMap.free_dead s p).1))
+          $aliveId ($freeId s p) p = false := (_root_.FlatStore.MemPrim.MemMap.free_dead s p).1))
     -- A write to one field leaves every other field of the kind alone.
     for f in spec.fields do
       for g in spec.fields do
@@ -393,7 +393,7 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
           elabCommand (← `(command|
             @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (v : $tyStx) :
                 $getId ($setId s p v) p = $getId s p :=
-              _root_.Bytestore.MemPrim.MemMap.get_set_field s p (f := $fPat) (g := $gPat)
+              _root_.FlatStore.MemPrim.MemMap.get_set_field s p (f := $fPat) (g := $gPat)
                 (show Schema.Ty (k := $kindId) $fPat from v) (by intro he; cases he)))
   -- A second pass, because each of these lemmas names another kind's `new`: allocating an object
   -- of another kind leaves a pointer's liveness alone, whatever the pointer. That is what carries
@@ -411,28 +411,28 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
         @[simp] theorem $lemName (s : $storeId) (p : $ptrId)
             (init : (f : $ft2) → @$tyId $kind2Id f) :
             $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
-          _root_.Bytestore.MemPrim.MemMap.alive_alloc_kind_ne s $kind2Id init p (by decide)))
+          _root_.FlatStore.MemPrim.MemMap.alive_alloc_kind_ne s $kind2Id init p (by decide)))
       -- The same of `allocW`, which is the form a generated `new` has.
       let lemWName := mkIdent (ns ++ Name.mkSimple ("alive_allocW_" ++ spec2.name.getString!))
       elabCommand (← `(command|
         @[simp] theorem $lemWName (s : $storeId) (p : $ptrId)
-            (wr : _root_.Bytestore.Mem → Nat → _root_.Bytestore.Mem)
-            (hw : _root_.Bytestore.MemPrim.WritesFields $kind2Id wr) :
+            (wr : _root_.FlatStore.Mem → Nat → _root_.FlatStore.Mem)
+            (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
             $aliveId (s.allocW $kind2Id wr hw).2 p = $aliveId s p :=
-          _root_.Bytestore.MemPrim.MemMap.alive_allocW_kind_ne s $kind2Id wr hw p (by decide)))
+          _root_.FlatStore.MemPrim.MemMap.alive_allocW_kind_ne s $kind2Id wr hw p (by decide)))
 
 /-- The owning store: the generic owning slot map itself, with the typed operations.
 
-As for the plain store, the generated store **is** `_root_.Bytestore.MemPrim.OwnMap`, so the laws and the live
+As for the plain store, the generated store **is** `_root_.FlatStore.MemPrim.OwnMap`, so the laws and the live
 pointers are the ones proved in `Own.lean`. -/
 private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
     (specs : Array KindSpec) : CommandElabM Unit := do
   let schema := schemaId.getId
   if specs.all (·.owns.isEmpty) then return
   let storeId := mkIdent (schema ++ `OStore)
-  elabCommand (← `(command| abbrev $storeId := _root_.Bytestore.MemPrim.OwnMap $schemaId))
+  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.OwnMap $schemaId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
-  elabCommand (← `(command| def $emptyId : $storeId := _root_.Bytestore.MemPrim.OwnMap.empty))
+  elabCommand (← `(command| def $emptyId : $storeId := _root_.FlatStore.MemPrim.OwnMap.empty))
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (schema ++ spec.name)
@@ -515,7 +515,7 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
         theorem $aliveChildId (s : $storeId) (p : $ptrId) (h : $aliveId s p)
             (hne : ($uId s p h).raw ≠ 0) :
             $tgtAliveId s (⟨($uId s p h).raw⟩ : Ptr $tgtKindId) :=
-          _root_.Bytestore.MemPrim.OwnMap.alive_childN' s ⟨p, h⟩ $ownPat hne))
+          _root_.FlatStore.MemPrim.OwnMap.alive_childN' s ⟨p, h⟩ $ownPat hne))
     for (spec2, ft2) in specs.zip fieldTypeIds do
       let ns2 := kindNamespace schema spec2.name
       let ptr2Id := mkIdent (ptrTypeName schema spec2.name)
@@ -528,7 +528,7 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
         elabCommand (← `(command|
           @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (q : $ptr2Id) (v : $tyStx) :
               $aliveId ($setId s q v) p = $aliveId s p :=
-            _root_.Bytestore.MemPrim.OwnMap.alive_set s q $fieldPat v p))
+            _root_.FlatStore.MemPrim.OwnMap.alive_set s q $fieldPat v p))
 
 
 elab_rules : command
@@ -537,7 +537,7 @@ elab_rules : command
     -- Pass 1: the kinds.
     let kindIdents := kinds.map fun k =>
       match k with
-      | `(Bytestore.slotKind| | $name:ident => $_:slotField,*) => name
+      | `(FlatStore.slotKind| | $name:ident => $_:slotField,*) => name
       | _ => default
     let ctors ← kindIdents.mapM fun k => `(Lean.Parser.Command.ctor| | $k:ident)
     elabCommand (← `(command|
@@ -546,7 +546,7 @@ elab_rules : command
     let mut fieldTypeIds : Array Ident := #[]
     for k in kinds do
       match k with
-      | `(Bytestore.slotKind| | $kindId:ident => $flds:slotField,*) =>
+      | `(FlatStore.slotKind| | $kindId:ident => $flds:slotField,*) =>
         let ftName := fieldTypeName schema kindId.getId
         let ftId := mkIdent ftName
         fieldTypeIds := fieldTypeIds.push ftId
@@ -554,9 +554,9 @@ elab_rules : command
         let mut octors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
         for f in flds.getElems do
           match f with
-          | `(Bytestore.slotField| own $name:ident : $_:term) =>
+          | `(FlatStore.slotField| own $name:ident : $_:term) =>
             octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
-          | `(Bytestore.slotField| $name:ident : $_:term) =>
+          | `(FlatStore.slotField| $name:ident : $_:term) =>
             fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
           | _ => throwUnsupportedSyntax
         if fctors.isEmpty then
@@ -574,17 +574,17 @@ elab_rules : command
     let mut kindSpecs : Array KindSpec := #[]
     for k in kinds do
       match k with
-      | `(Bytestore.slotKind| | $kindId:ident => $flds:slotField,*) =>
+      | `(FlatStore.slotKind| | $kindId:ident => $flds:slotField,*) =>
         let mut raw : Array (Name × Expr × Nat) := #[]
         let mut rawOwns : Array (Name × Name) := #[]
         for f in flds.getElems do
           match f with
-          | `(Bytestore.slotField| own $name:ident : $tgt:term) =>
+          | `(FlatStore.slotField| own $name:ident : $tgt:term) =>
             match tgt with
             | `(term| $t:ident) => rawOwns := rawOwns.push (name.getId, t.getId)
             | _ => withRef tgt <| throwError "an own field holds a kind, written without a type: \
                 `own {name.getId} : <kind>`"
-          | `(Bytestore.slotField| $name:ident : $ty:term) =>
+          | `(FlatStore.slotField| $name:ident : $ty:term) =>
             let (fname, words, type) ← liftTermElabM do
               let type ← elabType ty
               let type ← instantiateMVars type
@@ -600,4 +600,4 @@ elab_rules : command
     elabStore schemaId fieldTypeIds kindSpecs
     elabOwnStore schemaId fieldTypeIds kindSpecs
 
-end Bytestore
+end FlatStore

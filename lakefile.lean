@@ -1,11 +1,11 @@
 import Lake
 open Lake DSL System
 
-package bytestore
+package flatstore
 
 /-- The library itself: the interface, the laws and the implementation. -/
 @[default_target]
-lean_lib Bytestore
+lean_lib FlatStore
 
 /-- The differential tests, the models they compare against, and the example schemas. A default
 target so that every file under `Test/` is checked by `lake build`, including the ones no

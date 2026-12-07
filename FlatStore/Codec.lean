@@ -14,7 +14,7 @@ lossless word encoding of it exists. Those codecs are built inside the library, 
 `Schema/Class.lean`, through the internal `FieldCodec` class that a `Schema` actually asks for.
 -/
 
-namespace Bytestore
+namespace FlatStore
 
 /-- How a value of type `α` is stored in `n` words. -/
 class Codec (α : Type) (n : outParam Nat) where
@@ -36,4 +36,4 @@ instance : Codec UInt8 1 := .ofWord (·.toUInt64) (·.toUInt8) fun a => by simp
 instance : Codec Bool 1 :=
   .ofWord (fun b => if b then 1 else 0) (· != 0) fun b => by cases b <;> decide
 
-end Bytestore
+end FlatStore
