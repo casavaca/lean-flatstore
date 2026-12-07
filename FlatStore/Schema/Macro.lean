@@ -31,6 +31,10 @@ The generated names, for a schema `K` with a kind `node` and a field `label`:
 | `K.node.setLabel` | `fun s p v => s.set p .label v` |
 | `K.node.new` | `alloc` with one argument per field, in the order written |
 
+A schema with an own field (`next : edge?`) gets one store too, also called `K.Store`, and its
+accessors have the same names: it is the owning `OwnMap K.Kind` rather than `MemMap K.Kind`, and
+each own field adds `K.node.next`, `K.node.putNext` and `K.node.takeNext`.
+
 This file holds the part that does not depend on the user's declaration: how a field's width is
 found (by synthesizing its `FieldCodec` and reducing `words`), and how the words of a kind are laid
 out into a slot. `Syntax.lean` holds the command itself.

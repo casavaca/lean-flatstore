@@ -1463,7 +1463,7 @@ Each operation below takes the store out of the record first, so that the write 
 
 /-- A new object whose field words `wr` writes, with empty own fields and no owner.
 `WritesFields` says `wr` writes what `alloc` writes, so this is `alloc` (`allocW_eq`), and
-`slot_schema` passes the straight line of one write per field that a kind's `onew` uses. -/
+`slot_schema` passes the straight line of one write per field that a kind's `new` uses. -/
 @[inline] def allocW (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr) :
     Ptr k × OwnMap K :=
   match u with

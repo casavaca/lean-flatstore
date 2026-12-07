@@ -133,7 +133,7 @@ runs the ring workload at `n` and `2n` and fails if any variant's time grows thr
 FlatStore/Codec.lean          Codec and the instances for the scalar types
 FlatStore/Schema/Class.lean   Schema, OwnSchema, Ptr and Ptr?
 FlatStore/Schema/Macro.lean   a field's width, and how a slot is laid out
-FlatStore/Schema/Syntax.lean  the slot_schema command: the schema, the stores, the accessors
+FlatStore/Schema/Syntax.lean  the slot_schema command: the schema, the store, the accessors
 FlatStore/MemPrim/Mem.lean    the memory: five primitives and their laws
 FlatStore/MemPrim/Bits.lean   the header word and how a pointer is packed
 FlatStore/MemPrim/Store.lean  the slot map: every operation, written once

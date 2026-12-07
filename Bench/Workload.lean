@@ -335,15 +335,15 @@ def bumpGen (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Stor
 
 The same ring, with the edge list owned: the walk down a node's edges reads one word per step and
 checks nothing, because what an own field holds is alive by the invariant. The liveness proof is
-carried along and moved across each write by the generated `oalive_oset_*` lemma.
+carried along and moved across each write by the generated `alive_set_*` lemma.
 -/
 
 open Macro in
-def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.OwnStore := Id.run do
-  let mut s := OwnGraph.OwnStore.empty
+def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.empty
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := OwnGraph.node.onew s i.toUInt32
+    let (p, s') := OwnGraph.node.new s i.toUInt32
     s := s'
     ns := ns.push p
   for i in [:n] do
@@ -351,7 +351,7 @@ def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.OwnStore 
       let a := ns[i]!
       -- Take the old head out of `a`, put the new edge in, and give the old head to the edge.
       let (old, s') := OwnGraph.node.takeFirstEdge s a
-      let (e, s'') := OwnGraph.edge.onew s' a b
+      let (e, s'') := OwnGraph.edge.new s' a b
       let s₃ := match old.toOption with
         | some o => OwnGraph.edge.putNext s'' e o
         | none => s''
@@ -359,49 +359,49 @@ def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.OwnStore 
   return (ns, s)
 
 open Macro in
-def ownGenSumEdges (s : OwnGraph.OwnStore) (e : Ptr OwnGraph.Kind.edge)
-    (h : OwnGraph.edge.oalive s e) : Nat → UInt64 → UInt64
+def ownGenSumEdges (s : OwnGraph.Store) (e : Ptr OwnGraph.Kind.edge)
+    (h : OwnGraph.edge.alive s e) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | fuel + 1, acc =>
-    let d := OwnGraph.edge.odstU s e h
+    let d := OwnGraph.edge.dstU s e h
     let q := OwnGraph.edge.nextU s e h
-    let acc := acc + (OwnGraph.node.olabel s d).toUInt64
+    let acc := acc + (OwnGraph.node.label s d).toUInt64
     if hq : q.raw = 0 then acc
     else ownGenSumEdges s ⟨q.raw⟩ (OwnGraph.edge.alive_next s e h hq) fuel acc
 
 open Macro in
-def sumOwnGen (s : OwnGraph.OwnStore) (ns : Array (Ptr OwnGraph.Kind.node)) : UInt64 := Id.run do
+def sumOwnGen (s : OwnGraph.Store) (ns : Array (Ptr OwnGraph.Kind.node)) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
-    acc := acc + (OwnGraph.node.olabel s p).toUInt64
-    if h : OwnGraph.node.oalive s p then
+    acc := acc + (OwnGraph.node.label s p).toUInt64
+    if h : OwnGraph.node.alive s p then
       let q := OwnGraph.node.firstEdgeU s p h
       if hq : q.raw = 0 then pure ()
       else acc := acc + ownGenSumEdges s ⟨q.raw⟩ (OwnGraph.node.alive_firstEdge s p h hq) 8 0
   return acc
 
 open Macro in
-def ownGenBumpEdges (s : OwnGraph.OwnStore) (e : Ptr OwnGraph.Kind.edge)
-    (h : OwnGraph.edge.oalive s e) : Nat → OwnGraph.OwnStore
+def ownGenBumpEdges (s : OwnGraph.Store) (e : Ptr OwnGraph.Kind.edge)
+    (h : OwnGraph.edge.alive s e) : Nat → OwnGraph.Store
   | 0 => s
   | fuel + 1 =>
-    let d := OwnGraph.edge.odstU s e h
+    let d := OwnGraph.edge.dstU s e h
     let q := OwnGraph.edge.nextU s e h
-    let v := OwnGraph.node.olabel s d
-    if hq : q.raw = 0 then OwnGraph.node.osetLabel s d (v + 1)
+    let v := OwnGraph.node.label s d
+    if hq : q.raw = 0 then OwnGraph.node.setLabel s d (v + 1)
     else
       -- The next edge is alive, and stays alive across the write.
       let hq' := OwnGraph.edge.alive_next s e h hq
-      have h' : OwnGraph.edge.oalive (OwnGraph.node.osetLabel s d (v + 1)) ⟨q.raw⟩ := by
-        rw [OwnGraph.edge.oalive_oset_node_label]; exact hq'
-      ownGenBumpEdges (OwnGraph.node.osetLabel s d (v + 1)) ⟨q.raw⟩ h' fuel
+      have h' : OwnGraph.edge.alive (OwnGraph.node.setLabel s d (v + 1)) ⟨q.raw⟩ := by
+        rw [OwnGraph.edge.alive_set_node_label]; exact hq'
+      ownGenBumpEdges (OwnGraph.node.setLabel s d (v + 1)) ⟨q.raw⟩ h' fuel
 
 open Macro in
-def bumpOwnGen (s₀ : OwnGraph.OwnStore) (ns : Array (Ptr OwnGraph.Kind.node)) :
-    OwnGraph.OwnStore := Id.run do
+def bumpOwnGen (s₀ : OwnGraph.Store) (ns : Array (Ptr OwnGraph.Kind.node)) :
+    OwnGraph.Store := Id.run do
   let mut s := s₀
   for p in ns do
-    if h : OwnGraph.node.oalive s p then
+    if h : OwnGraph.node.alive s p then
       let q := OwnGraph.node.firstEdgeU s p h
       if hq : q.raw = 0 then pure ()
       else s := ownGenBumpEdges s ⟨q.raw⟩ (OwnGraph.node.alive_firstEdge s p h hq) 8

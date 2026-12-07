@@ -30,18 +30,18 @@ def nextRand (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963
 def mix (h x : UInt64) : UInt64 := (h ^^^ x) * 1099511628211
 
 /-- Everything readable about the object numbered `raw`, on the generated store. -/
-def obsGen (s : OK.OwnStore) (raw : Nat) : UInt64 :=
+def obsGen (s : OK.Store) (raw : Nat) : UInt64 :=
   let n : Ptr OK.Kind.node := ⟨raw⟩
   let e : Ptr OK.Kind.edge := ⟨raw⟩
-  let h := mix 17 (OK.node.olabel s n).toUInt64
+  let h := mix 17 (OK.node.label s n).toUInt64
   let h := mix h (if (OK.node.firstEdge s n).raw = 0 then 1 else 2)
-  let h := mix h (OK.node.olabel s (OK.edge.osrc s e)).toUInt64
-  let h := mix h (OK.node.olabel s (OK.edge.odst s e)).toUInt64
+  let h := mix h (OK.node.label s (OK.edge.src s e)).toUInt64
+  let h := mix h (OK.node.label s (OK.edge.dst s e)).toUInt64
   let h := mix h (if (OK.edge.next s e).raw = 0 then 1 else 2)
-  let h := mix h (if OK.node.oalive s n then 1 else 0)
-  let h := mix h (if OK.edge.oalive s e then 2 else 0)
-  let h := mix h (if OK.node.oowned s n then 4 else 0)
-  mix h (if OK.edge.oowned s e then 8 else 0)
+  let h := mix h (if OK.node.alive s n then 1 else 0)
+  let h := mix h (if OK.edge.alive s e then 2 else 0)
+  let h := mix h (if OK.node.owned s n then 4 else 0)
+  mix h (if OK.edge.owned s e then 8 else 0)
 
 /-- The same, on the ownership model. -/
 def obsMap (u : OwnModel OK.Kind) (raw : Nat) : UInt64 :=
@@ -59,7 +59,7 @@ def obsMap (u : OwnModel OK.Kind) (raw : Nat) : UInt64 :=
 
 /-- One run: the sequence of per-step observation hashes, from both sides. -/
 def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run do
-  let mut s := OK.OwnStore.empty
+  let mut s := OK.Store.empty
   let mut u : OwnModel OK.Kind := OwnModel.empty
   let mut raws : Array Nat := #[]
   let mut uraws : Array Nat := #[]
@@ -77,23 +77,23 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
     let w := rnd / 3
     match (rnd / 1024).toNat % 10 with
     | 0 =>
-      let (p, s') := OK.node.onew s w.toUInt32
+      let (p, s') := OK.node.new s w.toUInt32
       let (q, u') := u.alloc OK.Kind.node fun | OK.NodeField.label => w.toUInt32
       s := s'; u := u'
       raws := raws.push p.raw
       uraws := uraws.push q.raw
     | 1 =>
-      let (p, s') := OK.edge.onew s ⟨r⟩ ⟨r2⟩
+      let (p, s') := OK.edge.new s ⟨r⟩ ⟨r2⟩
       let (q, u') := u.alloc OK.Kind.edge fun
         | OK.EdgeField.src => ⟨ur⟩ | OK.EdgeField.dst => ⟨ur2⟩
       s := s'; u := u'
       raws := raws.push p.raw
       uraws := uraws.push q.raw
     | 2 =>
-      s := OK.node.osetLabel s ⟨r⟩ w.toUInt32
+      s := OK.node.setLabel s ⟨r⟩ w.toUInt32
       u := u.set (⟨ur⟩ : Ptr OK.Kind.node) OK.NodeField.label w.toUInt32
     | 3 =>
-      s := OK.edge.osetDst s ⟨r⟩ ⟨r2⟩
+      s := OK.edge.setDst s ⟨r⟩ ⟨r2⟩
       u := u.set (⟨ur⟩ : Ptr OK.Kind.edge) OK.EdgeField.dst ⟨ur2⟩
     | 4 =>
       -- Put an edge in a node's own field: fails unless both are alive, the edge has no owner
@@ -115,9 +115,9 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       ts := ts.push (if q.raw = 0 then 1 else 2); tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 8 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
-        s := OK.node.ofree s ⟨r⟩; u := u.free (⟨ur⟩ : Ptr OK.Kind.node)
+        s := OK.node.free s ⟨r⟩; u := u.free (⟨ur⟩ : Ptr OK.Kind.node)
       else
-        s := OK.edge.ofree s ⟨r⟩; u := u.free (⟨ur⟩ : Ptr OK.Kind.edge)
+        s := OK.edge.free s ⟨r⟩; u := u.free (⟨ur⟩ : Ptr OK.Kind.edge)
     | _ =>
       ts := ts.push (obsGen s r); tm := tm.push (obsMap u ur)
   -- At the end, read every object ever allocated, on both sides.

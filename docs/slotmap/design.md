@@ -84,7 +84,7 @@ if h : Graph.node.alive s p then Graph.node.labelU s p h else 0
 A field type with no `Codec` is reported where the schema is written, naming the type.
 
 Own fields are declared in the same place, and the command then generates the `OwnSchema` instance
-and an owning store beside the plain one:
+and makes the schema's one store the owning one:
 
 ```lean
 slot_schema OwnGraph where
@@ -102,12 +102,14 @@ nothing, and owns what it holds. The `?` is not decoration — an own field has 
 empty, because the parent is allocated before the child exists. Owning a child that is always
 there is a different layout and is not supported yet; writing `next : edge` says so.
 
-`OwnGraph.OwnStore` is `OwnMap OwnGraph.Kind`, with `OwnGraph.node.onew`,
-`OwnGraph.node.putFirstEdge`, `OwnGraph.node.takeFirstEdge`, `OwnGraph.node.firstEdge`,
-`OwnGraph.node.oowned` and `OwnGraph.node.ofree`, and the unchecked reads the ownership layer is
-for: `OwnGraph.node.firstEdgeU` reads the own word given a proof that the object is alive,
-`OwnGraph.node.alive_firstEdge` says what it holds is alive, and
-`OwnGraph.edge.oalive_oset_node_label` carries such a proof across a data write.
+A schema generates one store, and for this one `OwnGraph.Store` is `OwnMap OwnGraph.Kind`. Its
+accessors are named as the plain store's are — `OwnGraph.node.new`, `OwnGraph.node.label`,
+`OwnGraph.node.setLabel`, `OwnGraph.node.alive`, `OwnGraph.node.free` — and each own field adds
+`OwnGraph.node.firstEdge`, `OwnGraph.node.putFirstEdge` and `OwnGraph.node.takeFirstEdge`, plus
+`OwnGraph.node.owned`, which says whether something owns the object. Then the unchecked reads the
+ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word given a proof that the
+object is alive, `OwnGraph.node.alive_firstEdge` says what it holds is alive, and
+`OwnGraph.edge.alive_set_node_label` carries such a proof across a data write.
 
 ## Schema
 
@@ -262,7 +264,7 @@ The back-pointer is not the owning field's word index alone but `oaddr * 32 + cl
 slot number, so without it one object's back-pointer could name another object's field, and
 `owner_unique` — two own fields holding the same object are the same field — would be false.
 
-For a schema written by hand, `OwnMap K` is the same store as the generated `OwnGraph.OwnStore`:
+For a schema written by hand, `OwnMap K` is the same store as the generated `OwnGraph.Store`:
 
 ```lean
 -- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak

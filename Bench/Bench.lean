@@ -65,11 +65,11 @@ readings around the call. -/
     IO UInt64 := pure (sumGen s ns)
 
 @[noinline] def runBuildOwnGen (n : Nat) :
-    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.OwnStore) := pure (buildOwnGen n)
-@[noinline] def runBumpOwnGen (s : Macro.OwnGraph.OwnStore)
+    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen n)
+@[noinline] def runBumpOwnGen (s : Macro.OwnGraph.Store)
     (ns : Array (Ptr Macro.OwnGraph.Kind.node)) :
-    IO Macro.OwnGraph.OwnStore := pure (bumpOwnGen s ns)
-@[noinline] def runSumOwnGen (s : @& Macro.OwnGraph.OwnStore)
+    IO Macro.OwnGraph.Store := pure (bumpOwnGen s ns)
+@[noinline] def runSumOwnGen (s : @& Macro.OwnGraph.Store)
     (ns : @& Array (Ptr Macro.OwnGraph.Kind.node)) : IO UInt64 := pure (sumOwnGen s ns)
 
 @[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()

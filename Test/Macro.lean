@@ -60,4 +60,15 @@ example (s : Graph.Store) (p : Graph.Node) :
     Graph.node.alive (Graph.node.free s p) p = false :=
   Graph.node.free_dead s p
 
+/-- A schema with an own field generates one store as well, called `Store` like the plain one and
+with the same accessor names; what it adds is `put` and `take` on the own fields. -/
+def ownRingLabel : UInt32 :=
+  let (a, s) := OwnGraph.node.new OwnGraph.Store.empty 1
+  let (b, s) := OwnGraph.node.new s 2
+  let (e, s) := OwnGraph.edge.new s a b
+  let s := OwnGraph.node.putFirstEdge s a e
+  OwnGraph.node.label s (OwnGraph.edge.dst s e)
+
+example : ownRingLabel = 2 := by native_decide
+
 end Macro
