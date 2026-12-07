@@ -110,8 +110,10 @@ instance : Inhabited Mem := ⟨empty⟩
 def read (m : @& Mem) (i : Nat) : Nat :=
   Quotient.lift (fun a => a.getD i 0) (fun _ _ h => getD_of_equiv h i) m
 
-/-- The memory with `v` at address `i`. -/
-def write (m : Mem) (i v : Nat) : Mem :=
+/-- The memory with `v` at address `i`. Inlined: the address that is already in the array, which
+is nearly every write, becomes a bounds compare and a store where the write is made, and the
+growing case stays one call to `putSlow`. -/
+@[inline] def write (m : Mem) (i v : Nat) : Mem :=
   Quotient.lift (fun a => Quotient.mk _ (put a i v))
     (fun _ _ h => Quotient.sound fun j => by
       rw [getD_put, getD_put, getD_of_equiv h j]) m
@@ -120,7 +122,7 @@ def write (m : Mem) (i v : Nat) : Mem :=
 def readU64 (m : @& Mem) (i : Nat) : UInt64 := (m.read i).toUInt64
 
 /-- The memory with the word `w` at address `i`. -/
-def writeU64 (m : Mem) (i : Nat) (w : UInt64) : Mem := m.write i w.toNat
+@[inline] def writeU64 (m : Mem) (i : Nat) (w : UInt64) : Mem := m.write i w.toNat
 
 /-! ## The laws of a memory -/
 

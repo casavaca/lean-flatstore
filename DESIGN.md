@@ -58,11 +58,17 @@ is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not
 is a tagged word, and replacing one is a test of the old value for a reference count, which is
 nothing for a scalar.
 
-Making `read` and `readU64` `@[inline]` saves 3.5% of the instructions of `gen` (5.71·10⁹ against
-5.91·10⁹) and makes `lincheck` fail: the `own` variant's bump then copies the array on every
-write — its ratio goes from 2.0 to 3.8 — because the inlined read changes which reference the
-compiler keeps alive across the write. `put` is inlined, `read` and `write` are not, and
-`lincheck` is the test that notices if that changes.
+Making `read` and `readU64` `@[inline]` saves 3.5% of the instructions of `gen` (5.61·10⁹ against
+5.81·10⁹) and makes `lincheck` fail: the `own` variant's bump then copies the array on every
+write — its bump of 10⁵ nodes goes from 9 ms to 30 s — because the inlined read changes which
+reference the compiler keeps alive across the write. `put`, `write` and `writeU64` are inlined,
+`read` and `readU64` are not, and `lincheck` is the test that notices if that changes.
+
+Inlining the write side saves 2.2% of the instructions of `gen` (5.68·10⁹) for 3.5% more object
+code: a write that lands inside the array becomes a bounds compare and a store at the call site,
+and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory owned, so
+inlining it hands the caller no reference it did not already have, and every `lincheck` ratio
+stays at 2.0.
 
 ## Layout
 
