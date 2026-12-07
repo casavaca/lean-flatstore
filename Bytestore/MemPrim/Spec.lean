@@ -1304,6 +1304,12 @@ theorem wf_set {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v :
     · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
       exact h.tabs c
 
+/-- `modify` is a field write, so it keeps the invariant for the same reason. -/
+theorem wf_modify {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) : Wf (st.modify p f g) := by
+  rw [Store.modify_eq]
+  exact wf_set h p f _
+
 /-! ## The slot map a user works with
 
 A store that keeps the invariant. There is no seal and no unsafe cast: the store **is** the
@@ -1333,6 +1339,11 @@ instance : Inhabited (MemMap K) := ⟨empty⟩
 @[inline] def getA (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) : Ty f :=
   u.store.getA p f h
 
+/-- Two fields of one object, read with one liveness check rather than one per field. It is the
+pair of `get`s, which `get2_eq` says, so a dead pointer reads the two defaults. -/
+@[inline] def get2 (u : MemMap K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
+  u.store.get2 p f g
+
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing.
 
 Each of the three operations below takes the store out of the record first. Projecting it while
@@ -1341,6 +1352,13 @@ destructured so that the write is in place, which `lincheck` checks. -/
 @[inline] def set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : MemMap K :=
   match u with
   | ⟨st, h⟩ => ⟨st.set p f v, wf_set h p f v⟩
+
+/-- Change one field of an object: the read and the write share one liveness check. It is the
+`set` of the `get`, which `modify_eq` says, so a dead pointer changes nothing. -/
+@[inline] def modify (u : MemMap K) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) : MemMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.modify p f g, wf_modify h p f g⟩
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def alloc (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × MemMap K :=
@@ -1398,6 +1416,20 @@ theorem get_dead (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p
 theorem getA_eq_get (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
     u.getA p f h = u.get p f :=
   MemPrim.getA_eq_get u.store p f h
+
+/-- One liveness check for two fields reads what two `get`s read. -/
+theorem get2_eq (u : MemMap K) {k : K} (p : Ptr k) (f g : Field k) :
+    u.get2 p f g = (u.get p f, u.get p g) :=
+  Store.get2_eq u.store p f g
+
+/-- One liveness check for a read and a write does what `set` of `get` does. -/
+theorem modify_eq (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
+    u.modify p f g = u.set p f (g (u.get p f)) := by
+  match u with
+  | ⟨st, h⟩ =>
+    unfold modify set
+    simp only [Store.modify_eq]
+    rfl
 
 theorem alive_set (u : MemMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (u.set p f v).alive q = u.alive q :=

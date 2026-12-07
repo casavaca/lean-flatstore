@@ -288,8 +288,8 @@ open Macro in
 def genSumEdges (s : GKind.Store) (e : Ptr GKind.edge) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | fuel + 1, acc =>
-    let d := GKind.edge.dst s e
-    let q := GKind.edge.next s e
+    -- One liveness check for the edge's two fields.
+    let (d, q) := GKind.edge.get2 s e .dst .next
     let acc := acc + (GKind.node.label s d).toUInt64
     if q.raw = 0 then acc else genSumEdges s ⟨q.raw⟩ fuel acc
 
@@ -297,8 +297,8 @@ open Macro in
 def sumGen (s : GKind.Store) (ns : Array (Ptr GKind.node)) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
-    acc := acc + (GKind.node.label s p).toUInt64
-    let q := GKind.node.firstEdge s p
+    let (lbl, q) := GKind.node.get2 s p .label .firstEdge
+    acc := acc + lbl.toUInt64
     if q.raw = 0 then pure () else acc := acc + genSumEdges s ⟨q.raw⟩ 8 0
   return acc
 
@@ -306,10 +306,9 @@ open Macro in
 def genBumpEdges (s : GKind.Store) (e : Ptr GKind.edge) : Nat → GKind.Store
   | 0 => s
   | fuel + 1 =>
-    let d := GKind.edge.dst s e
-    let q := GKind.edge.next s e
-    let v := GKind.node.label s d
-    let s := GKind.node.setLabel s d (v + 1)
+    -- One liveness check for the edge's two fields, and one for the node's read and write back.
+    let (d, q) := GKind.edge.get2 s e .dst .next
+    let s := GKind.node.modifyLabel s d (· + 1)
     if q.raw = 0 then s else genBumpEdges s ⟨q.raw⟩ fuel
 
 open Macro in

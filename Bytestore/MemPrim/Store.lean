@@ -160,6 +160,29 @@ theorem Store.getA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.a
   unfold Store.getA
   rw [valAt_eq]
 
+theorem Store.getA_eq_get' (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
+    st.getA p f h = st.get p f := by
+  unfold Store.getA Store.get
+  simp [h]
+
+/-- Two fields of one object, read with one liveness check.
+
+The check is a read of the header memory, so a pointer whose fields are read one at a time pays
+one such read per field: `get2` reads the header once and both fields off the same table and the
+same slot address. `get2_eq` says it is the pair of `get`s, so no law has to be reproved for it —
+a dead pointer still reads the defaults, which is why there is no liveness argument to supply. -/
+@[inline] def Store.get2 (st : Store K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
+  let t := st.tab (cls k)
+  if aliveRaw t (kindIdx k) p.raw then
+    let b := slotBase (slotWidth k) p.raw
+    (valAt t b f, valAt t b g)
+  else (dflt f, dflt g)
+
+theorem Store.get2_eq (st : Store K) {k : K} (p : Ptr k) (f g : Field k) :
+    st.get2 p f g = (st.get p f, st.get p g) := by
+  unfold Store.get2 Store.get Store.alive
+  split <;> simp_all
+
 /-! ## Writing -/
 
 /-- One word of a field.
@@ -210,6 +233,27 @@ write to any of that slot's fields stays inside. -/
       | ⟨hdr, fld, next, head⟩ =>
         ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
   else st
+
+/-- Change one field of an object, reading it and writing it back with one liveness check.
+
+`get` then `set` checks liveness twice, and each check is a read of the header memory. `modify_eq`
+says this is that `set` of that `get`, so a dead pointer still changes nothing. -/
+@[inline] def Store.modify (st : Store K) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) : Store K :=
+  if h : st.alive p then
+    let v := g (st.getA p f h)
+    st.modifyTab (cls k) fun t =>
+      match t with
+      | ⟨hdr, fld, next, head⟩ =>
+        ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
+  else st
+
+theorem Store.modify_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
+    st.modify p f g = st.set p f (g (st.get p f)) := by
+  unfold Store.modify Store.set
+  split
+  case isTrue h => rw [Store.getA_eq_get']
+  case isFalse h => rfl
 
 /-! ## Allocating and freeing -/
 

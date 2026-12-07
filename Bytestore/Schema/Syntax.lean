@@ -52,6 +52,10 @@ private def ptrTypeName (schema kind : Name) : Name :=
 private def setterName (field : Name) : Name :=
   Name.mkSimple ("set" ++ field.getString!.capitalize)
 
+/-- `modifyLabel` from `label`. -/
+private def modifierName (field : Name) : Name :=
+  Name.mkSimple ("modify" ++ field.getString!.capitalize)
+
 /-- What a kind's `new` passes to `allocW`: a straight line of writes, one `writeField` per field
 at a literal offset, and the proof that it writes what `alloc`'s run over `fields k` writes.
 
@@ -261,6 +265,7 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
     CommandElabM Unit := do
   let schema := schemaId.getId
   let storeId := mkIdent (schema ++ `Store)
+  let tyId := mkIdent (schema ++ `Ty)
   elabCommand (← `(command| abbrev $storeId := _root_.Bytestore.MemPrim.MemMap $schemaId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
   elabCommand (← `(command|
@@ -306,6 +311,19 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
       elabCommand (← `(command|
         @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : $tyStx :=
           (s.getA p $fieldPat h : $tyStx)))
+      -- A read and a write back under one liveness check.
+      let modId := mkIdent (ns ++ modifierName f.name)
+      elabCommand (← `(command|
+        @[inline] def $modId (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) : $storeId :=
+          s.modify p $fieldPat
+            (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat from g)))
+    -- Two fields of one object under one liveness check. One definition per kind rather than one
+    -- per pair of fields: the two fields are arguments, and at a call site they are constructors,
+    -- so the class, the width, the indices and the codecs are still literals.
+    let get2Id := mkIdent (ns ++ `get2)
+    elabCommand (← `(command|
+      @[inline] def $get2Id (s : $storeId) (p : $ptrId) (f g : $ft) :
+          @$tyId $kindId f × @$tyId $kindId g := s.get2 p f g))
     -- The laws, which are the laws of the store.
     let aliveSetName := mkIdent (ns ++ `free_dead)
     for f in spec.fields do
@@ -330,6 +348,21 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
         theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
             $uId s p h = $getId s p :=
           _root_.Bytestore.MemPrim.MemMap.getA_eq_get s p $fieldPat h))
+      let modId := mkIdent (ns ++ modifierName f.name)
+      let modName := mkIdent (ns ++ Name.mkSimple
+        ((modifierName f.name).getString! ++ "_eq"))
+      elabCommand (← `(command|
+        theorem $modName (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) :
+            $modId s p g = $setId s p (g ($getId s p)) :=
+          _root_.Bytestore.MemPrim.MemMap.modify_eq s p $fieldPat
+            (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat
+              from g)))
+    let get2Id := mkIdent (ns ++ `get2)
+    let get2Name := mkIdent (ns ++ `get2_eq)
+    elabCommand (← `(command|
+      theorem $get2Name (s : $storeId) (p : $ptrId) (f g : $ft) :
+          $get2Id s p f g = (s.get p f, s.get p g) :=
+        _root_.Bytestore.MemPrim.MemMap.get2_eq s p f g))
     elabCommand (← `(command|
       theorem $aliveSetName (s : $storeId) (p : $ptrId) :
           $aliveId ($freeId s p) p = false := (_root_.Bytestore.MemPrim.MemMap.free_dead s p).1))
