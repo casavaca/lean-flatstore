@@ -22,7 +22,7 @@ type is either a type with a `Codec` (`UInt32`), a pointer to a kind of the same
 its bare name (`Ptr node`, or `Ptr? node` for one that may be empty), or an own field, below.
 
 That gives the kinds as `Graph.Kind`, a field type per kind, the `Schema` instance with every
-proof, a pointer type per kind (`Graph.Node`), and the typed operations with their laws:
+proof, a pointer type per kind (`Graph.NodePtr`), and the typed operations with their laws:
 
 ```lean
 let a := Graph.node.new Graph.Store.empty 1 .nil
@@ -40,7 +40,7 @@ bound whole, and `.pair` turns it into an actual pair where one is wanted (`Stat
 `MemMap Graph.Kind`, and each accessor is the generic operation at a concrete kind and field:
 
 ```lean
-@[inline] def Graph.node.label (s : Graph.Store) (p : Graph.Node) : UInt32 :=
+@[inline] def Graph.node.label (s : Graph.Store) (p : Graph.NodePtr) : UInt32 :=
   s.get p Graph.NodeField.label
 ```
 
@@ -122,7 +122,8 @@ when a field of that schema starts owning what it points at.
 
 What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge` reads the field,
 `OwnGraph.node.putFirstEdge` fills it, `OwnGraph.node.takeFirstEdge` empties it and hands back
-what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it, and
+what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it,
+`OwnGraph.node.newOwningFirstEdge` allocates the node that takes over an edge nothing owns, and
 `OwnGraph.node.owned` says whether something owns an object. The own field itself is a constructor
 of `OwnGraph.NodeOwn`, which is what an operation named on the store takes:
 `s.freeAt a OwnGraph.NodeOwn.firstEdge` frees the head of `a`'s list through `a`.
@@ -145,7 +146,9 @@ let s := OwnGraph.node.putFirstEdge re.store ra.ptr re.ptr
 
 `takeFirstEdge s a` asks that `a` be alive — an empty field is not a failure, it is the `nil` that
 comes back — and has the same three forms, as does `free`, which asks that nothing own what it
-frees. `newIntoFirstEdge` asks that the owner be alive and the field empty.
+frees. The two allocations ask for the facts about the object that is already there and prove the
+rest from the allocation: `newIntoFirstEdge` that the owner be alive and its field empty,
+`newOwningFirstEdge` that the child be alive and unowned.
 
 One law reads differently in the two stores, and it is the law ownership is about:
 `Graph.node.free_dead` says a freed object is dead, where `OwnGraph.node.free_dead` says so of an
@@ -311,7 +314,7 @@ The operations in use — a new edge at the head of `a`'s list, with the old hea
 
 ```lean
 -- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
-def addEdge (s : OwnGraph.Store) (a b : OwnGraph.Node)
+def addEdge (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
     (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
   let t := OwnGraph.node.takeFirstEdge s a               -- the old head: ownership moves out
   let r := OwnGraph.node.newIntoFirstEdge t.store a a b  -- the new head, owned by `a`
@@ -360,7 +363,9 @@ free      : (u : OwnMap K) → (p : Ptr k) → owned u p = false → OwnMap K
 freeAt    : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → alive u n → OwnMap K
 allocInto : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → (init) →
               alive u n → child u n o = .nil → Alloced (Ptr (target o)) (OwnMap K)
-allocIntoW : the same with the straight line of writes a generated `new` has
+allocOwning : (u : OwnMap K) → (k : K) → (o : Own k) → (child : Ptr (target o)) → (init) →
+              alive u child → owned u child = false → Alloced (Ptr k) (OwnMap K)
+allocIntoW, allocOwningW : the same two with the straight line of writes a generated `new` has
 ```
 
 Every proof above is an `autoParam` — written `(h : … := by own_tactic)` — so a caller that holds
@@ -397,6 +402,7 @@ an own field of a live object holds is alive, so a walk down an owned chain need
 | `alive_set`, `alive_put`, `alive_take`, `alive_alloc` | a data write, a `put`, a `take` and an allocation leave every live object alive |
 | `distinct_alloc`, `distinct_kind` | a new object is not one that was alive, and two kinds with different kind numbers never name one object |
 | `alive_allocInto_self`, `owned_allocInto_self`, `child_allocInto_self`, and the `allocIntoW` row of the same | what `allocInto` hands back is alive, owned by the field it went into, and has empty own fields |
+| `alive_allocOwning_self`, `owned_allocOwning_self`, `child_allocOwning`, `owned_allocOwning_child`, and the `allocOwningW` row of the same | what `allocOwning` hands back is alive and unowned, its field holds the child it was given, and that child now has an owner |
 | `childA_eq_child`, `getA_eq_get` | the unchecked reads read what the checked ones read |
 | `get_set_self`, `get_set_other`, `get_set_field`, `get_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`, `modify_eq`, `alive_set`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne`, `raw_ne_zero` | the data-field laws of the plain slot map, over the owning store, word for word |
 | `free_dead` | after `free s p h`, `p` is dead; the plain store's law word for word, since the hypothesis is `free`'s own argument here |
@@ -410,7 +416,7 @@ proof is an `autoParam`. `getA` reads a data field through one, `childA` walks a
 `alive_childA` gives the next step's proof, so a walk down an owned chain writes nothing:
 
 ```lean
-def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.Edge)
+def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.EdgePtr)
     (he : OwnGraph.edge.alive s e := by own_tactic) : UInt64 :=
   match fuel with
   | 0 => acc
@@ -439,6 +445,12 @@ off one law at a time until the fact the caller holds is reached. It runs with `
 store that arrives through `let` bindings is unfolded to the operations that made it. A generated
 schema puts its accessors in the set as well, so a goal written in `OwnGraph.node.alive` becomes
 one about `OwnMap.alive` before the laws run.
+
+**What an operation of your own needs.** The set is the tactic's whole knowledge, so a `def` of
+yours between two library calls is a name it has no law about and a chain through it stops. Either
+tag the definition `@[own_facts]`, which lets the tactic unfold it, or state the facts it
+guarantees as theorems and tag those; the slot map's
+[README](README.md#extending-it-an-operation-of-your-own) works both through.
 
 **What it does not prove.** Anything that needs the invariant rather than the history of the
 store: that the tail of an edge list is not the edge that owns it, for instance, which is true but

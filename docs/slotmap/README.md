@@ -29,7 +29,7 @@ has the two nodes it joins and the next edge in the list. `Ptr node` is a handle
 the kind `node`, written with the kind's bare name, and `Ptr? node` one that may be empty (`.nil`).
 
 From this `slot_schema` generates the kinds (`Graph.Kind.node`), the store (`Graph.Store`), a
-handle type per kind (`Graph.Node`, and `Graph.Node?` for one that may be empty), and for each
+handle type per kind (`Graph.NodePtr`, and `Graph.NodePtr?` for one that may be empty), and for each
 kind a function that creates an object (`Graph.node.new`), a getter and a setter per field
 (`Graph.node.label`, `Graph.node.setFirstEdge`, …), and a theorem per law. A field that owns what
 it points at brings a few more, listed with ownership below.
@@ -48,7 +48,7 @@ def ring3Label : UInt32 :=
   Graph.node.label s (Graph.edge.dst s e.ptr)             -- follow the edge, read the label
 
 -- one of the generated theorems: a value written to a live node's label reads back
-example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive s p) :
     Graph.node.label (Graph.node.setLabel s p v) p = v :=
   Graph.node.label_set_self s p v h
 ```
@@ -93,7 +93,7 @@ true, and what the store hands you back for free is what they make safe.
 walk down a chain checks once at the top and never again:
 
 ```lean
-def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.Cell)
+def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.CellPtr)
     (hc : Stack.cell.alive s c := by own_tactic) : UInt32 :=
   match fuel with
   | 0 => acc
@@ -177,11 +177,13 @@ fields only —
 
 ```lean
 #check Stack.cell.new
--- Stack.cell.new : Stack.Store → (value : UInt32) → Alloced Stack.Cell Stack.Store
+-- Stack.cell.new : Stack.Store → (value : UInt32) → Alloced Stack.CellPtr Stack.Store
 ```
 
-— and the field is filled afterwards, with `putNext`, or by allocating the child straight into it
-with `newIntoNext`, which is the allocation and the `put` with nothing in between. For
+— and the field is filled afterwards, with `putNext`, or by allocating one of the two objects
+straight into its place beside the other: `newIntoNext` allocates the child into the field of a
+parent that is already there, and `newOwningNext` allocates the parent of a child that is already
+there and has no owner. Each is the allocation and the `put` with nothing in between. For
 `next : cell?` the names are:
 
 | name | what it is |
@@ -190,60 +192,52 @@ with `newIntoNext`, which is the allocation and the `put` with nothing in betwee
 | `Stack.cell.nextU` | reads it given that the cell is alive |
 | `Stack.cell.putNext` | fills an empty field |
 | `Stack.cell.takeNext` | empties it and hands back what it held, as `.taken` and `.store` |
-| `Stack.cell.newIntoNext` | allocates a cell straight into the field |
+| `Stack.cell.newIntoNext` | allocates a cell into the field of a cell that is already there |
+| `Stack.cell.newOwningNext` | allocates a cell whose field holds a cell that is already there |
 | `Stack.cell.owned` | whether some own field holds this cell |
 | `Stack.cell.free` | frees a cell nothing owns |
 | `Stack.cell.alive_next` | what a live cell's field holds is alive |
 | `Stack.CellOwn.next` | the field itself, where an operation asks for one: `s.freeAt c …` |
 
+The last two allocations are a mirror pair, and which one a program wants is which end it builds
+from. A tree grown downwards from its root is a run of `newIntoNext`: the parent is there, the
+child is new. A list or a stack grown from its last element is a run of `newOwningNext`: the child
+is there with nobody owning it, and the new object is the one that takes it over — which is a
+push. `newOwningNext` hands back a cell that is alive and that nothing owns, so it is a root in
+its turn and the next push may be handed it.
+
 An operation that cannot run under every condition comes in three forms, as `a[i]`, `a[i]?` and
 `a[i]!` do for an array: `putNext` takes the conditions as proofs, `putNext?` tests them and
-answers `none`, `putNext!` tests them and panics, leaving the store as it was. So do `takeNext`,
-`newIntoNext` and `free`.
+answers `none`, `putNext!` tests them and panics, leaving the store as it was. So do `takeNext`
+and `free`. The two allocations come in the proved form only; where their conditions are not to be
+had, do the two steps by hand and let the second one test — which is what `push!` below is.
 
 ### A handle that arrives from outside
 
-The proofs are `autoParam`s that `own_tactic` fills, and it fills one by looking at the operations
-the store it is given was made by. A handle a function was *handed* has no such history, so **the
-function says what it needs about it in its signature**. For a push — the new cell owns the old
-root — that is two parameters:
-
-```lean
-def push (s : Stack.Store) (top : Stack.Cell) (v : UInt32)
-    (ha : Stack.cell.alive s top := by own_tactic)
-    (ho : Stack.cell.owned s top = false := by own_tactic) :
-    Alloced Stack.Cell Stack.Store :=
-  let r := Stack.cell.new s v
-  ⟨r.ptr, Stack.cell.putNext r.store r.ptr top⟩
-```
-
-Those two facts together say "`top` is the root of a stack", so the signature is the data
-structure's invariant written down, and the body writes no proof: `own_tactic` carries both across
-the allocation to where `putNext` wants them.
-
-`push` is an operation of your own now, and its caller is in the position the tactic was in — a
-handle whose history is a call to `push`, which the tactic does not look inside. So hand the caller
-the two facts, with the attribute the library's own laws carry:
-
-```lean
-@[simp, own_facts] theorem alive_push (s : Stack.Store) (top : Stack.Cell) (v : UInt32) (ha ho) :
-    Stack.cell.alive (push s top v ha ho).store (push s top v ha ho).ptr = true := by
-  simp +zetaDelta only [push, own_facts, *]
-
-@[simp, own_facts] theorem owned_push (s : Stack.Store) (top : Stack.Cell) (v : UInt32) (ha ho) :
-    Stack.cell.owned (push s top v ha ho).store (push s top v ha ho).ptr = false := by
-  simp +zetaDelta only [push, own_facts, *]
-```
-
-With those two, a stack is built and read with no proof written anywhere:
+A stack of three cells, built and read with no proof written anywhere:
 
 ```lean
 def sum3 : UInt32 :=
   let a := Stack.cell.new Stack.Store.empty 1
-  let b := push a.store a.ptr 2
-  let c := push b.store b.ptr 3
+  let b := Stack.cell.newOwningNext a.store a.ptr 2
+  let c := Stack.cell.newOwningNext b.store b.ptr 3
   total c.store 8 0 c.ptr                      -- 6
 ```
+
+Each push needs two facts about the cell it is handed — alive, and owned by nothing — and in that
+chain `own_tactic` has them, because the proofs are `autoParam`s and it fills one by looking at the
+operations the store it is given was made by: `b.store` and `b.ptr` are the call above, and
+`newOwningNext`'s laws say what that call left alive and unowned.
+
+A handle a function was *handed* has no such history. So **the function says what it needs about it
+in its signature**, as `total` does above: `hc : Stack.cell.alive s c` is not a proof the body
+writes, it is a condition on the caller, and `own_tactic` fills it at each call site where the
+fact is to be had. A signature of that shape is the data structure's invariant written down: the
+two facts `newOwningNext` asks about the cell it is handed say, together, that that cell is the
+root of a stack.
+
+Writing an *operation* of your own, rather than a reader, takes one step more than this, and
+[Extending it](#extending-it-an-operation-of-your-own) below is that step.
 
 ### Or test the conditions instead
 
@@ -251,7 +245,8 @@ Where the facts are not to be had — a handle read out of a file, one the surro
 track of — the `!` form takes the same arguments and tests the conditions when it runs:
 
 ```lean
-def push! (s : Stack.Store) (top : Stack.Cell?) (v : UInt32) : Alloced Stack.Cell Stack.Store :=
+def push! (s : Stack.Store) (top : Stack.CellPtr?) (v : UInt32) :
+    Alloced Stack.CellPtr Stack.Store :=
   let r := Stack.cell.new s v
   match top.toOption with
   | none => r
@@ -275,7 +270,7 @@ form.
 A `match` on a `Ptr?` binds its equation for the same reason — `match h : …`, not `match …`:
 
 ```lean
-def insertAfter (s : Stack.Store) (c : Stack.Cell) (v : UInt32)
+def insertAfter (s : Stack.Store) (c : Stack.CellPtr) (v : UInt32)
     (hc : Stack.cell.alive s c := by own_tactic) : Stack.Store :=
   let t := Stack.cell.takeNext s c                 -- the old tail: alive, and now unowned
   let r := Stack.cell.newIntoNext t.store c v      -- the new cell, owned by `c`
@@ -290,6 +285,121 @@ them to apply to, and the `putNext` asks for its proofs in writing.
 
 All of this section is `Test/Stack.lean`. What the tactic can and cannot get for you, and the
 laws, are in [`design.md`](design.md).
+
+## Extending it: an operation of your own
+
+Everything above is a call to an operation the library generated, and not one of them needed a
+proof written: `own_tactic` filled every condition. Compose two of them into an operation of your
+own, and the call after it stops going through.
+
+Here is a push composed by hand — the allocation and the `put` that `newOwningNext` does in one
+step — with the two facts it needs about the root it is handed in its signature:
+
+```lean
+def push (s : Stack.Store) (top : Stack.CellPtr) (v : UInt32)
+    (ha : Stack.cell.alive s top := by own_tactic)
+    (ho : Stack.cell.owned s top = false := by own_tactic) :
+    Alloced Stack.CellPtr Stack.Store :=
+  let r := Stack.cell.new s v
+  ⟨r.ptr, Stack.cell.putNext r.store r.ptr top⟩
+```
+
+That compiles, and its body writes no proof. A second push onto its result does not compile:
+
+```lean
+let a := Stack.cell.new Stack.Store.empty 1
+let b := push a.store a.ptr 2
+let c := push b.store b.ptr 3        -- fails here
+```
+
+```
+own_tactic could not prove this condition of the operation.
+b : Alloced Stack.CellPtr Stack.Store := push a.store a.ptr 2 ⋯ ⋯
+⊢ Stack.cell.alive b.store b.ptr = true
+```
+
+### What the tactic knows
+
+`own_tactic` does not search. It is one `simp` with a fixed set of lemmas — the set is called
+`own_facts` — and `rfl`, `assumption` or `decide` at the bottom. The set holds one small law per
+library operation, each saying what that operation does to the three things a condition is ever
+about: whether an object is alive, whether something owns it, and what an own field holds.
+`alive_put` says a `put` changes nobody's liveness; `owned_taken` says what a `take` hands back
+has no owner; `child_allocOwningW` says the new object's field holds the child it was given. There
+are seventy-five of them in `Own.lean`, and eighteen places in the macro where a generated
+definition or law is given the same tag.
+
+So the way the tactic proves a condition is to rewrite the store it is looking at back through the
+operations that made it, until what is left is `rfl` or a fact the context already holds.
+`b.store` above is a call to `push`. `push` is a name the set has no law about, and nothing in the
+context says anything about it, so the rewriting stops there and the condition is left standing.
+
+Unfolding `push` anyway is not something the tactic may do on its own: unfolding whatever
+definition it meets is how a `simp` call stops terminating, and what a function of yours does
+between two library calls is not for the tactic to assume. **The way across is that your operation
+joins the set, and you choose how.**
+
+### ① Let the tactic unfold it
+
+The least work, and what to reach for first — put the definition itself in the set:
+
+```lean
+@[own_facts] def push (s : Stack.Store) (top : Stack.CellPtr) (v : UInt32)
+    (ha : Stack.cell.alive s top := by own_tactic)
+    (ho : Stack.cell.owned s top = false := by own_tactic) :
+    Alloced Stack.CellPtr Stack.Store :=
+  let r := Stack.cell.new s v
+  ⟨r.ptr, Stack.cell.putNext r.store r.ptr top⟩
+```
+
+That is the whole change: one attribute, and no theorem. `simp` now unfolds `push` into the `new`
+and the `putNext` it is made of, the laws about those two apply as they do anywhere else, and the
+chain of three pushes compiles with nothing written. This is not a way around the contract, it is
+the contract: every operation a schema generates carries the same attribute — `new`, `putNext`,
+`takeNext`, `newIntoNext`, `newOwningNext` — and the tactic gets through a generated name by
+unfolding it to the store operation underneath, exactly as it now gets through `push`.
+
+What you give up: your callers get whatever the body happens to support, and that changes when the
+body changes.
+
+### ② Write the guarantees down as laws
+
+When the operation is API — other code depends on it, and you would rather promise two facts than
+a body — state them as theorems and tag those instead:
+
+```lean
+@[simp, own_facts] theorem alive_push (s : Stack.Store) (top : Stack.CellPtr) (v : UInt32) (ha ho) :
+    Stack.cell.alive (push s top v ha ho).store (push s top v ha ho).ptr = true := by
+  simp +zetaDelta only [push, own_facts, *]
+
+@[simp, own_facts] theorem owned_push (s : Stack.Store) (top : Stack.CellPtr) (v : UInt32) (ha ho) :
+    Stack.cell.owned (push s top v ha ho).store (push s top v ha ho).ptr = false := by
+  simp +zetaDelta only [push, own_facts, *]
+```
+
+Each proof is one line, and it is the tactic's own method written out: `+zetaDelta only [push, …]`
+unfolds the `let`s and `push` itself, `own_facts` carries the fact across the two operations
+inside, and `*` is the `ha` and `ho` of the signature. Two laws is the usual number — what a
+result is for is to be alive and to have no owner — and a third says what a field holds, where a
+caller should be able to rely on that.
+
+What you give up: two declarations to keep true. What you get: the body is free to change, and the
+laws say exactly what a caller may lean on. This is the way the library takes for the operations
+underneath the generated ones — `allocOwning` is an `alloc` and a `put`, and what the set holds
+about it is `alive_allocOwning_self`, `owned_allocOwning_self`, `child_allocOwning` and the rest,
+not its body.
+
+### ③ Where the facts are not to be had
+
+Both ways above carry facts that exist. A handle read out of a file, or one the surrounding code
+has lost track of, has neither history nor invariant, and then no signature and no law about it
+would be honest: the operation tests the condition when it runs instead, with the `?` and `!`
+forms [above](#or-test-the-conditions-instead). Say in the documentation what yours does when the
+test fails, because that is the part the types no longer cover — `push!` panics, hands back the
+store it was given, and leaves the old chain in the store with nothing owning its head, leaked
+rather than linked.
+
+All three are in `Test/Stack.lean`, compiled on every build.
 
 ## Threading the store with a monad, if you like
 
