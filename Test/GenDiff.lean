@@ -34,16 +34,17 @@ The model side is the generic `Model`, read through the same schema.
 
 abbrev M := Model Graph.Kind
 
-def mLabel (m : M) (p : Graph.Node) : UInt32 := m.get p Graph.NodeField.label
-def mSetLabel (m : M) (p : Graph.Node) (v : UInt32) : M := m.set p Graph.NodeField.label v
-def mFirstEdge (m : M) (p : Graph.Node) : Ptr? Graph.Kind.edge := m.get p Graph.NodeField.firstEdge
-def mSetFirstEdge (m : M) (p : Graph.Node) (v : Ptr? Graph.Kind.edge) : M :=
+def mLabel (m : M) (p : Graph.NodePtr) : UInt32 := m.get p Graph.NodeField.label
+def mSetLabel (m : M) (p : Graph.NodePtr) (v : UInt32) : M := m.set p Graph.NodeField.label v
+def mFirstEdge (m : M) (p : Graph.NodePtr) : Ptr? Graph.Kind.edge :=
+  m.get p Graph.NodeField.firstEdge
+def mSetFirstEdge (m : M) (p : Graph.NodePtr) (v : Ptr? Graph.Kind.edge) : M :=
   m.set p Graph.NodeField.firstEdge v
-def mDst (m : M) (p : Graph.Edge) : Graph.Node := m.get p Graph.EdgeField.dst
-def mNext (m : M) (p : Graph.Edge) : Ptr? Graph.Kind.edge := m.get p Graph.EdgeField.next
-def mNewNode (m : M) (lbl : UInt32) (fe : Ptr? Graph.Kind.edge) : Graph.Node × M :=
+def mDst (m : M) (p : Graph.EdgePtr) : Graph.NodePtr := m.get p Graph.EdgeField.dst
+def mNext (m : M) (p : Graph.EdgePtr) : Ptr? Graph.Kind.edge := m.get p Graph.EdgeField.next
+def mNewNode (m : M) (lbl : UInt32) (fe : Ptr? Graph.Kind.edge) : Graph.NodePtr × M :=
   m.alloc Graph.Kind.node fun | Graph.NodeField.label => lbl | Graph.NodeField.firstEdge => fe
-def mNewEdge (m : M) (a b : Graph.Node) (nx : Ptr? Graph.Kind.edge) : Graph.Edge × M :=
+def mNewEdge (m : M) (a b : Graph.NodePtr) (nx : Ptr? Graph.Kind.edge) : Graph.EdgePtr × M :=
   m.alloc Graph.Kind.edge fun
     | Graph.EdgeField.src => a | Graph.EdgeField.dst => b | Graph.EdgeField.next => nx
 
@@ -57,8 +58,8 @@ a pointer leads to — whether a field is empty, and the label of the node an ed
 is the same on both sides when the stores agree.
 -/
 def obsStore (s : Graph.Store) (raw : Nat) : UInt64 :=
-  let n : Graph.Node := ⟨raw⟩
-  let e : Graph.Edge := ⟨raw⟩
+  let n : Graph.NodePtr := ⟨raw⟩
+  let e : Graph.EdgePtr := ⟨raw⟩
   let h := mix 17 (Graph.node.label s n).toUInt64
   let h := mix h (if (Graph.node.firstEdge s n).raw = 0 then 1 else 2)
   let h := mix h (Graph.node.label s (Graph.edge.src s e)).toUInt64
@@ -68,8 +69,8 @@ def obsStore (s : Graph.Store) (raw : Nat) : UInt64 :=
   mix h (if Graph.edge.alive s e then 2 else 0)
 
 def obsModel (m : M) (raw : Nat) : UInt64 :=
-  let n : Graph.Node := ⟨raw⟩
-  let e : Graph.Edge := ⟨raw⟩
+  let n : Graph.NodePtr := ⟨raw⟩
+  let e : Graph.EdgePtr := ⟨raw⟩
   let h := mix 17 (mLabel m n).toUInt64
   let h := mix h (if (mFirstEdge m n).raw = 0 then 1 else 2)
   let h := mix h (mLabel m (m.get e Graph.EdgeField.src)).toUInt64
@@ -110,13 +111,13 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       mraws := mraws.push q.raw
     | 2 => s := Graph.node.setLabel s ⟨r⟩ w.toUInt32; m := mSetLabel m ⟨rm⟩ w.toUInt32
     | 3 => s := Graph.node.setFirstEdge s ⟨r⟩ ⟨r⟩; m := mSetFirstEdge m ⟨rm⟩ ⟨rm⟩
-    | 4 => s := Graph.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Graph.Edge) Graph.EdgeField.next ⟨rm⟩
-    | 5 => s := Graph.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Graph.Edge) Graph.EdgeField.dst ⟨rm⟩
+    | 4 => s := Graph.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Graph.EdgePtr) Graph.EdgeField.next ⟨rm⟩
+    | 5 => s := Graph.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Graph.EdgePtr) Graph.EdgeField.dst ⟨rm⟩
     | 6 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
-        s := Graph.node.free s ⟨r⟩; m := m.free (⟨rm⟩ : Graph.Node)
+        s := Graph.node.free s ⟨r⟩; m := m.free (⟨rm⟩ : Graph.NodePtr)
       else
-        s := Graph.edge.free s ⟨r⟩; m := m.free (⟨rm⟩ : Graph.Edge)
+        s := Graph.edge.free s ⟨r⟩; m := m.free (⟨rm⟩ : Graph.EdgePtr)
     | _ =>
       ts := ts.push (obsStore s r); tm := tm.push (obsModel m rm)
   -- At the end, read every object ever allocated, on both sides.

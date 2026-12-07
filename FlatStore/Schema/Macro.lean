@@ -24,7 +24,7 @@ The generated names, for a schema `K` with a kind `node` and a field `label`:
 |---|---|
 | `K.Kind` | the kinds, an `inductive`, with `K.Kind.node` a constructor |
 | `K.NodeField` | the fields of `node`, an `inductive` |
-| `K.Node` | `Ptr K.Kind.node`, an `abbrev` |
+| `K.NodePtr` | `Ptr K.Kind.node`, an `abbrev` |
 | `instance : Schema K.Kind` | the schema, with every proof |
 | `K.Store` | the store, an `abbrev` for `MemMap K.Kind` |
 | `K.node.label` | `fun s p => s.get p .label`, of the field's own type |

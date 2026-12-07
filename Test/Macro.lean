@@ -52,11 +52,11 @@ def ring3Label : UInt32 :=
 example : ring3Label = 2 := by native_decide
 
 /-- The laws come with the store: these two are generated, and they are the model's lemmas. -/
-example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive s p) :
     Graph.node.label (Graph.node.setLabel s p v) p = v :=
   Graph.node.label_set_self s p v h
 
-example (s : Graph.Store) (p : Graph.Node) :
+example (s : Graph.Store) (p : Graph.NodePtr) :
     Graph.node.alive (Graph.node.free s p) p = false :=
   Graph.node.free_dead s p
 
@@ -76,7 +76,7 @@ example : ring3LabelM.run' Graph.Store.empty = ring3Label := rfl
 
 /-- And the generated theorems apply inside the monad, because what is under it is the same store
 and the same functions: this is `label_set_self` with nothing in between. -/
-example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive s p) :
     StateT.run' (m := Id)
       (do modify (Graph.node.setLabel · p v); return Graph.node.label (← get) p) s = v :=
   Graph.node.label_set_self s p v h
@@ -119,37 +119,37 @@ example : ownRingLabel = 2 := by native_decide
 /-! The data fields of the two stores are the same to the name: each pair below is the plain
 store's declaration and the owning store's, at the same type. -/
 
-example (s : Graph.Store) (p : Graph.Node) (e : Graph.Edge) (v : UInt32)
+example (s : Graph.Store) (p : Graph.NodePtr) (e : Graph.EdgePtr) (v : UInt32)
     (h : Graph.node.alive s p) :
-    Graph.Store × Graph.Store × (Graph.Node × Ptr? Graph.Kind.edge) :=
+    Graph.Store × Graph.Store × (Graph.NodePtr × Ptr? Graph.Kind.edge) :=
   (Graph.node.setLabelU s p v h, Graph.node.modifyLabel s p (· + 1),
     Graph.edge.get2 s e .dst .next)
 
-example (s : OwnGraph.Store) (p : OwnGraph.Node) (e : OwnGraph.Edge) (v : UInt32)
+example (s : OwnGraph.Store) (p : OwnGraph.NodePtr) (e : OwnGraph.EdgePtr) (v : UInt32)
     (h : OwnGraph.node.alive s p) :
-    OwnGraph.Store × OwnGraph.Store × (OwnGraph.Node × OwnGraph.Node) :=
+    OwnGraph.Store × OwnGraph.Store × (OwnGraph.NodePtr × OwnGraph.NodePtr) :=
   (OwnGraph.node.setLabelU s p v h, OwnGraph.node.modifyLabel s p (· + 1),
     OwnGraph.edge.get2 s e .dst .src)
 
-example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive s p) :
     Graph.node.setLabelU s p v h = Graph.node.setLabel s p v :=
   Graph.node.setLabelU_eq s p v h
 
-example (s : OwnGraph.Store) (p : OwnGraph.Node) (v : UInt32) (h : OwnGraph.node.alive s p) :
+example (s : OwnGraph.Store) (p : OwnGraph.NodePtr) (v : UInt32) (h : OwnGraph.node.alive s p) :
     OwnGraph.node.setLabelU s p v h = OwnGraph.node.setLabel s p v :=
   OwnGraph.node.setLabelU_eq s p v h
 
-example (s : Graph.Store) (p : Graph.Node) (g : UInt32 → UInt32) :
+example (s : Graph.Store) (p : Graph.NodePtr) (g : UInt32 → UInt32) :
     Graph.node.modifyLabel s p g = Graph.node.setLabel s p (g (Graph.node.label s p)) :=
   Graph.node.modifyLabel_eq s p g
 
-example (s : OwnGraph.Store) (p : OwnGraph.Node) (g : UInt32 → UInt32) :
+example (s : OwnGraph.Store) (p : OwnGraph.NodePtr) (g : UInt32 → UInt32) :
     OwnGraph.node.modifyLabel s p g = OwnGraph.node.setLabel s p (g (OwnGraph.node.label s p)) :=
   OwnGraph.node.modifyLabel_eq s p g
 
 /-- The one law that reads differently: in an owning store `free` leaves an owned object alone,
 so being dead afterwards is a law about an object nothing owns. -/
-example (s : OwnGraph.Store) (p : OwnGraph.Node) (h : OwnGraph.node.owned s p = false) :
+example (s : OwnGraph.Store) (p : OwnGraph.NodePtr) (h : OwnGraph.node.owned s p = false) :
     OwnGraph.node.alive (OwnGraph.node.free s p h) p = false :=
   OwnGraph.node.free_dead s p h
 
@@ -160,7 +160,7 @@ against the names `slot_schema` generates. -/
 
 /-- A new edge at the head of `a`'s list, with the old head moved under it: the `take`, the
 allocation into the field and the `put`, and no condition written down. -/
-def addEdge (s : OwnGraph.Store) (a b : OwnGraph.Node)
+def addEdge (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
     (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
   let t := OwnGraph.node.takeFirstEdge s a               -- the old head: ownership moves out
   let r := OwnGraph.node.newIntoFirstEdge t.store a a b  -- the new head, owned by `a`
@@ -170,7 +170,7 @@ def addEdge (s : OwnGraph.Store) (a b : OwnGraph.Node)
 
 /-- Walking an owned edge list: `dstU` and `nextU` read without a check, `label` through a weak
 pointer reads with one. -/
-def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.Edge)
+def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.EdgePtr)
     (he : OwnGraph.edge.alive s e := by own_tactic) : UInt64 :=
   match fuel with
   | 0 => acc
@@ -182,7 +182,7 @@ def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.Edge
 
 /-- The same walk with a write in it: `own_tactic` carries the next edge's liveness across the
 write with `alive_set`. -/
-def bumpEdges (s : OwnGraph.Store) (fuel : Nat) (e : OwnGraph.Edge) (v : UInt32)
+def bumpEdges (s : OwnGraph.Store) (fuel : Nat) (e : OwnGraph.EdgePtr) (v : UInt32)
     (he : OwnGraph.edge.alive s e := by own_tactic) : OwnGraph.Store :=
   match fuel with
   | 0 => s
@@ -197,7 +197,7 @@ example :
     (let ra := OwnGraph.node.new OwnGraph.Store.empty 1
      let rb := OwnGraph.node.new ra.store 2
      let s := addEdge rb.store ra.ptr rb.ptr
-     let e : OwnGraph.Edge := ⟨(OwnGraph.node.firstEdge s ra.ptr).raw⟩
+     let e : OwnGraph.EdgePtr := ⟨(OwnGraph.node.firstEdge s ra.ptr).raw⟩
      (OwnGraph.node.label s (OwnGraph.edge.dst s e), (OwnGraph.edge.next s e).raw)) = (2, 0) := by
   native_decide
 

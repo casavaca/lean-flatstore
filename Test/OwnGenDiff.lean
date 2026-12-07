@@ -31,8 +31,8 @@ def mix (h x : UInt64) : UInt64 := (h ^^^ x) * 1099511628211
 
 /-- Everything readable about the object numbered `raw`, on the generated store. -/
 def obsGen (s : OwnGraph.Store) (raw : Nat) : UInt64 :=
-  let n : OwnGraph.Node := ⟨raw⟩
-  let e : OwnGraph.Edge := ⟨raw⟩
+  let n : OwnGraph.NodePtr := ⟨raw⟩
+  let e : OwnGraph.EdgePtr := ⟨raw⟩
   let h := mix 17 (OwnGraph.node.label s n).toUInt64
   let h := mix h (if (OwnGraph.node.firstEdge s n).raw = 0 then 1 else 2)
   let h := mix h (OwnGraph.node.label s (OwnGraph.edge.src s e)).toUInt64
@@ -45,8 +45,8 @@ def obsGen (s : OwnGraph.Store) (raw : Nat) : UInt64 :=
 
 /-- The same, on the ownership model. -/
 def obsMap (u : OwnModel OwnGraph.Kind) (raw : Nat) : UInt64 :=
-  let n : OwnGraph.Node := ⟨raw⟩
-  let e : OwnGraph.Edge := ⟨raw⟩
+  let n : OwnGraph.NodePtr := ⟨raw⟩
+  let e : OwnGraph.EdgePtr := ⟨raw⟩
   let h := mix 17 (u.get n OwnGraph.NodeField.label).toUInt64
   let h := mix h (if (u.child n OwnGraph.NodeOwn.firstEdge).raw = 0 then 1 else 2)
   let h := mix h (u.get (u.get e OwnGraph.EdgeField.src) OwnGraph.NodeField.label).toUInt64
@@ -91,36 +91,36 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       uraws := uraws.push q.raw
     | 2 =>
       s := OwnGraph.node.setLabel s ⟨r⟩ w.toUInt32
-      u := u.set (⟨ur⟩ : OwnGraph.Node) OwnGraph.NodeField.label w.toUInt32
+      u := u.set (⟨ur⟩ : OwnGraph.NodePtr) OwnGraph.NodeField.label w.toUInt32
     | 3 =>
       s := OwnGraph.edge.setDst s ⟨r⟩ ⟨r2⟩
-      u := u.set (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeField.dst ⟨ur2⟩
+      u := u.set (⟨ur⟩ : OwnGraph.EdgePtr) OwnGraph.EdgeField.dst ⟨ur2⟩
     | 4 =>
       -- Put an edge in a node's own field. The pointers are arbitrary, so the `?` form is what
       -- this test wants: it answers `none` unless both are alive, the edge has no owner and the
       -- field is empty, which is what the model's `put` does nothing on.
       s := (OwnGraph.node.putFirstEdge? s ⟨r⟩ ⟨r2⟩).getD s
-      u := u.put (⟨ur⟩ : OwnGraph.Node) OwnGraph.NodeOwn.firstEdge ⟨ur2⟩
+      u := u.put (⟨ur⟩ : OwnGraph.NodePtr) OwnGraph.NodeOwn.firstEdge ⟨ur2⟩
     | 5 =>
       s := (OwnGraph.edge.putNext? s ⟨r⟩ ⟨r2⟩).getD s
-      u := u.put (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeOwn.next ⟨ur2⟩
+      u := u.put (⟨ur⟩ : OwnGraph.EdgePtr) OwnGraph.EdgeOwn.next ⟨ur2⟩
     | 6 =>
       let rs := (OwnGraph.node.takeFirstEdge? s ⟨r⟩).getD ⟨.nil, s⟩
-      let (q', u') := u.take (⟨ur⟩ : OwnGraph.Node) OwnGraph.NodeOwn.firstEdge
+      let (q', u') := u.take (⟨ur⟩ : OwnGraph.NodePtr) OwnGraph.NodeOwn.firstEdge
       s := rs.store; u := u'
       ts := ts.push (if rs.taken.raw = 0 then 1 else 2)
       tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 7 =>
       let rs := (OwnGraph.edge.takeNext? s ⟨r⟩).getD ⟨.nil, s⟩
-      let (q', u') := u.take (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeOwn.next
+      let (q', u') := u.take (⟨ur⟩ : OwnGraph.EdgePtr) OwnGraph.EdgeOwn.next
       s := rs.store; u := u'
       ts := ts.push (if rs.taken.raw = 0 then 1 else 2)
       tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 8 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
-        s := (OwnGraph.node.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.Node)
+        s := (OwnGraph.node.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.NodePtr)
       else
-        s := (OwnGraph.edge.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.Edge)
+        s := (OwnGraph.edge.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.EdgePtr)
     | _ =>
       ts := ts.push (obsGen s r); tm := tm.push (obsMap u ur)
   -- At the end, read every object ever allocated, on both sides.

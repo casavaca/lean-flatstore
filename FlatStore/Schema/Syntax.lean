@@ -17,7 +17,7 @@ slot_schema Graph where
 A schema is a name of the user's choosing and, under it, one indented block per kind. The kinds,
 the field types, the `Schema` instance with its proofs, and the typed accessors are generated
 under that name: the kinds are `Graph.Kind`, the store is `Graph.Store`, a node's pointer type is
-`Graph.Node` and its accessors are `Graph.node.*`. What each name is, and how a field's width is
+`Graph.NodePtr` and its accessors are `Graph.node.*`. What each name is, and how a field's width is
 found, is in `Macro.lean`.
 
 A field's type says what the slot word holds:
@@ -69,16 +69,19 @@ private def fieldTypeName (schema kind : Name) : Name :=
 /-- The namespace a kind's accessors live in: `Graph.node`. -/
 private def kindNamespace (schema kind : Name) : Name := Name.str schema kind.getString!
 
-/-- The name of a kind's pointer type: `node` of schema `Graph` becomes `Graph.Node`. Capitalised,
-and apart from the constructor `Graph.Kind.node`, so that a field type written `Ptr node` still
-resolves to `FlatStore.Ptr` inside the generated declarations. -/
+/-- The name of a kind's pointer type: `node` of schema `Graph` becomes `Graph.NodePtr`. A value
+of it is a handle, not a node — the node's words are in the store — and the suffix says so where
+it is read, in a signature and in an error message. Capitalised, and apart from the constructor
+`Graph.Kind.node`, so that a field type written `Ptr node` still resolves to `FlatStore.Ptr`
+inside the generated declarations. -/
 private def ptrTypeName (schema kind : Name) : Name :=
-  Name.str schema kind.getString!.capitalize
+  Name.str schema (kind.getString!.capitalize ++ "Ptr")
 
-/-- The name of a kind's maybe-empty pointer type: `node` of schema `Graph` becomes `Graph.Node?`.
-It is what an own field reads as and what a `take` hands back, so it is a type a user writes. -/
+/-- The name of a kind's maybe-empty handle type: `node` of schema `Graph` becomes
+`Graph.NodePtr?`. It is what an own field reads as and what a `take` hands back, so it is a type a
+user writes. -/
 private def ptrQTypeName (schema kind : Name) : Name :=
-  Name.str schema (kind.getString!.capitalize ++ "?")
+  Name.str schema (kind.getString!.capitalize ++ "Ptr?")
 
 /-- `setLabel` from `label`. -/
 private def setterName (field : Name) : Name :=
@@ -528,6 +531,17 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         @[inline] def $(mkIdent (takeId.getId.getString! ++ "!" |> Name.mkSimple |> (ns ++ ·)))
             (s : $storeId) (p : $ptrId) :
             _root_.FlatStore.Taken $tgtPtrQId $storeId := s.take! p $ownPat))
+      -- The mirror of `newInto`: allocate an object of **this** kind whose field holds a child
+      -- that is already there and has no owner, which is the direction a chain or a tree built
+      -- from the leaves up goes in. Its data fields are this kind's, so the writer is `new`'s.
+      elabCommand (← `(command|
+        @[own_facts, inline]
+        def $(mkIdent (ns ++ Name.mkSimple ("newOwning" ++ o.name.getString!.capitalize)))
+            (s : $storeId) (child : $tgtPtrId) $binders*
+            (hc : $tgtAliveId s child := by own_tactic)
+            (hc0 : $tgtOwnedId s child = false := by own_tactic) :
+            _root_.FlatStore.Alloced $ptrId $storeId :=
+          s.allocOwningW $kindId $ownPat child $wrStx $pfStx hc hc0))
       -- Allocate straight into the field: the target kind's `new`, and the `put` with nothing
       -- in between, so a chain of own fields is built one operation per link.
       let some ti := specs.findIdx? (·.name == o.target) | throwError "unknown kind"
