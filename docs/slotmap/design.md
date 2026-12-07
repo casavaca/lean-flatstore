@@ -123,9 +123,12 @@ when a field of that schema starts owning what it points at.
 What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge` reads the field,
 `OwnGraph.node.putFirstEdge` fills it, `OwnGraph.node.takeFirstEdge` empties it and hands back
 what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it, and
-`OwnGraph.node.owned` says whether something owns an object. Then the unchecked read the
-ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word given that the object is
-alive, and `OwnGraph.node.alive_firstEdge` says what it holds is alive.
+`OwnGraph.node.owned` says whether something owns an object. The own field itself is a constructor
+of `OwnGraph.NodeOwn`, which is what an operation named on the store takes:
+`s.freeAt a OwnGraph.NodeOwn.firstEdge` frees the head of `a`'s list through `a`.
+
+Then the unchecked read the ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word
+given that the object is alive, and `OwnGraph.node.alive_firstEdge` says what it holds is alive.
 
 **An operation that cannot run takes the conditions as proofs**, and comes in three forms, as
 `a[i]`, `a[i]?` and `a[i]!` do for an array. `putFirstEdge s a e` asks that `a` and `e` be alive,
@@ -304,27 +307,33 @@ The back-pointer is not the owning field's word index alone but `oaddr * 32 + cl
 slot number, so without it one object's back-pointer could name another object's field, and
 `owner_unique` — two own fields holding the same object are the same field — would be false.
 
-For a schema written by hand, `OwnMap K` is the same store as the generated `OwnGraph.Store`:
+The operations in use — a new edge at the head of `a`'s list, with the old head moved under it:
 
 ```lean
 -- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
-def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
-  let t := u.take a ONodeO.firstEdge                  -- detach the old head: ownership moves
-  let r := t.store.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
-    | OEdgeF.src => a
-    | OEdgeF.dst => b
+def addEdge (s : OwnGraph.Store) (a b : OwnGraph.Node)
+    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
+  let t := OwnGraph.node.takeFirstEdge s a               -- the old head: ownership moves out
+  let r := OwnGraph.node.newIntoFirstEdge t.store a a b  -- the new head, owned by `a`
   match h : t.taken.toOption with
-  | some o => r.store.put r.ptr OEdgeO.next o         -- the old head belongs to the new edge now
+  | some o => OwnGraph.edge.putNext r.store r.ptr o      -- the old head is the new edge's now
   | none => r.store
 ```
 
-Not one condition of the `take` or of the `put` is written down. `a` is alive by the caller's
-proof; the new edge is alive, unowned and has an empty `next` because it was just allocated; the
-old head is alive and unowned because `take` is what took its owner away. `own_tactic` moves each
-of those facts across the operations between where it holds and where it is needed.
+Not one condition of the `take`, the `newInto` or the `put` is written down. `a` is alive by the
+caller's proof; the new edge is alive, unowned and has an empty `next` because it was just
+allocated; the old head is alive and unowned because `take` is what took its owner away.
+`own_tactic` moves each of those facts across the operations between where it holds and where it
+is needed. The `match` binds `h`, because the laws about what a `take` hands back are stated over
+`t.taken.toOption = some o`.
 
 Each result is bound whole, with `let r := …`, and read through its field names. The fields are
 what makes that writing read: `r.store` and `r.ptr` rather than `r.2` and `r.1`.
+
+This is `Test/Macro.lean`. A schema written out by hand reaches the same store through the
+generic names — `OwnMap OKind`, `u.take a ONodeO.firstEdge`, `u.allocInto`,
+`u.put r.ptr OEdgeO.next o` — with the kinds, the field types and the own-field types declared by
+hand; `Test/OwnGraph.lean` is this function written that way, against the same `OwnMap`.
 
 Taking the result apart costs the proofs. A pattern that binds the store to a name of its own —
 `let ⟨old, u1⟩ := u.take a o`, or the same in a `match` — leaves nothing in the context saying
@@ -401,16 +410,15 @@ proof is an `autoParam`. `getA` reads a data field through one, `childA` walks a
 `alive_childA` gives the next step's proof, so a walk down an owned chain writes nothing:
 
 ```lean
-def oSumEdges (u : OwnMap OKind) (fuel : Nat) (acc : UInt64) (e : OEdge)
-    (he : u.alive e := by own_tactic) : UInt64 :=
+def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.Edge)
+    (he : OwnGraph.edge.alive s e := by own_tactic) : UInt64 :=
   match fuel with
   | 0 => acc
   | fuel + 1 =>
-    let d := u.getA e OEdgeF.dst                        -- no check
-    let acc := acc + (oLabel u d).toUInt64              -- checked: `dst` is a weak pointer
-    let q := u.childA e OEdgeO.next                     -- no check
-    if h : q.raw = 0 then acc
-    else oSumEdges u fuel acc ⟨q.raw⟩
+    let d := OwnGraph.edge.dstU s e                       -- no check
+    let acc := acc + (OwnGraph.node.label s d).toUInt64   -- checked: `dst` is a weak pointer
+    let q := OwnGraph.edge.nextU s e                      -- no check
+    if h : q.raw = 0 then acc else sumEdges s fuel acc ⟨q.raw⟩
 ```
 
 The liveness proof is the **last** parameter, because Lean fills an `autoParam` only when the
@@ -418,9 +426,8 @@ arguments have run out; `fuel` and `acc` therefore come first. Nothing moves a p
 store by hand: writing in a loop is
 
 ```lean
-    let u' := oSetLabel u d v
-    if h : q.raw = 0 then u'
-    else oBumpEdges u' fuel ⟨q.raw⟩
+    let s' := OwnGraph.node.setLabel s d v
+    if h : q.raw = 0 then s' else bumpEdges s' fuel ⟨q.raw⟩ v
 ```
 
 and `own_tactic` carries the next edge's liveness across the write with `alive_set`.

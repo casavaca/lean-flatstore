@@ -29,9 +29,10 @@ has the two nodes it joins and the next edge in the list. `Ptr node` is a handle
 the kind `node`, written with the kind's bare name, and `Ptr? node` one that may be empty (`.nil`).
 
 From this `slot_schema` generates the kinds (`Graph.Kind.node`), the store (`Graph.Store`), a
-handle type per kind (`Graph.Node`), and for each kind a function that creates an object
-(`Graph.node.new`), a getter and a setter per field (`Graph.node.label`,
-`Graph.node.setFirstEdge`, …), and a theorem per law.
+handle type per kind (`Graph.Node`, and `Graph.Node?` for one that may be empty), and for each
+kind a function that creates an object (`Graph.node.new`), a getter and a setter per field
+(`Graph.node.label`, `Graph.node.setFirstEdge`, …), and a theorem per law. A field that owns what
+it points at brings a few more, listed with ownership below.
 
 An operation that makes an object hands back the object *and* the changed store, as `.ptr` and
 `.store` of one result. Using them:
@@ -57,35 +58,238 @@ laid out are in [`design.md`](design.md).
 
 ## Fields that own what they point at
 
-Write a field as the kind's bare name with a `?` after it and the field *owns* what it holds: at
-most one own field may hold an object, and `free` is refused on an object that one does. That
-makes a walk down a chain of own fields need no liveness check, because an own field of a live
-object always holds a live object.
-
-An operation that cannot run under every condition takes the conditions as proofs, and comes in
-three forms, as `a[i]`, `a[i]?` and `a[i]!` do for an array. `put` asks that both objects be
-alive, that nothing own the child, and that the field be empty; `put?` tests the four and answers
-`none`; `put!` tests them and panics, leaving the store as it was. The proofs are `autoParam`s
-that a tactic fills, so code whose facts are there writes none of them:
+A store with `free` leaves open one question no type in it answers: when is it safe to free an
+object? Take a chain of cells, each holding the next:
 
 ```lean
-def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
-  let t := u.take a ONodeO.firstEdge                  -- detach the old head: ownership moves
-  let r := t.store.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
-    | OEdgeF.src => a
-    | OEdgeF.dst => b
-  match h : t.taken.toOption with
-  | some o => r.store.put r.ptr OEdgeO.next o         -- the old head belongs to the new edge now
-  | none => r.store
+slot_schema Stack where
+  cell where
+    value : UInt32
+    next : cell?
 ```
 
-`take` hands back `.taken` and `.store`, an allocation `.ptr` and `.store`. Read the fields; do
-not take the result apart. The tactic proves a condition by seeing which operations the store it
-is given was made by, and `let ⟨old, u1⟩ := …` leaves nothing in the context saying where `u1`
-came from — the proofs are then yours to pass, or to have tested by a `?` or `!` form.
+A cell further down the chain is reachable only through the cell above it. Free the upper one and
+forget the lower one, and the lower one is lost. Free the lower one and keep the upper one, and the
+upper one holds a handle to a dead object: still safe to read, because a dead handle reads the
+field's default, but every step down the chain now has to check whether it arrived anywhere. The
+store cannot tell which of the handles to an object is the one that decides how long it lives —
+**so the schema says so.** Write a field as the kind's bare name with a `?` after it, as
+`next : cell?` above, and the field *owns* what it holds.
 
-This is `Test/OwnGraph.lean`. What the tactic can and cannot get for you, and the laws, are in
-[`design.md`](design.md).
+### The two rules
+
+Owning is not advice; it is an invariant the store carries, and it has two parts:
+
+1. **At most one own field holds any one object.**
+2. **An own field of a live object is empty or holds a live object.**
+
+Everything below follows from them: what you may do to an own field is whatever keeps the two
+true, and what the store hands you back for free is what they make safe.
+
+### Rule 2 removes the check on the way down
+
+`Stack.cell.nextU` reads the own word of a cell you know is alive, with no liveness check, and
+`Stack.cell.alive_next` says what came out of it is alive — which is the next step's proof. So a
+walk down a chain checks once at the top and never again:
+
+```lean
+def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.Cell)
+    (hc : Stack.cell.alive s c := by own_tactic) : UInt32 :=
+  match fuel with
+  | 0 => acc
+  | fuel + 1 =>
+    let acc := acc + Stack.cell.valueU s c        -- no check
+    let q := Stack.cell.nextU s c                 -- no check
+    if h : q.raw = 0 then acc else total s fuel acc ⟨q.raw⟩
+```
+
+The liveness proof is the **last** parameter, because Lean fills an `autoParam` only once the
+arguments have run out; `fuel` and `acc` therefore come first.
+
+### Rule 2 is also why `free` is refused on an owned object
+
+If `free` took a cell that another cell's own field holds, that field would hold a dead object and
+rule 2 would be false — and then the unchecked read above would be reading a dead object's words.
+So in an owning store `free` asks for a proof that nothing owns what it frees:
+
+```lean
+let s := Stack.cell.free b.store b.ptr        -- `b.ptr` is the root: nothing owns it
+```
+
+A cell that does have an owner is freed **through** the owner: `s.freeAt c Stack.CellOwn.next`
+takes the child out of the field and frees it as one operation, so nothing in between can make
+either half refuse.
+
+### Rule 1 is why `put` asks for four things
+
+`Stack.cell.putNext s p c` fills `p`'s own field with `c`, and the four conditions are the rules
+read back:
+
+- **`p` alive, `c` alive.** Rule 2 speaks about a live object's field, and a dead object's words
+  are not there to be written.
+- **Nothing owns `c`.** Otherwise `c` would have two owners and rule 1 would be false. The only
+  other way out would be for `put` to detach `c` from the owner it had — a write to a field the
+  call does not name.
+- **`p`'s field is empty.** Otherwise what it held would lose its owner without anyone asking for
+  that, and nothing would be left holding it.
+
+So ownership **moves** rather than copies. `Stack.cell.takeNext s p` empties the field and hands
+back what was in it, alive and with no owner — which is exactly what `putNext` asks of a child.
+`take` and then `put` is how a child changes owners.
+
+### What a freed object's children do: leak, not dangle
+
+`free` clears the owner word of everything the freed object's own fields held, and those children
+stay **alive and unowned**. They are leaked: nothing points at them any more unless you kept a
+handle.
+
+That is a choice, and the alternative is worse. A `free` that left the children owned by a dead
+object would make rule 2 false, and rule 2 is what every unchecked read in the program rests on;
+a leaked object, by contrast, is still alive, still readable through a handle, and still free-able.
+Freeing the children along with the parent is the third option and is not taken: it makes `free`
+walk a chain of unknown length — no longer constant time, and in need of a termination argument
+that `put` does not currently supply. `TODO.md` has it.
+
+To free a chain, walk it: read the child, free the parent, carry on with the child.
+
+### Weak pointers are the other kind of reference
+
+A field written `Ptr cell` or `Ptr? cell` is a **weak** handle, and it is what every reference that
+does not decide a lifetime should be. Many weak pointers may name one object; none of them keeps it
+alive; and reading through one is checked — `Stack.cell.alive` first, or the getter's default
+answer on a dead handle. In the graph above, `firstEdge` and `next` own, which is what makes the
+edge list a thing with a lifetime, while `src` and `dst` stay weak, which is what lets two edges
+arrive at one node.
+
+### Ownership is not a forest
+
+`put` accepts a child that is the owner's own ancestor, so a cycle of owners can be built and
+nothing in the store refuses it (`TODO.md`). The two rules still hold of a cycle — one owner each,
+every child alive — so the unchecked reads stay sound; what a cycle costs is termination. A walk
+down own fields therefore takes a `fuel` argument, as `total` above does, or a termination
+argument of your own.
+
+### What the command generates for an own field
+
+**An own field starts empty**, and the `?` in `next : cell?` is why: the parent is allocated before
+the child exists, so there is a moment when the field holds nothing. `new` therefore takes the data
+fields only —
+
+```lean
+#check Stack.cell.new
+-- Stack.cell.new : Stack.Store → (value : UInt32) → Alloced Stack.Cell Stack.Store
+```
+
+— and the field is filled afterwards, with `putNext`, or by allocating the child straight into it
+with `newIntoNext`, which is the allocation and the `put` with nothing in between. For
+`next : cell?` the names are:
+
+| name | what it is |
+|---|---|
+| `Stack.cell.next` | reads the field, checked |
+| `Stack.cell.nextU` | reads it given that the cell is alive |
+| `Stack.cell.putNext` | fills an empty field |
+| `Stack.cell.takeNext` | empties it and hands back what it held, as `.taken` and `.store` |
+| `Stack.cell.newIntoNext` | allocates a cell straight into the field |
+| `Stack.cell.owned` | whether some own field holds this cell |
+| `Stack.cell.free` | frees a cell nothing owns |
+| `Stack.cell.alive_next` | what a live cell's field holds is alive |
+| `Stack.CellOwn.next` | the field itself, where an operation asks for one: `s.freeAt c …` |
+
+An operation that cannot run under every condition comes in three forms, as `a[i]`, `a[i]?` and
+`a[i]!` do for an array: `putNext` takes the conditions as proofs, `putNext?` tests them and
+answers `none`, `putNext!` tests them and panics, leaving the store as it was. So do `takeNext`,
+`newIntoNext` and `free`.
+
+### A handle that arrives from outside
+
+The proofs are `autoParam`s that `own_tactic` fills, and it fills one by looking at the operations
+the store it is given was made by. A handle a function was *handed* has no such history, so **the
+function says what it needs about it in its signature**. For a push — the new cell owns the old
+root — that is two parameters:
+
+```lean
+def push (s : Stack.Store) (top : Stack.Cell) (v : UInt32)
+    (ha : Stack.cell.alive s top := by own_tactic)
+    (ho : Stack.cell.owned s top = false := by own_tactic) :
+    Alloced Stack.Cell Stack.Store :=
+  let r := Stack.cell.new s v
+  ⟨r.ptr, Stack.cell.putNext r.store r.ptr top⟩
+```
+
+Those two facts together say "`top` is the root of a stack", so the signature is the data
+structure's invariant written down, and the body writes no proof: `own_tactic` carries both across
+the allocation to where `putNext` wants them.
+
+`push` is an operation of your own now, and its caller is in the position the tactic was in — a
+handle whose history is a call to `push`, which the tactic does not look inside. So hand the caller
+the two facts, with the attribute the library's own laws carry:
+
+```lean
+@[simp, own_facts] theorem alive_push (s : Stack.Store) (top : Stack.Cell) (v : UInt32) (ha ho) :
+    Stack.cell.alive (push s top v ha ho).store (push s top v ha ho).ptr = true := by
+  simp +zetaDelta only [push, own_facts, *]
+
+@[simp, own_facts] theorem owned_push (s : Stack.Store) (top : Stack.Cell) (v : UInt32) (ha ho) :
+    Stack.cell.owned (push s top v ha ho).store (push s top v ha ho).ptr = false := by
+  simp +zetaDelta only [push, own_facts, *]
+```
+
+With those two, a stack is built and read with no proof written anywhere:
+
+```lean
+def sum3 : UInt32 :=
+  let a := Stack.cell.new Stack.Store.empty 1
+  let b := push a.store a.ptr 2
+  let c := push b.store b.ptr 3
+  total c.store 8 0 c.ptr                      -- 6
+```
+
+### Or test the conditions instead
+
+Where the facts are not to be had — a handle read out of a file, one the surrounding code has lost
+track of — the `!` form takes the same arguments and tests the conditions when it runs:
+
+```lean
+def push! (s : Stack.Store) (top : Stack.Cell?) (v : UInt32) : Alloced Stack.Cell Stack.Store :=
+  let r := Stack.cell.new s v
+  match top.toOption with
+  | none => r
+  | some o => ⟨r.ptr, Stack.cell.putNext! r.store r.ptr o⟩
+```
+
+What that gives up: handed a dead or already owned cell, `putNext!` panics, gives back the store it
+was handed, and the new cell's `next` stays empty — so the old chain is still in the store, with
+nothing owning its head, and is leaked rather than linked. `putNext?` is the same test with a
+`none` to look at in place of the panic. Nothing is proved about the result either, so a walk over
+it reads through the checked getters rather than `nextU`.
+
+### Reading a result, and why the `match` binds an equation
+
+Each result is bound whole — `let r := …`, `let t := …` — and read through `.ptr`, `.store` and
+`.taken`. A pattern that binds the store to a name of its own, `let ⟨o, s⟩ := …` or the same in a
+`match`, leaves nothing in the context saying where that store came from, and the tactic has
+nothing to work from; the conditions are then yours to pass, or to have tested by a `?` or `!`
+form.
+
+A `match` on a `Ptr?` binds its equation for the same reason — `match h : …`, not `match …`:
+
+```lean
+def insertAfter (s : Stack.Store) (c : Stack.Cell) (v : UInt32)
+    (hc : Stack.cell.alive s c := by own_tactic) : Stack.Store :=
+  let t := Stack.cell.takeNext s c                 -- the old tail: alive, and now unowned
+  let r := Stack.cell.newIntoNext t.store c v      -- the new cell, owned by `c`
+  match h : t.taken.toOption with
+  | none => r.store
+  | some o => Stack.cell.putNext r.store r.ptr o   -- the old tail belongs to the new cell
+```
+
+`h : t.taken.toOption = some o` is what the laws about a `take` are stated over: `alive_taken` and
+`owned_taken` say that *what came out* is alive and has no owner. Without `h` there is nothing for
+them to apply to, and the `putNext` asks for its proofs in writing.
+
+All of this section is `Test/Stack.lean`. What the tactic can and cannot get for you, and the
+laws, are in [`design.md`](design.md).
 
 ## Threading the store with a monad, if you like
 
