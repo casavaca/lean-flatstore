@@ -112,7 +112,7 @@ instance : Ops (MemMap Shape) where
   get s {_} p f := s.get p f
   set s {_} p f v := s.set p f v
   alive s {_} p := s.alive p
-  alloc s k init := s.alloc k init
+  alloc s k init := let r := s.alloc k init; (r.ptr, r.store)
   free s {_} p := s.free p
 
 instance : Ops (Model Shape) where

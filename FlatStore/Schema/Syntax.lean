@@ -413,7 +413,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
     elabCommand (← `(command|
       @[own_facts, inline] def $newId := fun (s : $storeId) $binders* =>
-        (s.allocW $kindId $wrStx $pfStx : $ptrId × $storeId)))
+        (s.allocW $kindId $wrStx $pfStx :
+          _root_.FlatStore.Alloced $ptrId $storeId)))
     let freeId := mkIdent (ns ++ `free)
     let ownedId := mkIdent (ns ++ `owned)
     if owning then
@@ -499,15 +500,18 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (s : $storeId) (p : $ptrId) (c : $tgtPtrId) : $storeId := s.put! p $ownPat c))
       elabCommand (← `(command|
         @[own_facts, inline] def $takeId (s : $storeId) (p : $ptrId)
-            (h : $aliveId s p := by own_tactic) : Ptr? $tgtKindId × $storeId :=
+            (h : $aliveId s p := by own_tactic) :
+            _root_.FlatStore.Taken (Ptr? $tgtKindId) $storeId :=
           s.take p $ownPat h))
       elabCommand (← `(command|
         @[inline] def $(mkIdent (takeId.getId.getString! ++ "?" |> Name.mkSimple |> (ns ++ ·)))
-            (s : $storeId) (p : $ptrId) : Option (Ptr? $tgtKindId × $storeId) :=
+            (s : $storeId) (p : $ptrId) :
+            Option (_root_.FlatStore.Taken (Ptr? $tgtKindId) $storeId) :=
           s.take? p $ownPat))
       elabCommand (← `(command|
         @[inline] def $(mkIdent (takeId.getId.getString! ++ "!" |> Name.mkSimple |> (ns ++ ·)))
-            (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId × $storeId := s.take! p $ownPat))
+            (s : $storeId) (p : $ptrId) :
+            _root_.FlatStore.Taken (Ptr? $tgtKindId) $storeId := s.take! p $ownPat))
       -- Allocate straight into the field: the target kind's `new`, and the `put` with nothing
       -- in between, so a chain of own fields is built one operation per link.
       let some ti := specs.findIdx? (·.name == o.target) | throwError "unknown kind"
@@ -532,7 +536,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         def $(mkIdent (ns ++ Name.mkSimple ("newInto" ++ o.name.getString!.capitalize)))
             (s : $storeId) (p : $ptrId) $tgtBinders*
             (hp : $aliveId s p := by own_tactic)
-            (he : $getId s p = Ptr?.nil := by own_tactic) : $tgtPtrId × $storeId :=
+            (he : $getId s p = Ptr?.nil := by own_tactic) :
+            _root_.FlatStore.Alloced $tgtPtrId $storeId :=
           s.allocIntoW p $ownPat $wrStx $pfStx hp he))
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
@@ -654,7 +659,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       elabCommand (← `(command|
         @[simp, own_facts] theorem $lemName (s : $storeId) (p : $ptrId)
             (init : (f : $ft2) → @$tyId $kind2Id f) :
-            $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
+            $aliveId (s.alloc $kind2Id init).store p = $aliveId s p :=
           $(mkIdent (base ++ `alive_alloc_kind_ne)) s $kind2Id init p (by decide)))
       -- Two kinds with different kind numbers never name one object, which is what the
       -- `_other` laws of ownership ask for; `own_tactic` finds it here rather than deciding it.
@@ -670,7 +675,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         @[simp, own_facts] theorem $lemWName (s : $storeId) (p : $ptrId)
             (wr : _root_.FlatStore.Mem → Nat → _root_.FlatStore.Mem)
             (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
-            $aliveId (s.allocW $kind2Id wr hw).2 p = $aliveId s p :=
+            $aliveId (s.allocW $kind2Id wr hw).store p = $aliveId s p :=
           $(mkIdent (base ++ `alive_allocW_kind_ne)) s $kind2Id wr hw p (by decide)))
 
 

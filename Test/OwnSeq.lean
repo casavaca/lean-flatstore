@@ -40,13 +40,15 @@ instance : OOps (OwnMap OKind) where
   set s {_} p f v := s.set p f v
   owned s {_} p := s.owned p
   child s {_} p o := s.child p o
-  alloc s k init := s.alloc k init
+  alloc s k init := let r := s.alloc k init; (r.ptr, r.store)
   allocInto s {_} n o init :=
     -- The object is allocated either way; only the `put` into the field can be refused.
     let r := s.alloc (OTarget o) init
-    (r.1, (r.2.put? n o r.1).getD r.2)
+    (r.ptr, (r.store.put? n o r.ptr).getD r.store)
   put s {_} n o c := (s.put? n o c).getD s
-  take s {_} n o := (s.take? n o).getD (.nil, s)
+  take s {_} n o := match s.take? n o with
+    | some r => (r.taken, r.store)
+    | none => (.nil, s)
   free s {_} p := (s.free? p).getD s
   freeAt s {_} n o := (s.freeAt? n o).getD s
 

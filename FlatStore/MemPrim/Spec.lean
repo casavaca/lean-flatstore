@@ -1372,22 +1372,24 @@ destructured so that the write is in place, which `lincheck` checks. -/
   match u with
   | ⟨st, h⟩ => ⟨st.modify p f g, wf_modify h p f g⟩
 
-/-- A new object of kind `k` with fields `init`. -/
-@[inline] def alloc (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × MemMap K :=
+/-- A new object of kind `k` with fields `init`: the object is `.ptr` and the store it is in is
+`.store`. -/
+@[inline] def alloc (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) :
+    Alloced (Ptr k) (MemMap K) :=
   match u with
   | ⟨st, h⟩ =>
     let r := st.alloc k init
-    (r.1, ⟨r.2, wf_alloc h k init⟩)
+    ⟨r.1, ⟨r.2, wf_alloc h k init⟩⟩
 
 /-- A new object of kind `k` whose field words `wr` writes, which `WritesFields` says is what
 `alloc` writes. `slot_schema` passes a straight line of one write per field, so that a kind's `new`
 holds no run over the schema's field list; `allocW_eq` says the object is `alloc`'s. -/
 @[inline] def allocW (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr) :
-    Ptr k × MemMap K :=
+    Alloced (Ptr k) (MemMap K) :=
   match u with
   | ⟨st, hs⟩ =>
     let r := st.allocW k wr
-    (r.1, ⟨r.2, wf_allocW hs k wr h⟩)
+    ⟨r.1, ⟨r.2, wf_allocW hs k wr h⟩⟩
 
 theorem allocW_eq (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr)
     (init : (f : Field k) → Ty f)
@@ -1460,12 +1462,13 @@ theorem raw_ne_zero (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw �
   MemPrim.raw_ne_zero u.wf p h
 
 theorem alloc_fresh (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) :
-    (u.alloc k init).2.alive (u.alloc k init).1 ∧ u.alive (u.alloc k init).1 = false ∧
-    (∀ f, (u.alloc k init).2.get (u.alloc k init).1 f = init f) ∧
+    (u.alloc k init).store.alive (u.alloc k init).ptr ∧
+    u.alive (u.alloc k init).ptr = false ∧
+    (∀ f, (u.alloc k init).store.get (u.alloc k init).ptr f = init f) ∧
     ∀ {k' : K} (q : Ptr k'),
-      (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (u.alloc k init).1.raw) →
-      (u.alloc k init).2.alive q = u.alive q ∧
-        ∀ g : Field k', (u.alloc k init).2.get q g = u.get q g :=
+      (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (u.alloc k init).ptr.raw) →
+      (u.alloc k init).store.alive q = u.alive q ∧
+        ∀ g : Field k', (u.alloc k init).store.get q g = u.get q g :=
   MemPrim.alloc_fresh u.wf k init
 
 /-- Allocating an object of another kind leaves a pointer's liveness alone, with no condition on
@@ -1475,14 +1478,14 @@ a liveness proof across an `alloc`, so that one check covers a read and a write 
 between them. -/
 theorem alive_alloc_kind_ne (u : MemMap K) (k' : K) (init : (f : Field k') → Ty f)
     {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
-    (u.alloc k' init).2.alive p = u.alive p :=
+    (u.alloc k' init).store.alive p = u.alive p :=
   ((alloc_fresh u k' init).2.2.2 p (Or.inl h)).1
 
 /-- The same of `allocW`, which is what a generated `new` is: `WritesFields` says it allocates
 what some `alloc` allocates (`allocW_eq`), and the kind numbers still differ. -/
 theorem alive_allocW_kind_ne (u : MemMap K) (k' : K) (wr : Mem → Nat → Mem)
     (hw : WritesFields k' wr) {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
-    (u.allocW k' wr hw).2.alive p = u.alive p :=
+    (u.allocW k' wr hw).store.alive p = u.alive p :=
   -- The field values stay inside the proof: naming them in the goal would make `hw` their
   -- `Exists.intro`, which is `WritesFields` only up to unfolding it.
   Exists.elim hw fun init hi => by
@@ -1512,7 +1515,7 @@ theorem freed_free (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (h : u.Fre
   MemPrim.freed_free p q h
 
 theorem freed_alloc (u : MemMap K) {k : K} (p : Ptr k) (k' : K) (init : (f : Field k') → Ty f)
-    (h : u.Freed p) : (u.alloc k' init).2.Freed p :=
+    (h : u.Freed p) : (u.alloc k' init).store.Freed p :=
   MemPrim.freed_alloc u.wf p k' init h
 
 end MemMap

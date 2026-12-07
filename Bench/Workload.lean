@@ -24,20 +24,20 @@ def buildSM (s₀ : MemMap Kind) (n : Nat) : Array Node × MemMap Kind := Id.run
   let mut s := s₀
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := s.alloc Kind.node fun
+    let r := s.alloc Kind.node fun
       | NodeF.label => i.toUInt32
       | NodeF.firstEdge => .nil
-    s := s'
-    ns := ns.push p
+    s := r.store
+    ns := ns.push r.ptr
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
       let a := ns[i]!
       let old := s.get a NodeF.firstEdge
-      let (e, s') := s.alloc Kind.edge fun
+      let r := s.alloc Kind.edge fun
         | EdgeF.src => a
         | EdgeF.dst => b
         | EdgeF.next => old
-      s := s'.set a NodeF.firstEdge (.of e)
+      s := r.store.set a NodeF.firstEdge (.of r.ptr)
   return (ns, s)
 
 def sumAllSM (s : MemMap Kind) (ns : Array Node) : UInt64 := Id.run do
@@ -152,11 +152,11 @@ def hotSM (n : Nat) : UInt64 := Id.run do
   let mut s : MemMap Kind := MemMap.empty
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := s.alloc Kind.node fun
+    let a := s.alloc Kind.node fun
       | NodeF.label => i.toUInt32
       | NodeF.firstEdge => .nil
-    s := s'
-    ns := ns.push p
+    s := a.store
+    ns := ns.push a.ptr
   let mut r : UInt64 := 1
   let mut acc : UInt64 := 0
   for _ in [:10 * n] do
@@ -173,11 +173,11 @@ def churnSM (n : Nat) : UInt64 := Id.run do
   let mut s : MemMap Kind := MemMap.empty
   let mut ns : Array Node := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := s.alloc Kind.node fun
+    let a := s.alloc Kind.node fun
       | NodeF.label => i.toUInt32
       | NodeF.firstEdge => .nil
-    s := s'
-    ns := ns.push p
+    s := a.store
+    ns := ns.push a.ptr
   let blocks := n / 64
   let mut r : UInt64 := 1
   let mut acc : UInt64 := 0
@@ -189,11 +189,11 @@ def churnSM (n : Nat) : UInt64 := Id.run do
       acc := acc + (s.get p NodeF.label).toUInt64
       s := s.free p
     for t in [:64] do
-      let (q, s') := s.alloc Kind.node fun
+      let a := s.alloc Kind.node fun
         | NodeF.label => (base + t).toUInt32
         | NodeF.firstEdge => .nil
-      s := s'
-      ns := ns.set! (base + t) q
+      s := a.store
+      ns := ns.set! (base + t) a.ptr
   return acc
 
 def hotHM (n : Nat) : UInt64 := Id.run do
@@ -276,8 +276,8 @@ allocating an edge cannot change whether a node is alive, which is `alive_allocW
   if h : Graph.node.alive s a then
     let old := Graph.node.firstEdgeU s a h
     let r := Graph.edge.new s a b old
-    Graph.node.setFirstEdgeU r.2 a (.of r.1)
-      (show Graph.node.alive (Graph.edge.new s a b old).2 a by
+    Graph.node.setFirstEdgeU r.store a (.of r.ptr)
+      (show Graph.node.alive (Graph.edge.new s a b old).store a by
         unfold Graph.edge.new
         rw [Graph.node.alive_allocW_edge]
         exact h)
@@ -288,9 +288,9 @@ def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
   let mut s := Graph.Store.empty
   let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := Graph.node.new s i.toUInt32 .nil
-    s := s'
-    ns := ns.push p
+    let r := Graph.node.new s i.toUInt32 .nil
+    s := r.store
+    ns := ns.push r.ptr
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
       s := genPushEdge s ns[i]! b
@@ -345,19 +345,19 @@ one liveness check is the caller's; nothing else is tested, and no proof is writ
 @[inline] def ownGenPush (s : OwnGraph.Store) (a b : Ptr OwnGraph.Kind.node)
     (h : OwnGraph.node.alive s a) : OwnGraph.Store :=
   let t := OwnGraph.node.takeFirstEdge s a
-  let r := OwnGraph.node.newIntoFirstEdge t.2 a a b
-  match hq : t.1.toOption with
-  | some o => OwnGraph.edge.putNext r.2 r.1 o
-  | none => r.2
+  let r := OwnGraph.node.newIntoFirstEdge t.store a a b
+  match hq : t.taken.toOption with
+  | some o => OwnGraph.edge.putNext r.store r.ptr o
+  | none => r.store
 
 open Macro in
 def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
   let mut s := OwnGraph.Store.empty
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := OwnGraph.node.new s i.toUInt32
-    s := s'
-    ns := ns.push p
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
       let a := ns[i]!

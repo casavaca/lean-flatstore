@@ -102,7 +102,7 @@ operation under them. -/
 @[own_facts, inline] def oSetLabel (u : OwnMap OKind) (p : ONode) (v : UInt32) : OwnMap OKind :=
   u.set p ONodeF.label v
 
-@[inline] def oAddNode (u : OwnMap OKind) (label : UInt32) : ONode × OwnMap OKind :=
+@[inline] def oAddNode (u : OwnMap OKind) (label : UInt32) : Alloced ONode (OwnMap OKind) :=
   u.alloc OKind.node fun | ONodeF.label => label
 
 /-- Push an edge from `a` to `b` on the head of `a`'s edge list.
@@ -114,12 +114,12 @@ the same reason, and the old head is alive and unowned because `take` is what to
 away. -/
 def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
   let t := u.take a ONodeO.firstEdge
-  let r := t.2.allocInto a ONodeO.firstEdge fun
+  let r := t.store.allocInto a ONodeO.firstEdge fun
     | OEdgeF.src => a
     | OEdgeF.dst => b
-  match h : t.1.toOption with
-  | some o => r.2.put r.1 OEdgeO.next o
-  | none => r.2
+  match h : t.taken.toOption with
+  | some o => r.store.put r.ptr OEdgeO.next o
+  | none => r.store
 
 /-- Sum the labels of the nodes an edge list points at. The walk down the own chain is not
 checked; reading `dst`'s label is, because `dst` is a weak pointer.
@@ -159,9 +159,9 @@ def buildOwn (n : Nat) : Array ONode × OwnMap OKind := Id.run do
   let mut u : OwnMap OKind := OwnMap.empty
   let mut ns : Array ONode := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, u') := oAddNode u i.toUInt32
-    u := u'
-    ns := ns.push p
+    let r := oAddNode u i.toUInt32
+    u := r.store
+    ns := ns.push r.ptr
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
       let a := ns[i]!
@@ -206,12 +206,12 @@ def oDropFirstEdge (u : OwnMap OKind) (a b : ONode) : OwnMap OKind :=
       let e : OEdge := ⟨first.raw⟩
       -- Move the tail off the edge that is about to go, then free that edge through its owner.
       let t := u.take e OEdgeO.next
-      let u := t.2.freeAt a ONodeO.firstEdge
+      let u := t.store.freeAt a ONodeO.firstEdge
       -- The tail is alive here — it is not the edge that was freed, because that edge was owned
       -- by `a` and so could not also be held by its own `next` — but that argument is about the
       -- invariant and not about what the operations before it did, which is what `own_tactic`
       -- moves. So this `put` tests its conditions.
-      let u := match t.1.toOption with
+      let u := match t.taken.toOption with
         | some tl => (u.put? a ONodeO.firstEdge tl).getD u
         | none => u
       -- Rewire the weak use: the new first edge comes from `b` now.

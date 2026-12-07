@@ -63,11 +63,11 @@ instance : Schema K where
   let mut ss : Array (Ptr K.small) := #[]
   let mut ws : Array (Ptr K.wide) := #[]
   for i in [:n] do
-    let (p, s') := s.alloc K.small fun _ => i.toUInt64
+    let ⟨p, s'⟩ := s.alloc K.small fun _ => i.toUInt64
     s := s'
     ss := ss.push p
     if i % 8 == 0 then
-      let (q, s') := s.alloc K.wide fun _ => i.toUInt64
+      let ⟨q, s'⟩ := s.alloc K.wide fun _ => i.toUInt64
       s := s'
       ws := ws.push q
   return (ss, ws, s)

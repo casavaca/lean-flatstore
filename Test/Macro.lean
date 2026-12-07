@@ -43,11 +43,11 @@ example : index (k := Graph.Kind.node) Graph.NodeField.firstEdge = 1 ∧
 
 /-- What a user writes with it: the store, the typed `new`, the typed accessors. -/
 def ring3Label : UInt32 :=
-  let (a, s) := Graph.node.new Graph.Store.empty 1 .nil
-  let (b, s) := Graph.node.new s 2 .nil
-  let (e, s) := Graph.edge.new s a b .nil
-  let s := Graph.node.setFirstEdge s a (.of e)
-  Graph.node.label s (Graph.edge.dst s e)
+  let a := Graph.node.new Graph.Store.empty 1 .nil
+  let b := Graph.node.new a.store 2 .nil
+  let e := Graph.edge.new b.store a.ptr b.ptr .nil
+  let s := Graph.node.setFirstEdge e.store a.ptr (.of e.ptr)
+  Graph.node.label s (Graph.edge.dst s e.ptr)
 
 example : ring3Label = 2 := by native_decide
 
@@ -65,10 +65,10 @@ functional writing above is the one the store is built for. A monad only threads
 you. -/
 
 def ring3LabelM : StateM Graph.Store UInt32 := do
-  let a ← modifyGet (Graph.node.new · 1 .nil)   -- a node with label 1, no edges
-  let b ← modifyGet (Graph.node.new · 2 .nil)   -- a node with label 2
-  let e ← modifyGet (Graph.edge.new · a b .nil) -- an edge a → b
-  modify (Graph.node.setFirstEdge · a (.of e))  -- hang it on a's edge list
+  let a ← modifyGet (Graph.node.new · 1 .nil |>.pair)   -- a node with label 1, no edges
+  let b ← modifyGet (Graph.node.new · 2 .nil |>.pair)   -- a node with label 2
+  let e ← modifyGet (Graph.edge.new · a b .nil |>.pair) -- an edge a → b
+  modify (Graph.node.setFirstEdge · a (.of e))          -- hang it on a's edge list
   return Graph.node.label (← get) (Graph.edge.dst (← get) e)
 
 /-- The two writings are the same program: `run'` of the monadic one *is* the functional one. -/
@@ -85,22 +85,23 @@ example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s 
 with the same accessor names; what it adds is `put` and `take` on the own fields.
 
 The `put` writes no proof of its four conditions: everything it needs follows from the two
-allocations, and `own_tactic` moves those facts to the store the `put` is given. The results are
-bound without destructuring the pairs, which is what keeps the store a term the tactic can look
+allocations, and `own_tactic` moves those facts to the store the `put` is given. Each result is
+bound whole and read through its names, which is what keeps the store a term the tactic can look
 inside rather than an opaque local. -/
 def ownRingLabel : UInt32 :=
   let ra := OwnGraph.node.new OwnGraph.Store.empty 1
-  let rb := OwnGraph.node.new ra.2 2
-  let re := OwnGraph.edge.new rb.2 ra.1 rb.1
-  let s := OwnGraph.node.putFirstEdge re.2 ra.1 re.1
-  OwnGraph.node.label s (OwnGraph.edge.dst s re.1)
+  let rb := OwnGraph.node.new ra.store 2
+  let re := OwnGraph.edge.new rb.store ra.ptr rb.ptr
+  let s := OwnGraph.node.putFirstEdge re.store ra.ptr re.ptr
+  OwnGraph.node.label s (OwnGraph.edge.dst s re.ptr)
 
 /-- The same with `put!`, which tests the four conditions and panics if they do not hold: that is
-what a pointer with no history behind it needs. -/
+what a pointer with no history behind it needs — and destructuring each result is what takes the
+history away, so this writing and this form of `put` go together. -/
 def ownRingLabel! : UInt32 :=
-  let (a, s) := OwnGraph.node.new OwnGraph.Store.empty 1
-  let (b, s) := OwnGraph.node.new s 2
-  let (e, s) := OwnGraph.edge.new s a b
+  let ⟨a, s⟩ := OwnGraph.node.new OwnGraph.Store.empty 1
+  let ⟨b, s⟩ := OwnGraph.node.new s 2
+  let ⟨e, s⟩ := OwnGraph.edge.new s a b
   let s := OwnGraph.node.putFirstEdge! s a e
   OwnGraph.node.label s (OwnGraph.edge.dst s e)
 
@@ -109,9 +110,9 @@ example : ownRingLabel! = 2 := by native_decide
 /-- `put?` answers `none` when the field is not empty. -/
 example :
     (let ra := OwnGraph.node.new OwnGraph.Store.empty 1
-     let re := OwnGraph.edge.new ra.2 ra.1 ra.1
-     let s := OwnGraph.node.putFirstEdge re.2 ra.1 re.1
-     (OwnGraph.node.putFirstEdge? s ra.1 re.1).isSome) = false := by native_decide
+     let re := OwnGraph.edge.new ra.store ra.ptr ra.ptr
+     let s := OwnGraph.node.putFirstEdge re.store ra.ptr re.ptr
+     (OwnGraph.node.putFirstEdge? s ra.ptr re.ptr).isSome) = false := by native_decide
 
 example : ownRingLabel = 2 := by native_decide
 

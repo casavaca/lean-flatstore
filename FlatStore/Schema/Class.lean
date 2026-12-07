@@ -188,6 +188,45 @@ instance {K : Type} {k : K} : FieldCodec (Ptr? k) where
   decW_eq _ := rfl
   decN_mod h := nomatch h
 
+/-! ## What an operation hands back together with the store
+
+An operation that makes an object, or takes one out of an own field, hands it back *and* the
+changed store. Those two come back in one of the structures below rather than in a pair, so that a
+call site reads `r.ptr` and `r.store` instead of `r.1` and `r.2`.
+
+The result is meant to be bound whole, with `let r := …`. `own_tactic` proves an operation's side
+conditions by looking at the operations the store it is given was made by, so the store has to
+reach the next call as an expression the tactic can see through, and a pattern `let` would hand it
+an opaque local instead. Naming the fields is what makes that writing read.
+
+Each is two fields and no more — no proof travels in them, so nothing has to be moved to the next
+store by hand — and at run time each is what the pair was: one constructor, two fields.
+-/
+
+/-- A new object and the store it is in: what `alloc`, `allocW`, `allocInto`, `allocIntoW` and a
+generated `new` or `newIntoX` hand back. -/
+structure Alloced (α : Type) (σ : Type) where
+  /-- The object that was allocated. -/
+  ptr : α
+  /-- The store it is in. -/
+  store : σ
+
+/-- What an own field held and the store it came out of: what `take` hands back. The field is
+called `taken` and not `ptr` because it may be empty — taking from an empty field answers `nil`,
+which is an answer and not a failure. -/
+structure Taken (α : Type) (σ : Type) where
+  /-- What the own field held, `nil` when it was empty. -/
+  taken : α
+  /-- The store the field was emptied in. -/
+  store : σ
+
+/-- The two fields as a pair, for a caller that wants one — `StateM.modifyGet` asks for a
+`σ → α × σ`. -/
+@[inline] def Alloced.pair {α σ : Type} (r : Alloced α σ) : α × σ := (r.ptr, r.store)
+
+/-- The two fields as a pair. -/
+@[inline] def Taken.pair {α σ : Type} (r : Taken α σ) : α × σ := (r.taken, r.store)
+
 open Schema
 
 /-- Where a field of an object lives. Two field accesses touch the same word exactly when their

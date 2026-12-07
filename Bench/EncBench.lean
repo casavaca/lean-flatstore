@@ -42,7 +42,7 @@ instance : Schema K1 where
 @[noinline] def build (n : Nat) (base : UInt64) : MemMap K1 := Id.run do
   let mut s : MemMap K1 := MemMap.empty
   for i in [:n] do
-    let (_, s') := s.alloc K1.a fun _ => base + i.toUInt64
+    let s' := (s.alloc K1.a fun _ => base + i.toUInt64).store
     s := s'
   return s
 

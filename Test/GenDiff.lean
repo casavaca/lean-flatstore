@@ -97,16 +97,16 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
     let w := rnd / 3
     match (rnd / 1024).toNat % 8 with
     | 0 =>
-      let (p, s') := Graph.node.new s w.toUInt32 ⟨r⟩
+      let rs := Graph.node.new s w.toUInt32 ⟨r⟩
       let (q, m') := mNewNode m w.toUInt32 ⟨rm⟩
-      s := s'; m := m'
-      raws := raws.push p.raw
+      s := rs.store; m := m'
+      raws := raws.push rs.ptr.raw
       mraws := mraws.push q.raw
     | 1 =>
-      let (p, s') := Graph.edge.new s ⟨r⟩ ⟨r⟩ ⟨r⟩
+      let rs := Graph.edge.new s ⟨r⟩ ⟨r⟩ ⟨r⟩
       let (q, m') := mNewEdge m ⟨rm⟩ ⟨rm⟩ ⟨rm⟩
-      s := s'; m := m'
-      raws := raws.push p.raw
+      s := rs.store; m := m'
+      raws := raws.push rs.ptr.raw
       mraws := mraws.push q.raw
     | 2 => s := Graph.node.setLabel s ⟨r⟩ w.toUInt32; m := mSetLabel m ⟨rm⟩ w.toUInt32
     | 3 => s := Graph.node.setFirstEdge s ⟨r⟩ ⟨r⟩; m := mSetFirstEdge m ⟨rm⟩ ⟨rm⟩

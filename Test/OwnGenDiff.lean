@@ -77,17 +77,17 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
     let w := rnd / 3
     match (rnd / 1024).toNat % 10 with
     | 0 =>
-      let (p, s') := OwnGraph.node.new s w.toUInt32
+      let rs := OwnGraph.node.new s w.toUInt32
       let (q, u') := u.alloc OwnGraph.Kind.node fun | OwnGraph.NodeField.label => w.toUInt32
-      s := s'; u := u'
-      raws := raws.push p.raw
+      s := rs.store; u := u'
+      raws := raws.push rs.ptr.raw
       uraws := uraws.push q.raw
     | 1 =>
-      let (p, s') := OwnGraph.edge.new s ⟨r⟩ ⟨r2⟩
+      let rs := OwnGraph.edge.new s ⟨r⟩ ⟨r2⟩
       let (q, u') := u.alloc OwnGraph.Kind.edge fun
         | OwnGraph.EdgeField.src => ⟨ur⟩ | OwnGraph.EdgeField.dst => ⟨ur2⟩
-      s := s'; u := u'
-      raws := raws.push p.raw
+      s := rs.store; u := u'
+      raws := raws.push rs.ptr.raw
       uraws := uraws.push q.raw
     | 2 =>
       s := OwnGraph.node.setLabel s ⟨r⟩ w.toUInt32
@@ -105,15 +105,17 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       s := (OwnGraph.edge.putNext? s ⟨r⟩ ⟨r2⟩).getD s
       u := u.put (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeOwn.next ⟨ur2⟩
     | 6 =>
-      let (q, s') := (OwnGraph.node.takeFirstEdge? s ⟨r⟩).getD (.nil, s)
+      let rs := (OwnGraph.node.takeFirstEdge? s ⟨r⟩).getD ⟨.nil, s⟩
       let (q', u') := u.take (⟨ur⟩ : OwnGraph.Node) OwnGraph.NodeOwn.firstEdge
-      s := s'; u := u'
-      ts := ts.push (if q.raw = 0 then 1 else 2); tm := tm.push (if q'.raw = 0 then 1 else 2)
+      s := rs.store; u := u'
+      ts := ts.push (if rs.taken.raw = 0 then 1 else 2)
+      tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 7 =>
-      let (q, s') := (OwnGraph.edge.takeNext? s ⟨r⟩).getD (.nil, s)
+      let rs := (OwnGraph.edge.takeNext? s ⟨r⟩).getD ⟨.nil, s⟩
       let (q', u') := u.take (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeOwn.next
-      s := s'; u := u'
-      ts := ts.push (if q.raw = 0 then 1 else 2); tm := tm.push (if q'.raw = 0 then 1 else 2)
+      s := rs.store; u := u'
+      ts := ts.push (if rs.taken.raw = 0 then 1 else 2)
+      tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 8 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
         s := (OwnGraph.node.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.Node)
