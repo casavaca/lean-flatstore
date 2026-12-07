@@ -132,13 +132,14 @@ runs the ring workload at `n` and `2n` and fails if any variant's time grows thr
 ```
 FlatStore/Codec.lean          Codec and the instances for the scalar types
 FlatStore/Schema/Class.lean   Schema, OwnSchema, Ptr and Ptr?
+FlatStore/Tactic.lean         own_tactic and the own_facts set it proves a condition with
 FlatStore/Schema/Macro.lean   a field's width, and how a slot is laid out
 FlatStore/Schema/Syntax.lean  the slot_schema command: the schema, the store, the accessors
 FlatStore/MemPrim/Mem.lean    the memory: five primitives and their laws
 FlatStore/MemPrim/Bits.lean   the header word and how a pointer is packed
 FlatStore/MemPrim/Store.lean  the slot map: every operation, written once
 FlatStore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
-FlatStore/MemPrim/Own.lean    ownership: the operations, the invariant, OwnMap and LivePtr
+FlatStore/MemPrim/Own.lean    ownership: the operations, the invariant, and OwnMap
 Test/Model.lean               the slot map written again, independently: what difftest compares to
 Test/OwnModel.lean            the same for ownership
 Test/Macro.lean               the graph schema written with slot_schema, plain and owning

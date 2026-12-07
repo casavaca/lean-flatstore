@@ -49,8 +49,35 @@ example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s 
   Graph.node.label_set_self s p v h
 ```
 
-The example is `Test/Macro.lean` in the repository. Fields that own what they point at, the full list of theorems
-and how a store is laid out are in [`design.md`](design.md).
+The example is `Test/Macro.lean` in the repository. The full list of theorems and how a store is
+laid out are in [`design.md`](design.md).
+
+## Fields that own what they point at
+
+Write a field as the kind's bare name with a `?` after it and the field *owns* what it holds: at
+most one own field may hold an object, and `free` is refused on an object that one does. That
+makes a walk down a chain of own fields need no liveness check, because an own field of a live
+object always holds a live object.
+
+An operation that cannot run under every condition takes the conditions as proofs, and comes in
+three forms, as `a[i]`, `a[i]?` and `a[i]!` do for an array. `put` asks that both objects be
+alive, that nothing own the child, and that the field be empty; `put?` tests the four and answers
+`none`; `put!` tests them and panics, leaving the store as it was. The proofs are `autoParam`s
+that a tactic fills, so code whose facts are there writes none of them:
+
+```lean
+def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
+  let t := u.take a ONodeO.firstEdge                  -- detach the old head: ownership moves
+  let r := t.2.allocInto a ONodeO.firstEdge fun       -- the new head, owned by `a`
+    | OEdgeF.src => a
+    | OEdgeF.dst => b
+  match h : t.1.toOption with
+  | some o => r.2.put r.1 OEdgeO.next o               -- the old head belongs to the new edge now
+  | none => r.2
+```
+
+This is `Test/OwnGraph.lean`. What the tactic can and cannot get for you, and the laws, are in
+[`design.md`](design.md).
 
 ## Threading the store with a monad, if you like
 

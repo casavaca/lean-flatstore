@@ -1,15 +1,5 @@
 # TODO
 
-## API changes
-
-- **`put` takes proofs.** On the owning store, `put n o c` does nothing unless `n` and `c` are
-  alive, `c` has no owner and the field is empty. Make the caller pass proofs of those instead, so
-  a `put` that cannot happen does not compile rather than doing nothing.
-- **A simpler `LivePtr`.** A `LivePtr` belongs to one store value, so code that writes in a loop
-  moves it to the new store with `afterSet` and friends. On the ring benchmark the checks it removes
-  save almost nothing (`own-gen` and `gen` both take 0.55·10⁹ instructions in `sum`), so the plain
-  checked getters may be the default and `LivePtr` the option for code that needs it.
-
 ## Features
 
 - **Non-nullable owned fields.** `slot_schema` reports an owned field without `?` as not supported

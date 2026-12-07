@@ -115,16 +115,35 @@ above comes out of an owning schema too, with the same name and the same stateme
 `OwnGraph.edge.dst_setSrc`. So code written against the data fields of a store does not change
 when a field of that schema starts owning what it points at.
 
-What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge`,
-`OwnGraph.node.putFirstEdge` and `OwnGraph.node.takeFirstEdge`, plus `OwnGraph.node.owned`, which
-says whether something owns the object. Then the unchecked reads the ownership layer is for:
-`OwnGraph.node.firstEdgeU` reads the own word given a proof that the object is alive, and
-`OwnGraph.node.alive_firstEdge` says what it holds is alive.
+What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge` reads the field,
+`OwnGraph.node.putFirstEdge` fills it, `OwnGraph.node.takeFirstEdge` empties it and hands back
+what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it, and
+`OwnGraph.node.owned` says whether something owns an object. Then the unchecked read the
+ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word given that the object is
+alive, and `OwnGraph.node.alive_firstEdge` says what it holds is alive.
+
+**An operation that cannot run takes the conditions as proofs**, and comes in three forms, as
+`a[i]`, `a[i]?` and `a[i]!` do for an array. `putFirstEdge s a e` asks that `a` and `e` be alive,
+that nothing own `e`, and that the field be empty; `putFirstEdge? s a e` tests the four and
+answers `none`; `putFirstEdge! s a e` tests them and panics, leaving the store as it was. The
+proofs are `autoParam`s filled by `own_tactic`, so ordinary code writes none of them:
+
+```lean
+let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+let rb := OwnGraph.node.new ra.2 2
+let re := OwnGraph.edge.new rb.2 ra.1 rb.1
+let s := OwnGraph.node.putFirstEdge re.2 ra.1 re.1
+```
+
+`takeFirstEdge s a` asks that `a` be alive — an empty field is not a failure, it is the `nil` that
+comes back — and has the same three forms, as does `free`, which asks that nothing own what it
+frees. `newIntoFirstEdge` asks that the owner be alive and the field empty.
 
 One law reads differently in the two stores, and it is the law ownership is about:
 `Graph.node.free_dead` says a freed object is dead, where `OwnGraph.node.free_dead` says so of an
-object nothing owns (`OwnGraph.node.owned s p = false`). `free` leaves an owned object alone —
-that is what makes an own field of a live object always hold a live object.
+object nothing owns — which is `free`'s own argument here, since in an owning store `free` takes
+the proof. An owned object is freed through its owner, and that is what makes an own field of a
+live object always hold a live object.
 
 ## Schema
 
@@ -283,80 +302,130 @@ For a schema written by hand, `OwnMap K` is the same store as the generated `Own
 
 ```lean
 -- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
-def addEdge (u : OwnMap OKind) (a b : ONode) : OwnMap OKind :=
-  let (old, u) := u.take a ONodeO.firstEdge          -- detach the old head: ownership moves
-  let (e, u) := u.allocInto a ONodeO.firstEdge fun   -- the new head, owned by `a`
+def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
+  let t := u.take a ONodeO.firstEdge                  -- detach the old head: ownership moves
+  let r := t.2.allocInto a ONodeO.firstEdge fun       -- the new head, owned by `a`
     | OEdgeF.src => a
     | OEdgeF.dst => b
-  match old.toOption with
-  | some o => u.put e OEdgeO.next o                  -- the old head is now owned by the new edge
-  | none => u
+  match h : t.1.toOption with
+  | some o => r.2.put r.1 OEdgeO.next o               -- the old head belongs to the new edge now
+  | none => r.2
 ```
+
+Not one condition of the `take` or of the `put` is written down. `a` is alive by the caller's
+proof; the new edge is alive, unowned and has an empty `next` because it was just allocated; the
+old head is alive and unowned because `take` is what took its owner away. `own_tactic` moves each
+of those facts across the operations between where it holds and where it is needed.
+
+The results are bound with `let r := …` rather than destructured with `let (e, u) := …`: a
+pattern `let` on an operation's result leaves the store an opaque local, and the tactic works by
+looking at the operations a store was made by.
 
 ### What the operations do
 
 ```lean
-alloc     : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × OwnMap K
-allocW    : OwnMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × OwnMap K
-allocInto : OwnMap K → Ptr k → (o : Own k) → (init) → Ptr (target o) × OwnMap K
-put       : OwnMap K → Ptr k → (o : Own k) → Ptr (target o) → OwnMap K
-take      : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o) × OwnMap K
-free      : OwnMap K → Ptr k → OwnMap K
-freeAt    : OwnMap K → Ptr k → (o : Own k) → OwnMap K
-child     : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o)
-owned     : OwnMap K → Ptr k → Bool
+alloc      : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × OwnMap K
+allocW     : OwnMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × OwnMap K
+child      : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o)
+childA     : (u : OwnMap K) → (x : Ptr k) → (o : Own k) → alive u x → Ptr? (target o)
+owned      : OwnMap K → Ptr k → Bool
+
+-- each of these asks for the conditions it cannot run without, and has a `?` and a `!` form
+put       : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → (c : Ptr (target o)) →
+              alive u n → alive u c → owned u c = false → child u n o = .nil → OwnMap K
+take      : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → alive u n → Ptr? (target o) × OwnMap K
+free      : (u : OwnMap K) → (p : Ptr k) → owned u p = false → OwnMap K
+freeAt    : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → alive u n → OwnMap K
+allocInto : (u : OwnMap K) → (n : Ptr k) → (o : Own k) → (init) →
+              alive u n → child u n o = .nil → Ptr (target o) × OwnMap K
+allocIntoW : the same with the straight line of writes a generated `new` has
 ```
+
+Every proof above is an `autoParam` — written `(h : … := by own_tactic)` — so a caller that holds
+the facts passes nothing, and one that does not reaches for `put?`, `take!` and their relatives,
+which test the conditions when they run. `put?` answers `none`, `put!` panics and gives back the
+store it was handed (a local `Inhabited ⟨u⟩`, as `Array.swapAt!` does), and there is a `putOk`
+that is just the test.
 
 On the data fields an `OwnMap` is a `MemMap`: `alive`, `get`, `getA`, `get2`, `set`, `setA` and
 `modify` are all there, with the same signatures and the same laws under the same names, so the
 list above is what ownership *adds* rather than what the store has.
 
-`put` does nothing to an object that already has an owner or into a field that is not empty, and
-`free` does nothing to an owned object; `freeAt n o` takes the object out of the field and frees it.
-What a freed object's own fields held stays alive and loses its owner, so forgetting to move it out
-leaks it rather than leaving a dangling pointer. A weak pointer is an ordinary field of type `Ptr`
-or `Ptr?`: many may point at one object, and reading through one is checked.
+`freeAt n o` takes the object out of the field and frees it, with the `free`'s condition proved
+from the `take` that comes before it. What a freed object's own fields held stays alive and loses
+its owner, so forgetting to move it out leaks it rather than leaving a dangling pointer. A weak
+pointer is an ordinary field of type `Ptr` or `Ptr?`: many may point at one object, and reading
+through one is checked.
 
 The invariant `OWf` says that every own field of a live object is empty or holds a live object of
-the field's target kind whose back-pointer names that field. `alive_childN` is what it buys: what an
-own field of a live object holds is alive, so a walk down an owned chain needs no check.
+the field's target kind whose back-pointer names that field. `alive_childA` is what it buys: what
+an own field of a live object holds is alive, so a walk down an owned chain needs no check.
 
 | law | what it says (ownership) |
 |---|---|
-| `alive_child`, `alive_childN`, `alive_childN'` | what an own field of a live object holds is alive — this is what removes the check |
+| `alive_child`, `alive_childA` | what an own field of a live object holds is alive — this is what removes the check |
 | `child_put`, `child_take` | `put` fills an empty own field, `take` empties it |
-| `owned_put` | what `put` placed in a field is owned afterwards, so `free` leaves it alone |
+| `owned_put` | what `put` placed in a field is owned afterwards, so `free` is refused on it |
+| `alive_take_fst`, `owned_take_fst` | what `take` hands back is alive and has no owner |
 | `alloc_fresh` | a new object is alive, unowned, with empty own fields, and with the fields it was given |
 | `get_put`, `get_take` | `put` and `take` write one own word, so every live object's data fields read as before |
 | `child_set`, `owned_set` | a data write touches neither an own word nor an owner word |
-| `child_put_other`, `owned_put_other`, `child_take_other`, `owned_take_other` | `put` and `take` change one own field and one owner word, and nothing else |
-| `child_alloc_other`, `owned_alloc_other`, `child_free_other`, `owned_free_other` | `alloc` writes the new object's words only; `free` clears the owner words of what the freed object held and no others |
-| `alive_set`, `alive_put`, `alive_take` | a data write, a `put` and a `take` do not change which objects are alive |
-| `childA_eq_child`, `childN_eq_child`, `getA_eq_get` | the unchecked reads read what the checked ones read |
+| `child_put_other`, `owned_put_other`, `child_take_other`, `owned_take_other_live` | `put` and `take` change one own field and one owner word, and nothing else |
+| `child_alloc`, `owned_alloc`, `child_free_other`, `owned_free_other` | `alloc` writes the new object's words only; `free` clears the owner words of what the freed object held and no others |
+| `alive_set`, `alive_put`, `alive_take`, `alive_alloc` | a data write, a `put`, a `take` and an allocation leave every live object alive |
+| `distinct_alloc`, `distinct_kind` | a new object is not one that was alive, and two kinds with different kind numbers never name one object |
+| `alive_allocInto_self`, `owned_allocInto_self`, `child_allocInto_self`, and the `allocIntoW` row of the same | what `allocInto` hands back is alive, owned by the field it went into, and has empty own fields |
+| `childA_eq_child`, `getA_eq_get` | the unchecked reads read what the checked ones read |
 | `get_set_self`, `get_set_other`, `get_set_field`, `get_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`, `modify_eq`, `alive_set`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne`, `raw_ne_zero` | the data-field laws of the plain slot map, over the owning store, word for word |
-| `free_dead` | after `free s p` of an object nothing owns, `p` is dead; the plain store's law without the hypothesis, because there `free` never refuses |
+| `free_dead` | after `free s p h`, `p` is dead; the plain store's law word for word, since the hypothesis is `free`'s own argument here |
+| `put?_eq_some`, `put!_eq_put`, `take?_eq_some`, `take!_eq_take`, `free?_eq_some`, `free!_eq_free`, and the same for `allocInto` and `freeAt` | a tested form is the proved operation when the conditions hold |
+| `put?_eq_none`, `put!_eq_self`, `take!_eq_self`, `free!_eq_self`, `freeAt!_eq_self`, … | and when they do not, it answers `none`, or panics and gives back the store it was handed |
 
-### Live pointers
+### Reading without a check, and `own_tactic`
 
-`OwnMap.LivePtr u k` is a pointer together with a proof that it is alive in the store `u` — one
-field at run time, the pointer. `getL` reads a field through one with no liveness check, and
-`childN` walks an own field with none either, because the invariant already gives the result's
-liveness:
+A pointer is a pointer; what makes a read unchecked is a proof that the object is alive, and the
+proof is an `autoParam`. `getA` reads a data field through one, `childA` walks an own field, and
+`alive_childA` gives the next step's proof, so a walk down an owned chain writes nothing:
 
 ```lean
-def sumEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → UInt64 → UInt64
-  | 0, acc => acc
-  | fuel + 1, acc =>
-    let d := u.getL e OEdgeF.dst                       -- no check
-    let acc := acc + (u.get d ONodeF.label).toUInt64    -- checked: `dst` is a weak pointer
-    let q := u.childN e OEdgeO.next                     -- no check
+def oSumEdges (u : OwnMap OKind) (fuel : Nat) (acc : UInt64) (e : OEdge)
+    (he : u.alive e := by own_tactic) : UInt64 :=
+  match fuel with
+  | 0 => acc
+  | fuel + 1 =>
+    let d := u.getA e OEdgeF.dst                        -- no check
+    let acc := acc + (oLabel u d).toUInt64              -- checked: `dst` is a weak pointer
+    let q := u.childA e OEdgeO.next                     -- no check
     if h : q.raw = 0 then acc
-    else sumEdges u (u.live e OEdgeO.next h) fuel acc
+    else oSumEdges u fuel acc ⟨q.raw⟩
 ```
 
-A `LivePtr` belongs to one store value: code that writes in a loop moves it with `afterSet` and
-friends, which is free at run time but shows in the source; a store that has freed anything
-invalidates its live pointers, which are then read again from the store.
+The liveness proof is the **last** parameter, because Lean fills an `autoParam` only when the
+arguments have run out; `fuel` and `acc` therefore come first. Nothing moves a proof to the new
+store by hand: writing in a loop is
+
+```lean
+    let u' := oSetLabel u d v
+    if h : q.raw = 0 then u'
+    else oBumpEdges u' fuel ⟨q.raw⟩
+```
+
+and `own_tactic` carries the next edge's liveness across the write with `alive_set`.
+
+**What the tactic is.** One `simp` with the `own_facts` set and `assumption`. The set holds the
+laws above — the ones that move a fact from the store an operation produced to the store it was
+given — and a `simp` hypothesis is discharged with the same set, so a chain of operations peels
+off one law at a time until the fact the caller holds is reached. It runs with `zetaDelta`, so a
+store that arrives through `let` bindings is unfolded to the operations that made it. A generated
+schema puts its accessors in the set as well, so a goal written in `OwnGraph.node.alive` becomes
+one about `OwnMap.alive` before the laws run.
+
+**What it does not prove.** Anything that needs the invariant rather than the history of the
+store: that the tail of an edge list is not the edge that owns it, for instance, which is true but
+is a fact about `OWf` and not about the operations the store was built by. Nor does it see
+through a store bound by a pattern `let` or by a `match`, since then the store is an opaque local.
+Where it stops, `put?` and `free!` are the answer, or the proof passed by hand — the `autoParam`
+is a default, not a wall. `Test/OwnGraph.lean`'s `oDropFirstEdge` has one of each.
 
 ## Limits
 
