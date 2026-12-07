@@ -53,13 +53,13 @@ The ring workload at n = 10⁶ (build `n` nodes with two edges each, walk every 
 it goes, read every node and its neighbours). Time on one core of a Ryzen 7 3700X, minimum of
 fifteen runs; instructions as callgrind counts them, which any machine reproduces:
 
-| | generated store | `Std.HashMap` | by hand |
-|---|---|---|---|
-| total, ms | 281 | 399 | 227 |
-| build | 178 | 202 | 100 |
-| bump | 64 | 53 | 47 |
-| sum | 36 | 141 | 79 |
-| total, instructions ×10⁹ | 3.84 | 3.72 | 3.12 |
+| | generated store | `Std.HashMap` |
+|---|---|---|
+| total, ms | 281 | 399 |
+| build | 178 | 202 |
+| bump | 64 | 53 |
+| sum | 36 | 141 |
+| total, instructions ×10⁹ | 3.84 | 3.72 |
 
 The store does the hash map's work in instructions and takes 30% less time, because its objects
 are contiguous words and it misses the cache half as often.

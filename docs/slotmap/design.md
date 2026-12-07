@@ -341,10 +341,10 @@ per-schema obligation is linear.
 - **A field is a fixed number of words.** A type whose values do not fit in a fixed number of
   words has to live in a side table. `Char` has no codec yet: it needs a proof about valid code
   points.
-- **An address is a `Nat`, which costs 1.19× the instructions of hand-written code** (see the
-  benchmarks, where a proved `UInt64` fast path in ordinary Lean is measured and is worse). The
-  lever that would close it is a memory whose addresses are `UInt64`, which puts a capacity bound
-  back into the memory rather than arithmetic the kernel checks; it has not been taken.
+- **An address is a `Nat`**, so computing one is a tagged multiply and add with a small-integer
+  check (see the benchmarks). The lever that would remove it is a memory whose addresses are
+  `UInt64`, which puts a capacity bound back into the memory rather than arithmetic the kernel
+  checks; it has not been taken.
 - **A `UInt64` field whose values have the top bit set costs 5.3× the instructions** of one below
   `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it.
   Nothing else in the store reaches `2^63`: a header word, a pointer and every address stay below

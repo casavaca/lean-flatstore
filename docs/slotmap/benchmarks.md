@@ -4,20 +4,25 @@
 in the same process reuses memory the first one mapped and is measured faster than it is.
 
 What they show, in one line: an access is one borrowed array get and a load with no dictionary call
-and no reference counting, and what the store costs over hand-written code is the *arithmetic* — an
-address is a `Nat`, so computing one is a tagged multiply and add where hand-written code has a
-shift and an add in registers.
+and no reference counting; against `Std.HashMap` the store does the same work and misses the cache
+half as often.
 
 ## Variants
 
 `bench VARIANT N REPS` runs one variant in its own process: `gen` (the generated store), `own-gen`
 (the generated owning store, walked with the unchecked reads), `slotmap` and `own` (the same two
 through the generic API), `direct` (the same traversal as `own` with the liveness checks, so that
-the two differ only in the checks), `hand` (the same workload written by hand on word arrays, with
-no store, no schema and no proofs), `hashmap` (`Std.HashMap` records with an id counter), `model`,
+the two differ only in the checks), `hand` (the ceiling, below), `hashmap` (`Std.HashMap` records with an id counter), `model`,
 and `hot-slotmap`, `hot-hand`, `hot-hashmap`, `churn-slotmap` (batched free and reuse), `words`.
 Run each variant in a separate process: one that runs after another in the same process reuses
 memory the first one mapped and is measured faster than it is.
+
+`hand` is the same workload written directly on two `Array Nat`s with the store's slot layout and
+header words, and it is a **ceiling, not an alternative**: its addresses are `UInt64` arithmetic in
+registers, it reads a field with no liveness check, it never frees or reuses a slot, every kind
+takes the widest kind's three words, and nothing about it is proved. No user would write it in
+place of a store, since it cannot tell a freed object from a live one. It is here to say how much
+work the store's memory layout needs at least, and where the store does more than that.
 
 ```
 ./.lake/build/bin/bench gen 100000 6 # one variant, six runs, timed per phase
@@ -48,7 +53,7 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 
 ### Instructions
 
-| ring, instructions | `gen` | `own-gen` | `slotmap` | `own` | `direct` | by hand | `Std.HashMap` |
+| ring, instructions | `gen` | `own-gen` | `slotmap` | `own` | `direct` | ceiling | `Std.HashMap` |
 |---|---|---|---|---|---|---|---|
 | n = 10⁵, ×10⁶, total | 390 | 657 | 630 | 732 | 553 | **316** | 388 |
 | build | 240 | 498 | 367 | 566 | 367 | 144 | 226 |
@@ -67,7 +72,7 @@ Each variant in its own process pinned to one core, five runs per process, the v
 over three rounds; the figure is the minimum of the fifteen runs, so memory is already faulted in.
 The three rounds' minima of a variant's total agree within 4%.
 
-| ring, ms | `gen` | `own-gen` | `slotmap` | `own` | `direct` | by hand | `Std.HashMap` |
+| ring, ms | `gen` | `own-gen` | `slotmap` | `own` | `direct` | ceiling | `Std.HashMap` |
 |---|---|---|---|---|---|---|---|
 | n = 10⁵ total | 27.7 | 53.0 | 50.4 | 63.4 | 44.3 | **21.9** | 31.7 |
 | build | 17.8 | 42.0 | 32.2 | 51.1 | 32.0 | 9.3 | 16.6 |
@@ -81,7 +86,7 @@ The three rounds' minima of a variant's total agree within 4%.
 Where the time goes that instructions do not show, from `perf stat` on one run of the whole process
 at n = 10⁶:
 
-| | `gen` | by hand | `Std.HashMap` |
+| | `gen` | ceiling | `Std.HashMap` |
 |---|---|---|---|
 | instructions | 4.08·10⁹ | 3.42·10⁹ | 4.33·10⁹ |
 | cycles | 1.28·10⁹ | 1.07·10⁹ | 1.76·10⁹ |
@@ -94,7 +99,7 @@ at n = 10⁶:
   A slot map keeps an object's fields in consecutive words and finds a neighbour by a slot number,
   so it has half the L1 misses and 40% of the TLB misses of the hash map, and retires 3.19
   instructions per cycle against 2.46. `sum`, which is almost all reads, shows it most: 36 ms
-  against 141. The hand-written version, on the same kind of word arrays, has the store's
+  against 141. The ceiling, on the same kind of word arrays, has the store's
   instructions per cycle, so what separates the store from it is the instructions, not the cache.
 
 ### What the instructions show
@@ -104,12 +109,12 @@ at n = 10⁶:
   against 2.10) and `bump` 1.19× more (0.95 against 0.80). The store writes a header and every
   field through `Nat` arithmetic where the hash map hashes an `id`, and it reads a neighbour by
   following a slot number where the hash map probes: that is the trade.
-- **What the store still costs over hand-written code is the arithmetic: 1.23× the instructions**
-  (3.84 against 3.12·10⁹ at n = 10⁶). An address is a `Nat`, so computing one is a tagged multiply
-  and add with a small-integer check, where the hand-written version has a shift and an add in
-  registers. What is left of the gap is in `build` (2.34 against 1.41) and `bump` (0.95 against
-  0.74); `sum` takes fewer instructions than the hand-written loop, which has a different shape.
-  Where that arithmetic is hottest — the header to compare and the slot address — it is already
+- **Over the ceiling the store does 1.23× the instructions** (3.84 against 3.12·10⁹ at n = 10⁶),
+  in `build` (2.34 against 1.41) and `bump` (0.95 against 0.74); `sum` takes fewer than the
+  ceiling's loop, which has a different shape. Part of it is work the ceiling leaves out — a
+  liveness check per access, a free list, a slot width per kind — and part is the arithmetic: an
+  address is a `Nat`, so computing one is a tagged multiply and add with a small-integer check,
+  where the ceiling has a shift and an add in registers. Where that arithmetic is hottest — the header to compare and the slot address — it is already
   computed in a 64-bit word under one guard, with a theorem that the result equals the `Nat`
   formula. What remains is that `Mem` takes and returns `Nat`s, so every value crosses a
   small-integer test at the boundary; closing that means `Mem` taking `UInt64` addresses, which

@@ -152,7 +152,7 @@ Test/GenDiff.lean             the generated store against the model
 Test/OwnGenDiff.lean          the generated owning store against the ownership model
 Test/Wrap.lean                that an address too large for a word reads 0, not another word
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
-Bench/Hand.lean               the same workloads by hand on two `Array Nat`s, and words with no slots
+Bench/Hand.lean               the ceiling: the same workloads on two `Array Nat`s with no checks, no reuse and no proofs
 Bench/Bench.lean              the driver: one variant per process, timed per phase
 Bench/Linear.lean             lincheck: the ring at n and 2n, which a silent copy would make quadratic
 Bench/Wide.lean               widebench: a one-word kind and a sixteen-word kind, time and peak memory
