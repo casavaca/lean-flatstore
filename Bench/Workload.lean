@@ -27,11 +27,11 @@ iterates over is two cons cells allocated and freed per node, which is the bench
 paying for something the workload does not ask for. -/
 @[inline] def smPushEdge (s : MemMap Kind) (a b : Node) : MemMap Kind :=
   let old := s.get a NodeF.firstEdge
-  let (e, s') := s.alloc Kind.edge fun
+  let r := s.alloc Kind.edge fun
     | EdgeF.src => a
     | EdgeF.dst => b
     | EdgeF.next => old
-  s'.set a NodeF.firstEdge (.of e)
+  r.store.set a NodeF.firstEdge (.of r.ptr)
 
 def buildSM (s₀ : MemMap Kind) (n : Nat) : Array Node × MemMap Kind := Id.run do
   let mut s := s₀
@@ -151,6 +151,90 @@ def bumpAllHM (g₀ : HGraph) (ns : Array Nat) : HGraph := Id.run do
 def workloadHM (n : Nat) : UInt64 :=
   let (ns, g) := buildHM n
   sumAllHM (bumpAllHM g ns) ns
+
+/-! ## The same graph as records in an array, indexed by `Nat`
+
+What a Lean user reaches for first, before any of this: the objects of a kind go in one `Array` and
+a pointer is the `Nat` index of a record in it. There is no algebra, no free list, no `free`, and
+nothing checks that an index is live — the program is simply written so that it never holds a stale
+one. It is not an upper bound on the slot map; it is the alternative a user already has, and what
+the generated store buys over it is the freeing, the liveness and the proofs, not the speed.
+
+Index `0` of `edges` is a sentinel that stands for "no edge", so that `firstEdge` and `next` can be
+plain `Nat`s the way `hashmap`'s are; node indices need no such hole, as nothing holds an absent
+node. -/
+
+structure ANode where
+  label : UInt32
+  /-- Index into `AGraph.edges`, `0` for none. -/
+  firstEdge : Nat
+  deriving Inhabited
+
+structure AEdge where
+  src : Nat
+  dst : Nat
+  /-- Index into `AGraph.edges`, `0` for none. -/
+  next : Nat
+  deriving Inhabited
+
+structure AGraph where
+  nodes : Array ANode
+  edges : Array AEdge
+
+/-- Push a new edge from `a` to `b` on the head of `a`'s edge list. The edge is appended, so its
+index is the size the array had. -/
+@[inline] def AGraph.pushEdge (g : AGraph) (a b : Nat) : AGraph :=
+  match g with
+  | ⟨nodes, edges⟩ =>
+    let id := edges.size
+    let old := (nodes.getD a default).firstEdge
+    let edges := edges.push ⟨a, b, old⟩
+    let nodes := nodes.modify a fun r => { r with firstEdge := id }
+    ⟨nodes, edges⟩
+
+def buildAI (n : Nat) : Array Nat × AGraph := Id.run do
+  let mut nodes : Array ANode := Array.emptyWithCapacity n
+  let mut ns : Array Nat := Array.emptyWithCapacity n
+  for i in [:n] do
+    ns := ns.push nodes.size
+    nodes := nodes.push ⟨i.toUInt32, 0⟩
+  let mut edges : Array AEdge := Array.emptyWithCapacity (2 * n + 1)
+  edges := edges.push default  -- index 0 is the sentinel, so that `0` can mean "no edge"
+  let mut g : AGraph := ⟨nodes, edges⟩
+  for i in [:n] do
+    let a := ns[i]!
+    g := g.pushEdge a ns[(i + 1) % n]!
+    g := g.pushEdge a ns[(i + n / 2) % n]!
+  return (ns, g)
+
+def sumAllAI (g : AGraph) (ns : Array Nat) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (g.nodes.getD p default).label.toUInt64
+    let mut q := (g.nodes.getD p default).firstEdge
+    for _ in [:8] do
+      if q == 0 then break
+      let e := g.edges.getD q default
+      acc := acc + (g.nodes.getD e.dst default).label.toUInt64
+      q := e.next
+  return acc
+
+def bumpAllAI (g₀ : AGraph) (ns : Array Nat) : AGraph := Id.run do
+  let mut g := g₀
+  for p in ns do
+    let mut q := (g.nodes.getD p default).firstEdge
+    for _ in [:8] do
+      if q == 0 then break
+      let ⟨nodes, edges⟩ := g
+      let e := edges.getD q default
+      let nodes := nodes.modify e.dst fun r => { r with label := r.label + 1 }
+      g := ⟨nodes, edges⟩
+      q := e.next
+  return g
+
+def workloadAI (n : Nat) : UInt64 :=
+  let (ns, g) := buildAI n
+  sumAllAI (bumpAllAI g ns) ns
 
 /-! ## A hot workload
 

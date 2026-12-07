@@ -12,11 +12,13 @@ and freed, and is measured faster than it is. The first run of a process pays fo
 memory; later runs reuse it.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
-`hashmap`, `hand`, `model`, `direct`. `slotmap` is the store written against its generic API and
-`gen` the one `slot_schema` emits, which is the same store reached through typed accessors; `own`
-and `own-gen` are their owning counterparts, where the edge list is owned and walked through a
-proof the caller already holds, with no liveness check. `hand`, `hashmap` and `direct` are the
-baselines: `direct` is the same traversal over plain arrays, with no store at all.
+`hashmap`, `arrayidx`, `hand`, `model`, `direct`. `slotmap` is the store written against its
+generic API and `gen` the one `slot_schema` emits, which is the same store reached through typed
+accessors; `own` and `own-gen` are their owning counterparts, where the edge list is owned and
+walked through a proof the caller already holds, with no liveness check. `hand`, `hashmap`,
+`arrayidx` and `direct` are the baselines: `arrayidx` is what a user writes without this library,
+records in an `Array` under `Nat` indices with no freeing and no liveness, and `direct` is the same
+traversal over plain arrays, with no store at all.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
@@ -41,6 +43,10 @@ readings around the call. -/
   pure (bumpOwn u ns)
 @[noinline] def runSumOwn (u : @& OwnMap OKind) (ns : @& Array ONode) : IO UInt64 :=
   pure (sumOwn u ns)
+
+@[noinline] def runBuildAI (n : Nat) : IO (Array Nat × AGraph) := pure (buildAI n)
+@[noinline] def runBumpAI (g : AGraph) (ns : Array Nat) : IO AGraph := pure (bumpAllAI g ns)
+@[noinline] def runSumAI (g : @& AGraph) (ns : @& Array Nat) : IO UInt64 := pure (sumAllAI g ns)
 
 @[noinline] def runBuildHM (n : Nat) : IO (Array Nat × HGraph) := pure (buildHM n)
 @[noinline] def runBumpHM (g : HGraph) (ns : Array Nat) : IO HGraph := pure (bumpAllHM g ns)
@@ -132,6 +138,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let r ← runSumOwn u ns
     let t3 ← IO.monoNanosNow
     release u ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "arrayidx" =>
+    let (ns, g) ← runBuildAI n
+    let t1 ← IO.monoNanosNow
+    let g ← runBumpAI g ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumAI g ns
+    let t3 ← IO.monoNanosNow
+    release g ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t2, t3, t4], r)
   | "hashmap" =>
