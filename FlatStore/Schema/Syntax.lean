@@ -631,17 +631,30 @@ elab_rules : command
     let schema := schemaId.getId
     let kindTypeId := mkIdent (kindTypeName schema)
     -- Pass 0: the kind names, then what each field's type says. Both before anything is
-    -- declared, so that a schema that does not make sense declares nothing.
+    -- declared, so that a schema that does not make sense declares nothing. A name written
+    -- twice is reported here, at the second one, rather than left to the `inductive` it would
+    -- generate a repeated constructor for.
     let mut kindIdents : Array Ident := #[]
     let mut fieldStx : Array (Array (Ident × TSyntax `term)) := #[]
     for k in kinds do
       match k with
       | `(FlatStore.slotKind| $name:ident where $flds:slotField*) =>
+        if kindIdents.any (·.getId == name.getId) then
+          withRef name <| throwError "the schema `{schema}` has two kinds called \
+            `{name.getId}`.\n\n\
+            Each kind needs a name of its own: it becomes a constructor of `{kindTypeName schema}` \
+            and the namespace its accessors live in."
         kindIdents := kindIdents.push name
         let mut fs : Array (Ident × TSyntax `term) := #[]
         for f in flds do
           match f with
-          | `(FlatStore.slotField| $fname:ident : $ty:term) => fs := fs.push (fname, ty)
+          | `(FlatStore.slotField| $fname:ident : $ty:term) =>
+            if fs.any (fun (g, _) => g.getId == fname.getId) then
+              withRef fname <| throwError "the kind `{name.getId}` has two fields called \
+                `{fname.getId}`.\n\n\
+                Each field needs a name of its own: it is the name of the kind's accessors for \
+                that field, as in `{kindNamespace schema name.getId ++ fname.getId}`."
+            fs := fs.push (fname, ty)
           | _ => throwUnsupportedSyntax
         fieldStx := fieldStx.push fs
       | _ => throwUnsupportedSyntax

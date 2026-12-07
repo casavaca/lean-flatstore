@@ -67,4 +67,44 @@ slot_schema OnlyOwn where
   node where
     child : node?
 
+/-! A name written twice is caught before anything is declared, and the message points at the
+second one. -/
+
+/--
+error: the schema `TwoKinds` has two kinds called `node`.
+Each kind needs a name of its own: it becomes a constructor of `TwoKinds.Kind` and the
+namespace its accessors live in.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema TwoKinds where
+  node where
+    label : UInt32
+  node where
+    other : UInt32
+
+/--
+error: the kind `node` has two fields called `label`.
+Each field needs a name of its own: it is the name of the kind's accessors for that field, as
+in `TwoFields.node.label`.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema TwoFields where
+  node where
+    label : UInt32
+    label : UInt64
+
+/-! An own field and a data field share the namespace of the kind's accessors, so the same name
+twice is the same clash. -/
+
+/--
+error: the kind `node` has two fields called `next`.
+Each field needs a name of its own: it is the name of the kind's accessors for that field, as
+in `TwoMixed.node.next`.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema TwoMixed where
+  node where
+    next : Ptr node
+    next : node?
+
 end MacroErrors
