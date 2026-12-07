@@ -108,7 +108,7 @@ independently, over `Nat`-indexed hash maps. Nothing in the library imports them
 | `ownfuzz` | the ownership operations on arbitrary pointers: an object owning itself, a cycle of owners, freeing an owned object, taking from an empty field |
 | `shapetest` | kinds of different sizes, with fields of one, two and four words |
 | `gendiff`, `owngendiff` | the stores `slot_schema` generates, against the models |
-| `lincheck` | the ring workload at `n` and `2n`: a silent copy of a memory would show as `n^2` |
+| `lincheck` | the ring workload at `n` and `2n`, written by hand and through `StateM`: a silent copy of a memory would show as `n^2` |
 
 The store and the models pack a pointer differently — the models have no 19-bit generation — so
 each side keeps its own pointers, and the tests hash what a pointer *leads to* (whether a field is
@@ -153,6 +153,7 @@ Test/GenDiff.lean             the generated store against the model
 Test/OwnGenDiff.lean          the generated owning store against the ownership model
 Test/Wrap.lean                that an address too large for a word reads 0, not another word
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
+Bench/MonadRing.lean          the same ring with the store threaded by StateM: lincheck's monad variant
 Bench/Hand.lean               the ceiling: the same workloads on two `Array Nat`s with no checks, no reuse and no proofs
 Bench/Bench.lean              the driver: one variant per process, timed per phase
 Bench/Linear.lean             lincheck: the ring at n and 2n, which a silent copy would make quadratic

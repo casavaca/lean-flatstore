@@ -1,4 +1,5 @@
 import Bench.Workload
+import Bench.MonadRing
 import Bench.Hand
 import Test.OwnGraph
 
@@ -32,6 +33,7 @@ open Example
       let (ns, h) := handBuild n
       let h := handBump h ns
       pure (handSum h ns)
+    | "monad" => pure (workloadGenM n)
     | _ => pure 0
   let t1 ← IO.monoNanosNow
   if r == 0 then return none else return some (t1 - t0)
@@ -49,7 +51,7 @@ def run (args : List String) : IO UInt32 := do
   let n := (args[0]?.bind (·.toNat?)).getD 100000
   let reps := (args[1]?.bind (·.toNat?)).getD 4
   let mut bad := 0
-  for variant in ["slotmap", "own", "direct", "hand"] do
+  for variant in ["slotmap", "own", "direct", "hand", "monad"] do
     let t1 ← best variant n reps
     let t2 ← best variant (2 * n) reps
     let ratio := t2 / t1

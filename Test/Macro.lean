@@ -60,6 +60,27 @@ example (s : Graph.Store) (p : Graph.Node) :
     Graph.node.alive (Graph.node.free s p) p = false :=
   Graph.node.free_dead s p
 
+/-! The same thing in `StateM`, which is optional: the library has no monad in it, and the
+functional writing above is the one the store is built for. A monad only threads the store for
+you. -/
+
+def ring3LabelM : StateM Graph.Store UInt32 := do
+  let a ← modifyGet (Graph.node.new · 1 .nil)   -- a node with label 1, no edges
+  let b ← modifyGet (Graph.node.new · 2 .nil)   -- a node with label 2
+  let e ← modifyGet (Graph.edge.new · a b .nil) -- an edge a → b
+  modify (Graph.node.setFirstEdge · a (.of e))  -- hang it on a's edge list
+  return Graph.node.label (← get) (Graph.edge.dst (← get) e)
+
+/-- The two writings are the same program: `run'` of the monadic one *is* the functional one. -/
+example : ring3LabelM.run' Graph.Store.empty = ring3Label := rfl
+
+/-- And the generated theorems apply inside the monad, because what is under it is the same store
+and the same functions: this is `label_set_self` with nothing in between. -/
+example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+    StateT.run' (m := Id)
+      (do modify (Graph.node.setLabel · p v); return Graph.node.label (← get) p) s = v :=
+  Graph.node.label_set_self s p v h
+
 /-- A schema with an own field generates one store as well, called `Store` like the plain one and
 with the same accessor names; what it adds is `put` and `take` on the own fields. -/
 def ownRingLabel : UInt32 :=

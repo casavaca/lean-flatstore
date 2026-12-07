@@ -52,6 +52,45 @@ example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s 
 The example is `Test/Macro.lean` in the repository. Fields that own what they point at, the full list of theorems
 and how a store is laid out are in [`design.md`](design.md).
 
+## Threading the store with a monad, if you like
+
+Passing the store along by hand, as above, is all the library asks for and is what the rest of
+this documentation uses. If you would rather have a monad thread it for you, `StateM` does:
+`modifyGet` for an operation that returns something and the changed store, `modify` for one that
+only returns the changed store, `get` to read it.
+
+```lean
+def ring3LabelM : StateM Graph.Store UInt32 := do
+  let a ← modifyGet (Graph.node.new · 1 .nil)   -- a node with label 1, no edges
+  let b ← modifyGet (Graph.node.new · 2 .nil)   -- a node with label 2
+  let e ← modifyGet (Graph.edge.new · a b .nil) -- an edge a → b
+  modify (Graph.node.setFirstEdge · a (.of e))  -- hang it on a's edge list
+  return Graph.node.label (← get) (Graph.edge.dst (← get) e)
+```
+
+`StateM` is pure — it is a function from a store to a result and a store, not an effect — so
+running it gives you an ordinary value and nothing has to happen in `IO`. Start it on a store with
+`run'` for the result alone or `run` for the result and the final store:
+
+```lean
+ring3LabelM.run' Graph.Store.empty          -- 2 : UInt32
+ring3LabelM.run  Graph.Store.empty          -- (2, the store) : UInt32 × Graph.Store
+```
+
+This is a writing, not a layer: the library has no monad in it, nothing is wrapped, and the
+monadic version and the functional one are the same program — `Test/Macro.lean` proves
+`ring3LabelM.run' Graph.Store.empty = ring3Label` by `rfl`. The theorems carry over as they are:
+`Graph.node.label_set_self` proves
+
+```lean
+StateT.run' (m := Id)
+  (do modify (Graph.node.setLabel · p v); return Graph.node.label (← get) p) s = v
+```
+
+with no lemma about the monad. The store stays changed in place, too: `lincheck`'s `monad` variant
+runs the ring workload written this way at `n` and `2n` and checks the time grows linearly, which
+it would not if a `get` left a second reference around for the next write to copy.
+
 ## Performance
 
 The benchmark builds a ring of 10⁶ nodes with two edges each (`build`), walks every edge list
