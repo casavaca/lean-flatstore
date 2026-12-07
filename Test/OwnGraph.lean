@@ -121,6 +121,21 @@ def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
   | some o => r.store.put r.ptr OEdgeO.next o
   | none => r.store
 
+/-- The same, with the `take`'s result taken apart rather than read through its names.
+
+`match h : … with` leaves the equation `h` behind, which says where `u1` came from, and
+`own_unpack` puts that history back before the laws run — so this writing costs no proof either.
+A `let ⟨old, u1⟩ := …` leaves no equation, and then the conditions have to be passed or tested. -/
+def oAddEdgeDestructured (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
+  match h : u.take a ONodeO.firstEdge with
+  | ⟨old, u1⟩ =>
+    let r := u1.allocInto a ONodeO.firstEdge fun
+      | OEdgeF.src => a
+      | OEdgeF.dst => b
+    match h2 : old.toOption with
+    | some o => r.store.put r.ptr OEdgeO.next o
+    | none => r.store
+
 /-- Sum the labels of the nodes an edge list points at. The walk down the own chain is not
 checked; reading `dst`'s label is, because `dst` is a weak pointer.
 
