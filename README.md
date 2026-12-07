@@ -1,59 +1,66 @@
 # FlatStore
 
-Mutable data structures in Lean whose contents live in flat arrays of machine-word-sized cells.
-User code stays pure: it passes the store in and gets a new one back, the way it uses
-`Std.HashMap`. The store is updated in place because user code holds the only reference to it.
+FlatStore is a Lean library for programs that keep many small objects that point at each other —
+the nodes and edges of a graph, the cells of a linked list, the nodes of a syntax tree — and change
+them as they run. You describe your objects once; FlatStore gives you functions to create, read,
+write and free them, and theorems about what each of those does. Its usage is similar to Rust's
+[`slotmap`](https://docs.rs/slotmap) crate: creating an object gives you a handle, and the handle of
+a freed object stays invalid instead of reaching whatever is created in its place.
 
-The first structure is a **slot map**: the store hands out a key when an object is allocated, and
-the key leads straight to the object's slot, with no hashing. This is Rust's `slotmap` with the
-laws proved.
-
-**One definition, proved and run.** The slot map is written once as ordinary Lean, over a memory of
-unbounded naturals; the laws are proved about that definition; and the same definition is what
-runs, because the memory underneath it is a growable `Array Nat` at run time.
+Every operation takes the store and returns the changed store, the way `Std.HashMap` does. Because
+your code holds the only reference to the store, Lean changes it in place rather than copying it.
 
 ## Example
 
-Declare the kinds, their fields and the field types, and the command generates the rest:
+A graph with two kinds of object, nodes and edges:
 
 ```lean
 slot_schema GKind where
   | node => label : UInt32, firstEdge : PtrN GKind.edge
   | edge => src : Ptr GKind.node, dst : Ptr GKind.node, next : PtrN GKind.edge
+```
 
+A node has a `UInt32` label and the first edge of its edge list; an edge has the two nodes it joins
+and the next edge in the list. `Ptr k` is a handle to an object of kind `k`, and `PtrN k` one that
+may be empty (`.nil`). From these three lines `slot_schema` generates, for each kind, a function
+that creates an object (`GKind.node.new`), a getter and a setter per field (`GKind.node.label`,
+`GKind.node.setFirstEdge`, …), and a theorem per law. Using them:
+
+```lean
+-- two nodes labelled 1 and 2, an edge from the first to the second,
+-- and the label of the node at the far end of that edge: 2
 def ring3Label : UInt32 :=
-  let (a, s) := GKind.node.new GKind.Store.empty 1 .nil
-  let (b, s) := GKind.node.new s 2 .nil
-  let (e, s) := GKind.edge.new s a b .nil
-  let s := GKind.node.setFirstEdge s a (.of e)
-  GKind.node.label s (GKind.edge.dst s e)
+  let (a, s) := GKind.node.new GKind.Store.empty 1 .nil   -- a node with label 1, no edges
+  let (b, s) := GKind.node.new s 2 .nil                   -- a node with label 2
+  let (e, s) := GKind.edge.new s a b .nil                 -- an edge a → b
+  let s := GKind.node.setFirstEdge s a (.of e)            -- hang it on a's edge list
+  GKind.node.label s (GKind.edge.dst s e)                 -- follow the edge, read the label
 
+-- one of the generated theorems: a value written to a live node's label reads back
 example (s : GKind.Store) (p : GKind.Node) (v : UInt32) (h : GKind.node.alive s p) :
     GKind.node.label (GKind.node.setLabel s p v) p = v :=
   GKind.node.label_set_self s p v h
 ```
 
-That gives the kinds and a field type per kind, the `Schema` instance with every proof, a pointer
-type per kind (`GKind.Node`), a store, and the typed accessors — each of the type the field was
-declared with — and the laws with them. The example is `Test/Macro.lean`; the schema language,
-ownership and the laws are in [`docs/slotmap/design.md`](docs/slotmap/design.md).
+The example is `Test/Macro.lean`. Fields that own what they point at, the full list of theorems
+and how a store is laid out are in [`docs/slotmap/design.md`](docs/slotmap/design.md).
 
-## What is proved, what is trusted
+## What is trusted
 
-Nothing is trusted beyond Lean itself. A memory is an `Array Nat` taken up to what it reads (a
-`Quotient`), and `empty`, `read`, `write`, `readU64` and `writeU64` in `FlatStore/MemPrim/Mem.lean`
-are ordinary definitions with no `unsafeCast`, `implemented_by` or C. Everything above them —
-every address, every header word, every free-list link — is `Nat` arithmetic the kernel checks.
-The laws have no `sorry` and depend only on `propext`, `Classical.choice` and `Quot.sound`. See
-[`docs/design.md`](docs/design.md).
+Only Lean. The library is ordinary Lean code, with no `unsafe`, `implemented_by`, `extern` or C:
+the definitions the theorems are about are the definitions that run. The theorems use no axioms
+beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`). How the memory
+underneath is built from a plain `Array Nat` is in [`docs/design.md`](docs/design.md).
 
 ## Performance
 
-The ring workload at n = 10⁶ (build `n` nodes with two edges each, walk every edge list writing as
-it goes, read every node and its neighbours). Time on one core of a Ryzen 7 3700X, minimum of
-fifteen runs; instructions as callgrind counts them, which any machine reproduces:
+The benchmark builds a ring of 10⁶ nodes with two edges each (`build`), walks every edge list
+updating the labels it reaches (`bump`), then reads every node and its neighbours (`sum`), once
+with FlatStore and once with the same objects as records in a `Std.HashMap`. Time is measured on
+one core of a Ryzen 7 3700X, each run in its own process, the minimum of fifteen runs; instructions
+are counted with `valgrind --tool=callgrind`, which gives the same count on any machine.
 
-| | generated store | `Std.HashMap` |
+| | FlatStore | `Std.HashMap` |
 |---|---|---|
 | total, ms | 281 | 399 |
 | build | 178 | 202 |
@@ -61,10 +68,10 @@ fifteen runs; instructions as callgrind counts them, which any machine reproduce
 | sum | 36 | 141 |
 | total, instructions ×10⁹ | 3.84 | 3.72 |
 
-The store does the hash map's work in instructions and takes 30% less time, because its objects
-are contiguous words and it misses the cache half as often.
-
-Method, every variant and what the numbers show: [`docs/slotmap/benchmarks.md`](docs/slotmap/benchmarks.md).
+The two do about the same number of instructions, and FlatStore takes 30% less time: it keeps an
+object's fields next to each other and finds an object by computing its address, so it misses the
+cache half as often as the hash map. Every variant and how to reproduce the numbers:
+[`docs/slotmap/benchmarks.md`](docs/slotmap/benchmarks.md).
 
 ## Running it
 
@@ -84,5 +91,5 @@ lake build
 ## Documentation
 
 - [`docs/design.md`](docs/design.md) — the memory and what is trusted, codecs, testing, the layout of the source
-- [`docs/slotmap/design.md`](docs/slotmap/design.md) — the slot map: schemas, pointers, headers, operations, laws, ownership, limits
+- [`docs/slotmap/design.md`](docs/slotmap/design.md) — schemas, handles, operations, theorems, ownership, limits
 - [`docs/slotmap/benchmarks.md`](docs/slotmap/benchmarks.md) — how the benchmarks run and what they show
