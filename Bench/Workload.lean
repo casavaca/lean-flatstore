@@ -269,6 +269,21 @@ The loop shape is the one `direct` uses, so the two are comparable.
 -/
 
 open Macro in
+/-- Push a new edge on `a`'s list: read the head, allocate the edge holding it, and write the new
+head back. One liveness check covers the read and the write, with the allocation in between —
+allocating an edge cannot change whether a node is alive, which is `alive_alloc_edge`. -/
+@[inline] def genPushEdge (s : GKind.Store) (a b : Ptr GKind.node) : GKind.Store :=
+  if h : GKind.node.alive s a then
+    let old := GKind.node.firstEdgeU s a h
+    let r := GKind.edge.new s a b old
+    GKind.node.setFirstEdgeU r.2 a (.of r.1)
+      (show GKind.node.alive (GKind.edge.new s a b old).2 a by
+        unfold GKind.edge.new
+        rw [GKind.node.alive_alloc_edge]
+        exact h)
+  else s
+
+open Macro in
 def buildGen (n : Nat) : Array (Ptr GKind.node) × GKind.Store := Id.run do
   let mut s := GKind.Store.empty
   let mut ns : Array (Ptr GKind.node) := Array.emptyWithCapacity n
@@ -278,10 +293,7 @@ def buildGen (n : Nat) : Array (Ptr GKind.node) × GKind.Store := Id.run do
     ns := ns.push p
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
-      let a := ns[i]!
-      let old := GKind.node.firstEdge s a
-      let (e, s') := GKind.edge.new s a b old
-      s := GKind.node.setFirstEdge s' a (.of e)
+      s := genPushEdge s ns[i]! b
   return (ns, s)
 
 open Macro in

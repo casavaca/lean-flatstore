@@ -234,6 +234,21 @@ write to any of that slot's fields stays inside. -/
         ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
   else st
 
+/-- `set` for a pointer known to be alive: it does not test liveness. The liveness a caller
+already holds then covers a read and a write of the same object rather than only the read, which
+is what `setA_eq` lets it do. -/
+@[inline] def Store.setA (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (_h : st.alive p) : Store K :=
+  st.modifyTab (cls k) fun t =>
+    match t with
+    | ⟨hdr, fld, next, head⟩ =>
+      ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
+
+theorem Store.setA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : st.alive p) : st.setA p f v h = st.set p f v := by
+  unfold Store.setA Store.set
+  simp [h]
+
 /-- Change one field of an object, reading it and writing it back with one liveness check.
 
 `get` then `set` checks liveness twice, and each check is a read of the header memory. `modify_eq`

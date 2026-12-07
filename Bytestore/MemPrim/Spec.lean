@@ -1304,6 +1304,12 @@ theorem wf_set {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v :
     · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
       exact h.tabs c
 
+/-- `setA` is the field write of a live pointer, so it keeps the invariant. -/
+theorem wf_setA {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (ha : st.alive p) : Wf (st.setA p f v ha) := by
+  rw [Store.setA_eq]
+  exact wf_set h p f v
+
 /-- `modify` is a field write, so it keeps the invariant for the same reason. -/
 theorem wf_modify {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k)
     (g : Ty f → Ty f) : Wf (st.modify p f g) := by
@@ -1352,6 +1358,12 @@ destructured so that the write is in place, which `lincheck` checks. -/
 @[inline] def set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : MemMap K :=
   match u with
   | ⟨st, h⟩ => ⟨st.set p f v, wf_set h p f v⟩
+
+/-- `set` for a pointer known to be alive: it does not check liveness at run time. -/
+@[inline] def setA (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : MemMap K :=
+  match u with
+  | ⟨st, hw⟩ => ⟨st.setA p f v h, wf_setA hw p f v h⟩
 
 /-- Change one field of an object: the read and the write share one liveness check. It is the
 `set` of the `get`, which `modify_eq` says, so a dead pointer changes nothing. -/
@@ -1435,6 +1447,15 @@ theorem alive_set (u : MemMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (u.set p f v).alive q = u.alive q :=
   MemPrim.alive_set u.store p f v q
 
+/-- A write that skips the liveness check writes what `set` writes. -/
+theorem setA_eq_set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : u.setA p f v h = u.set p f v := by
+  match u with
+  | ⟨st, hw⟩ =>
+    have e : st.setA p f v h = st.set p f v := Store.setA_eq st p f v h
+    unfold setA set
+    simp only [e]
+
 theorem raw_ne_zero (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
   MemPrim.raw_ne_zero u.wf p h
 
@@ -1446,6 +1467,16 @@ theorem alloc_fresh (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) :
       (u.alloc k init).2.alive q = u.alive q ∧
         ∀ g : Field k', (u.alloc k init).2.get q g = u.get q g :=
   MemPrim.alloc_fresh u.wf k init
+
+/-- Allocating an object of another kind leaves a pointer's liveness alone, with no condition on
+the pointer: two kinds with different kind numbers never share a slot, so the new object cannot be
+the one `p` names. It is `alloc_fresh`'s last clause with the left disjunct, and it is what carries
+a liveness proof across an `alloc`, so that one check covers a read and a write with an allocation
+between them. -/
+theorem alive_alloc_kind_ne (u : MemMap K) (k' : K) (init : (f : Field k') → Ty f)
+    {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
+    (u.alloc k' init).2.alive p = u.alive p :=
+  ((alloc_fresh u k' init).2.2.2 p (Or.inl h)).1
 
 theorem free_dead (u : MemMap K) {k : K} (p : Ptr k) :
     (u.free p).alive p = false ∧

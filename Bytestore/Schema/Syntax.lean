@@ -311,6 +311,12 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
       elabCommand (← `(command|
         @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : $tyStx :=
           (s.getA p $fieldPat h : $tyStx)))
+      -- A write that skips the check, for a caller that already holds the liveness.
+      let suId := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U"))
+      elabCommand (← `(command|
+        @[inline] def $suId (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
+            $storeId :=
+          s.setA p $fieldPat (show Schema.Ty (k := $kindId) $fieldPat from v) h))
       -- A read and a write back under one liveness check.
       let modId := mkIdent (ns ++ modifierName f.name)
       elabCommand (← `(command|
@@ -348,6 +354,13 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
         theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
             $uId s p h = $getId s p :=
           _root_.Bytestore.MemPrim.MemMap.getA_eq_get s p $fieldPat h))
+      let suId := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U"))
+      let suName := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U_eq"))
+      elabCommand (← `(command|
+        theorem $suName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
+            $suId s p v h = $setId s p v :=
+          _root_.Bytestore.MemPrim.MemMap.setA_eq_set s p $fieldPat
+            (show Schema.Ty (k := $kindId) $fieldPat from v) h))
       let modId := mkIdent (ns ++ modifierName f.name)
       let modName := mkIdent (ns ++ Name.mkSimple
         ((modifierName f.name).getString! ++ "_eq"))
@@ -382,6 +395,23 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
                 $getId ($setId s p v) p = $getId s p :=
               _root_.Bytestore.MemPrim.MemMap.get_set_field s p (f := $fPat) (g := $gPat)
                 (show Schema.Ty (k := $kindId) $fPat from v) (by intro he; cases he)))
+  -- A second pass, because each of these lemmas names another kind's `new`: allocating an object
+  -- of another kind leaves a pointer's liveness alone, whatever the pointer. That is what carries
+  -- a liveness proof across an allocation, so that one check covers a read of an object and a
+  -- write back to it with an `alloc` in between.
+  for (spec, _ft) in specs.zip fieldTypeIds do
+    let ns := kindNamespace schema spec.name
+    let ptrId := mkIdent (ptrTypeName schema spec.name)
+    let aliveId := mkIdent (ns ++ `alive)
+    for (spec2, ft2) in specs.zip fieldTypeIds do
+      if spec2.name == spec.name then continue
+      let kind2Id := mkIdent (schema ++ spec2.name)
+      let lemName := mkIdent (ns ++ Name.mkSimple ("alive_alloc_" ++ spec2.name.getString!))
+      elabCommand (← `(command|
+        @[simp] theorem $lemName (s : $storeId) (p : $ptrId)
+            (init : (f : $ft2) → @$tyId $kind2Id f) :
+            $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
+          _root_.Bytestore.MemPrim.MemMap.alive_alloc_kind_ne s $kind2Id init p (by decide)))
 
 /-- The owning store: the generic owning slot map itself, with the typed operations.
 

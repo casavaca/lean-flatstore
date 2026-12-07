@@ -128,8 +128,11 @@ offset and naming the field as a constructor, and `writesFields_of` proves that 
 codec dictionary and no closure call.
 
 Per kind the macro also emits `GKind.edge.get2`, which reads two of that kind's fields under one
-liveness check, and per field `GKind.node.modifyLabel`, which reads one and writes it back under
-one. The two fields of `get2` are arguments rather than part of the name, so a kind gets one
+liveness check, per field `GKind.node.modifyLabel`, which reads one and writes it back under one,
+and `GKind.node.setFirstEdgeU`, which writes given a liveness proof the caller already holds. For
+each pair of kinds it emits `GKind.node.alive_alloc_edge`, which moves such a proof across an
+allocation of the other kind, so a read, an `alloc` and a write back to the same object cost one
+check between them. The two fields of `get2` are arguments rather than part of the name, so a kind gets one
 definition and not one per pair; at a call site they are constructors, so the indices and the
 codecs are still literals:
 
@@ -222,6 +225,7 @@ get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead poi
 getA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → alive s p → Ty f
 get2  : MemMap K → Ptr k → (f g : Field k) → Ty f × Ty g     -- one liveness check for two fields
 set   : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K   -- a dead pointer changes nothing
+setA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → Ty f → alive s p → MemMap K
 modify : MemMap K → Ptr k → (f : Field k) → (Ty f → Ty f) → MemMap K
 ```
 
@@ -231,9 +235,12 @@ check, the way `m[a]` with a proof of `a ∈ m` does for `Std.HashMap`.
 A liveness check is a read of the header memory, so one per operation is one header read per
 field. `get2` and `modify` need no proof and no new law: they check liveness once and then reach
 the same table at the same slot address for both halves, and each is equal to what it replaces
-(`get2_eq`, `modify_eq`), including on a dead pointer. That is where a pointer whose fields are
-touched together stops paying per field: on the ring benchmark they take the header reads from
-3.6 to 2.9 million per hundred thousand nodes.
+(`get2_eq`, `modify_eq`), including on a dead pointer. `setA` is for the case the two cannot
+cover, a read and a write with something else in between: a caller that holds `alive s p` spends
+it on the write too. `alive_alloc_kind_ne` is what carries such a proof across an `alloc` of
+another kind — two kinds with different kind numbers never share a slot, so there is nothing to
+assume about the pointer. Together they take the ring benchmark's header reads from 3.6 to 2.7
+million per hundred thousand nodes.
 
 A `MemMap K` is a `Store K` together with the invariant `Wf`, which says that a live slot's header
 holds its kind. Every operation returns one, carrying the proof, so a user threads no invariant
@@ -259,6 +266,8 @@ write is in place.
 | `getA_eq_get` | `getA s p f h = get s p f` |
 | `get2_eq` | `get2 s p f g = (get s p f, get s p g)` |
 | `modify_eq` | `modify s p f g = set s p f (g (get s p f))` |
+| `setA_eq_set` | `setA s p f v h = set s p f v` |
+| `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).2 p = alive s p` |
 | `alive_set` | `set` does not change which pointers are alive |
 | `alloc_fresh` | the new pointer was dead and is alive with the given fields; every other pointer keeps its liveness and its fields |
 | `free_dead` | after `free s p`, `p` is dead; every other pointer keeps its liveness and its fields |
