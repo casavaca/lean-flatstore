@@ -2442,6 +2442,289 @@ theorem allocIntoW_store (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (wr : Me
       x o' (alive_allocW u (target o) wr hw x hx) hne]
   exact child_allocW u (target o) wr hw x o' hx
 
+/-! ## `allocOwning`: a new object that takes over one nothing owns
+
+`allocInto` allocates a child into a parent that is already there. The mirror of it is this one:
+the child is already there, with no owner, and what is allocated is the **parent** that takes it
+over — which is the direction a chain or a tree built from the leaves up goes in. A push onto a
+stack of cells is exactly it: the new cell owns the old root.
+
+Like `allocInto` it is the pair of operations a user would write, with the conditions the `put`
+needs proved from the allocation rather than asked for again: the new object is alive, nothing
+owns it, and its own fields are empty, so the only facts left for the caller are the two about the
+child.
+-/
+
+/-- Allocate an object whose own field `o` holds `child`, which is alive and has no owner. -/
+@[inline] def allocOwning (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) (hc : u.alive child := by own_tactic)
+    (hc0 : u.owned child = false := by own_tactic) : Alloced (Ptr k) (OwnMap K) :=
+  let r := u.alloc k init
+  ⟨r.ptr, r.store.put r.ptr o child (alive_alloc_self u k init)
+    (alive_alloc u k init child hc) ((owned_alloc u k init child hc).trans hc0)
+    (child_alloc_self u k init o)⟩
+
+/-- Whether `allocOwning` can run: the child is alive and has no owner. It is a condition on the
+child alone, so the field it is about to go in does not come into it. -/
+@[inline] def allocOwningOk (u : OwnMap K) {k : K} (child : Ptr k) : Bool :=
+  u.alive child && !u.owned child
+
+theorem allocOwningOk_iff (u : OwnMap K) {k : K} (child : Ptr k) :
+    u.allocOwningOk child = true ↔ u.alive child ∧ u.owned child = false := by
+  unfold allocOwningOk
+  cases hv : u.alive child <;> cases ho : u.owned child <;> simp_all
+
+/-- `allocOwning` when the child is alive and unowned, `none` when it is not. -/
+@[inline] def allocOwning? (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) : Option (Alloced (Ptr k) (OwnMap K)) :=
+  if h : u.allocOwningOk child then
+    some (u.allocOwning k o child init ((u.allocOwningOk_iff child).mp h).1
+      ((u.allocOwningOk_iff child).mp h).2)
+  else none
+
+/-- `allocOwning` when the child is alive and unowned; otherwise it panics and the store is
+unchanged. -/
+@[inline] def allocOwning! (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) : Alloced (Ptr k) (OwnMap K) :=
+  if h : u.allocOwningOk child then
+    u.allocOwning k o child init ((u.allocOwningOk_iff child).mp h).1
+      ((u.allocOwningOk_iff child).mp h).2
+  else
+    have : Inhabited (Alloced (Ptr k) (OwnMap K)) := ⟨⟨⟨0⟩, u⟩⟩
+    panic! "FlatStore.OwnMap.allocOwning!: what the new object would own is dead or already owned"
+
+theorem allocOwning?_eq_some (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) (hc : u.alive child) (hc0 : u.owned child = false) :
+    u.allocOwning? k o child init = some (u.allocOwning k o child init hc hc0) := by
+  have h : u.allocOwningOk child = true := (u.allocOwningOk_iff child).mpr ⟨hc, hc0⟩
+  unfold allocOwning?
+  split
+  · rfl
+  · rename_i hf; exact absurd h hf
+
+theorem allocOwning?_eq_none (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) (h : u.allocOwningOk child = false) :
+    u.allocOwning? k o child init = none := by
+  unfold allocOwning?
+  split
+  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
+  · rfl
+
+theorem allocOwning!_eq_allocOwning (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) (hc : u.alive child) (hc0 : u.owned child = false) :
+    u.allocOwning! k o child init = u.allocOwning k o child init hc hc0 := by
+  have h : u.allocOwningOk child = true := (u.allocOwningOk_iff child).mpr ⟨hc, hc0⟩
+  unfold allocOwning!
+  split
+  · rfl
+  · rename_i hf; exact absurd h hf
+
+/-- `allocOwning` is the allocation and then the `put`, which is what it is defined as. -/
+theorem allocOwning_ptr (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) (hc hc0) :
+    (u.allocOwning k o child init hc hc0).ptr = (u.alloc k init).ptr := rfl
+
+theorem allocOwning_store (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (init : (f : Field k) → Ty f) (hc hc0) :
+    (u.allocOwning k o child init hc hc0).store =
+      (u.alloc k init).store.put (u.alloc k init).ptr o child (alive_alloc_self u k init)
+        (alive_alloc u k init child hc) ((owned_alloc u k init child hc).trans hc0)
+        (child_alloc_self u k init o) := rfl
+
+/-- What `allocOwning` allocates is not an object that was alive. -/
+@[own_facts high] theorem distinct_allocOwning (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) {k' : K} (q : Ptr k')
+    (h : u.alive q) : Distinct q (u.allocOwning k o child init hc hc0).ptr = True := by
+  rw [allocOwning_ptr]; exact distinct_alloc u k init q h
+
+@[own_facts high] theorem distinct_allocOwning' (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) {k' : K} (q : Ptr k')
+    (h : u.alive q) : Distinct (u.allocOwning k o child init hc hc0).ptr q = True := by
+  rw [allocOwning_ptr]; exact distinct_alloc' u k init q h
+
+@[own_facts] theorem alive_allocOwning (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) {k' : K} (q : Ptr k')
+    (h : u.alive q) : (u.allocOwning k o child init hc hc0).store.alive q = true := by
+  rw [allocOwning_store, alive_put]
+  exact alive_alloc u k init q h
+
+@[own_facts high] theorem alive_allocOwning_self (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) :
+    (u.allocOwning k o child init hc hc0).store.alive
+      (u.allocOwning k o child init hc hc0).ptr = true := by
+  rw [allocOwning_ptr, allocOwning_store, alive_put]
+  exact alive_alloc_self u k init
+
+/-- Nothing owns what `allocOwning` allocates: it is the new root of what it took over, so it is
+a handle its caller holds and the next `allocOwning` may hand to a parent of its own. -/
+@[own_facts high] theorem owned_allocOwning_self (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) :
+    (u.allocOwning k o child init hc hc0).store.owned
+      (u.allocOwning k o child init hc hc0).ptr = false := by
+  rw [allocOwning_ptr, allocOwning_store,
+    owned_put_other (u.alloc k init).store (u.alloc k init).ptr o child _ _ _ _
+      (u.alloc k init).ptr (alive_alloc_self u k init)
+      (of_eq_true (distinct_alloc' u k init child hc))]
+  exact owned_alloc_self u k init
+
+/-- The own field of the new object holds the child. -/
+@[own_facts high] theorem child_allocOwning (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) :
+    (u.allocOwning k o child init hc hc0).store.child
+      (u.allocOwning k o child init hc hc0).ptr o = Ptr?.of child := by
+  rw [allocOwning_ptr, allocOwning_store, child_put]
+
+/-- The child has an owner now, so `free` leaves it alone and the owner frees it. -/
+@[own_facts high] theorem owned_allocOwning_child (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) :
+    (u.allocOwning k o child init hc hc0).store.owned child = true := by
+  rw [allocOwning_store, owned_put]
+
+/-- Every **other** own field of the new object is empty: one `allocOwning` fills one field. -/
+@[own_facts high] theorem child_allocOwning_self (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) (o' : Own k)
+    (hne : oindex o' ≠ oindex o) :
+    (u.allocOwning k o child init hc hc0).store.child
+      (u.allocOwning k o child init hc hc0).ptr o' = Ptr?.nil := by
+  rw [allocOwning_ptr, allocOwning_store,
+    child_put_other (u.alloc k init).store (u.alloc k init).ptr o child _ _ _ _
+      (u.alloc k init).ptr o' (alive_alloc_self u k init) (Or.inr hne)]
+  exact child_alloc_self u k init o'
+
+/-- Every object other than the child keeps the owner it had: the one own word written is the new
+object's. -/
+@[own_facts] theorem owned_allocOwning (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) {k' : K} (q : Ptr k')
+    (hq : u.alive q) (hne : Distinct q child) :
+    (u.allocOwning k o child init hc hc0).store.owned q = u.owned q := by
+  rw [allocOwning_store,
+    owned_put_other (u.alloc k init).store (u.alloc k init).ptr o child _ _ _ _
+      q (alive_alloc u k init q hq) hne]
+  exact owned_alloc u k init q hq
+
+/-- Every object that was alive keeps its own fields across an `allocOwning`. -/
+@[own_facts] theorem child_allocOwning_other (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) {k' : K} (x : Ptr k')
+    (o' : Own k') (hx : u.alive x) :
+    (u.allocOwning k o child init hc hc0).store.child x o' = u.child x o' := by
+  rw [allocOwning_store,
+    child_put_other (u.alloc k init).store (u.alloc k init).ptr o child _ _ _ _
+      x o' (alive_alloc u k init x hx)
+      (Or.inl (of_eq_true (distinct_alloc u k init x hx)))]
+  exact child_alloc u k init x o' hx
+
+/-! ### `allocOwning` with the writes written out
+
+As `allocIntoW` is to `allocInto`, so this is to `allocOwning`: the new object's field words are
+written by a straight line of writes rather than by walking the schema's field list, which is the
+form a generated `new` has — so a kind's `newOwningX` costs an `allocW` and a `put` and nothing
+else.
+-/
+
+/-- Allocate an object by `wr`'s writes, whose own field `o` holds `child`. -/
+@[inline] def allocOwningW (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc : u.alive child := by own_tactic)
+    (hc0 : u.owned child = false := by own_tactic) : Alloced (Ptr k) (OwnMap K) :=
+  let r := u.allocW k wr hw
+  ⟨r.ptr, r.store.put r.ptr o child (alive_allocW_self u k wr hw)
+    (alive_allocW u k wr hw child hc) ((owned_allocW u k wr hw child hc).trans hc0)
+    (child_allocW_self u k wr hw o)⟩
+
+theorem allocOwningW_ptr (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) :
+    (u.allocOwningW k o child wr hw hc hc0).ptr = (u.allocW k wr hw).ptr := rfl
+
+theorem allocOwningW_store (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) :
+    (u.allocOwningW k o child wr hw hc hc0).store =
+      (u.allocW k wr hw).store.put (u.allocW k wr hw).ptr o child
+        (alive_allocW_self u k wr hw) (alive_allocW u k wr hw child hc)
+        ((owned_allocW u k wr hw child hc).trans hc0)
+        (child_allocW_self u k wr hw o) := rfl
+
+@[own_facts high] theorem distinct_allocOwningW (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) {k' : K}
+    (q : Ptr k') (h : u.alive q) :
+    Distinct q (u.allocOwningW k o child wr hw hc hc0).ptr = True := by
+  rw [allocOwningW_ptr]; exact distinct_allocW u k wr hw q h
+
+@[own_facts high] theorem distinct_allocOwningW' (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) {k' : K}
+    (q : Ptr k') (h : u.alive q) :
+    Distinct (u.allocOwningW k o child wr hw hc hc0).ptr q = True := by
+  rw [allocOwningW_ptr]; exact distinct_allocW' u k wr hw q h
+
+@[own_facts] theorem alive_allocOwningW (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) {k' : K}
+    (q : Ptr k') (h : u.alive q) :
+    (u.allocOwningW k o child wr hw hc hc0).store.alive q = true := by
+  rw [allocOwningW_store, alive_put]
+  exact alive_allocW u k wr hw q h
+
+@[own_facts high] theorem alive_allocOwningW_self (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) :
+    (u.allocOwningW k o child wr hw hc hc0).store.alive
+      (u.allocOwningW k o child wr hw hc hc0).ptr = true := by
+  rw [allocOwningW_ptr, allocOwningW_store, alive_put]
+  exact alive_allocW_self u k wr hw
+
+/-- Nothing owns what `allocOwningW` allocates. -/
+@[own_facts high] theorem owned_allocOwningW_self (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) :
+    (u.allocOwningW k o child wr hw hc hc0).store.owned
+      (u.allocOwningW k o child wr hw hc hc0).ptr = false := by
+  rw [allocOwningW_ptr, allocOwningW_store,
+    owned_put_other (u.allocW k wr hw).store (u.allocW k wr hw).ptr o child _ _ _ _
+      (u.allocW k wr hw).ptr (alive_allocW_self u k wr hw)
+      (of_eq_true (distinct_allocW' u k wr hw child hc))]
+  exact owned_allocW_self u k wr hw
+
+/-- The own field of the new object holds the child. -/
+@[own_facts high] theorem child_allocOwningW (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) :
+    (u.allocOwningW k o child wr hw hc hc0).store.child
+      (u.allocOwningW k o child wr hw hc hc0).ptr o = Ptr?.of child := by
+  rw [allocOwningW_ptr, allocOwningW_store, child_put]
+
+/-- The child has an owner now. -/
+@[own_facts high] theorem owned_allocOwningW_child (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) :
+    (u.allocOwningW k o child wr hw hc hc0).store.owned child = true := by
+  rw [allocOwningW_store, owned_put]
+
+/-- Every other own field of the new object is empty. -/
+@[own_facts high] theorem child_allocOwningW_self (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0)
+    (o' : Own k) (hne : oindex o' ≠ oindex o) :
+    (u.allocOwningW k o child wr hw hc hc0).store.child
+      (u.allocOwningW k o child wr hw hc hc0).ptr o' = Ptr?.nil := by
+  rw [allocOwningW_ptr, allocOwningW_store,
+    child_put_other (u.allocW k wr hw).store (u.allocW k wr hw).ptr o child _ _ _ _
+      (u.allocW k wr hw).ptr o' (alive_allocW_self u k wr hw) (Or.inr hne)]
+  exact child_allocW_self u k wr hw o'
+
+/-- Every object other than the child keeps the owner it had. -/
+@[own_facts] theorem owned_allocOwningW (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) {k' : K}
+    (q : Ptr k') (hq : u.alive q) (hne : Distinct q child) :
+    (u.allocOwningW k o child wr hw hc hc0).store.owned q = u.owned q := by
+  rw [allocOwningW_store,
+    owned_put_other (u.allocW k wr hw).store (u.allocW k wr hw).ptr o child _ _ _ _
+      q (alive_allocW u k wr hw q hq) hne]
+  exact owned_allocW u k wr hw q hq
+
+/-- Every object that was alive keeps its own fields. -/
+@[own_facts] theorem child_allocOwningW_other (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0) {k' : K}
+    (x : Ptr k') (o' : Own k') (hx : u.alive x) :
+    (u.allocOwningW k o child wr hw hc hc0).store.child x o' = u.child x o' := by
+  rw [allocOwningW_store,
+    child_put_other (u.allocW k wr hw).store (u.allocW k wr hw).ptr o child _ _ _ _
+      x o' (alive_allocW u k wr hw x hx)
+      (Or.inl (of_eq_true (distinct_allocW u k wr hw x hx)))]
+  exact child_allocW u k wr hw x o' hx
+
+
 /-! ## The laws of the slot map, on the owning store -/
 
 theorem get_set_self (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
