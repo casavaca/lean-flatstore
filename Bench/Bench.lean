@@ -14,9 +14,9 @@ memory; later runs reuse it.
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
 `hashmap`, `hand`, `model`, `direct`. `slotmap` is the store written against its generic API and
 `gen` the one `slot_schema` emits, which is the same store reached through typed accessors; `own`
-and `own-gen` are their owning counterparts, where the edge list is owned and walked through
-`LivePtr` with no liveness check. `hand`, `hashmap` and `direct` are the baselines: `direct` is
-the same traversal over plain arrays, with no store at all.
+and `own-gen` are their owning counterparts, where the edge list is owned and walked through a
+proof the caller already holds, with no liveness check. `hand`, `hashmap` and `direct` are the
+baselines: `direct` is the same traversal over plain arrays, with no store at all.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/

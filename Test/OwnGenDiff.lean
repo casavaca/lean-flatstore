@@ -96,28 +96,29 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       s := OwnGraph.edge.setDst s ⟨r⟩ ⟨r2⟩
       u := u.set (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeField.dst ⟨ur2⟩
     | 4 =>
-      -- Put an edge in a node's own field: fails unless both are alive, the edge has no owner
-      -- and the field is empty.
-      s := OwnGraph.node.putFirstEdge s ⟨r⟩ ⟨r2⟩
+      -- Put an edge in a node's own field. The pointers are arbitrary, so the `?` form is what
+      -- this test wants: it answers `none` unless both are alive, the edge has no owner and the
+      -- field is empty, which is what the model's `put` does nothing on.
+      s := (OwnGraph.node.putFirstEdge? s ⟨r⟩ ⟨r2⟩).getD s
       u := u.put (⟨ur⟩ : OwnGraph.Node) OwnGraph.NodeOwn.firstEdge ⟨ur2⟩
     | 5 =>
-      s := OwnGraph.edge.putNext s ⟨r⟩ ⟨r2⟩
+      s := (OwnGraph.edge.putNext? s ⟨r⟩ ⟨r2⟩).getD s
       u := u.put (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeOwn.next ⟨ur2⟩
     | 6 =>
-      let (q, s') := OwnGraph.node.takeFirstEdge s ⟨r⟩
+      let (q, s') := (OwnGraph.node.takeFirstEdge? s ⟨r⟩).getD (.nil, s)
       let (q', u') := u.take (⟨ur⟩ : OwnGraph.Node) OwnGraph.NodeOwn.firstEdge
       s := s'; u := u'
       ts := ts.push (if q.raw = 0 then 1 else 2); tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 7 =>
-      let (q, s') := OwnGraph.edge.takeNext s ⟨r⟩
+      let (q, s') := (OwnGraph.edge.takeNext? s ⟨r⟩).getD (.nil, s)
       let (q', u') := u.take (⟨ur⟩ : OwnGraph.Edge) OwnGraph.EdgeOwn.next
       s := s'; u := u'
       ts := ts.push (if q.raw = 0 then 1 else 2); tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 8 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
-        s := OwnGraph.node.free s ⟨r⟩; u := u.free (⟨ur⟩ : OwnGraph.Node)
+        s := (OwnGraph.node.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.Node)
       else
-        s := OwnGraph.edge.free s ⟨r⟩; u := u.free (⟨ur⟩ : OwnGraph.Edge)
+        s := (OwnGraph.edge.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.Edge)
     | _ =>
       ts := ts.push (obsGen s r); tm := tm.push (obsMap u ur)
   -- At the end, read every object ever allocated, on both sides.

@@ -35,6 +35,9 @@ class OOps (S : Type) where
   free : S → {k : OKind} → Ptr k → S
   freeAt : S → {k : OKind} → Ptr k → (o : OOwn k) → S
 
+/-- The store's operations as this test wants them: the pointers it builds are arbitrary, so
+each operation that takes conditions as proofs is reached through its `?` form, which tests them
+and answers `none`, and the step keeps the store it had — which is what the model does. -/
 instance : OOps (MemPrim.OwnMap OKind) where
   empty := MemPrim.OwnMap.empty
   alive s {_} p := s.alive p
@@ -43,11 +46,14 @@ instance : OOps (MemPrim.OwnMap OKind) where
   owned s {_} p := s.owned p
   child s {_} p o := s.child p o
   alloc s k init := s.alloc k init
-  allocInto s {_} n o init := s.allocInto n o init
-  put s {_} n o c := s.put n o c
-  take s {_} n o := s.take n o
-  free s {_} p := s.free p
-  freeAt s {_} n o := s.freeAt n o
+  allocInto s {_} n o init :=
+    -- The object is allocated either way; only the `put` into the field can be refused.
+    let r := s.alloc (OTarget o) init
+    (r.1, (r.2.put? n o r.1).getD r.2)
+  put s {_} n o c := (s.put? n o c).getD s
+  take s {_} n o := (s.take? n o).getD (.nil, s)
+  free s {_} p := (s.free? p).getD s
+  freeAt s {_} n o := (s.freeAt? n o).getD s
 
 instance : OOps (OwnModel OKind) where
   empty := OwnModel.empty

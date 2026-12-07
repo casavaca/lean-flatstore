@@ -377,14 +377,29 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
   for spec in specs do
     elabCommand (← `(command| abbrev $(mkIdent (ptrTypeName schema spec.name)) :=
       Ptr $(mkIdent (kindCtorName schema spec.name))))
+  -- `alive` and `owned` of every kind first: an own field of one kind names the other kind's
+  -- liveness and ownership in the conditions of its `put`.
+  for spec in specs do
+    let ns := kindNamespace schema spec.name
+    let ptrId := mkIdent (ptrTypeName schema spec.name)
+    -- Reducible, so that a liveness proof a user holds in this schema's words is the same
+    -- proof as one in the store's words wherever the two meet: `own_tactic` unifies up to
+    -- reducible unfolding, and a `def` would stop it there.
+    elabCommand (← `(command|
+      @[own_facts, reducible, inline] def $(mkIdent (ns ++ `alive)) (s : $storeId) (p : $ptrId) :
+          Bool := s.alive p))
+    if owning then
+      -- Whether some own field holds the object: an owned one is freed through its owner, so
+      -- `free` asks for a proof that none does, and the `?` and `!` forms test it.
+      elabCommand (← `(command|
+        @[own_facts, reducible, inline] def $(mkIdent (ns ++ `owned)) (s : $storeId)
+            (p : $ptrId) : Bool := s.owned p))
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (kindCtorName schema spec.name)
     let ptrId := mkIdent (ptrTypeName schema spec.name)
     let oid := ownTypeName schema spec.name
     let aliveId := mkIdent (ns ++ `alive)
-    elabCommand (← `(command|
-      @[inline] def $aliveId (s : $storeId) (p : $ptrId) : Bool := s.alive p))
     -- `new`: the data fields in order, as named arguments; an own field starts empty.
     let newId := mkIdent (ns ++ `new)
     let mut binders : Array (TSyntax ``Lean.Parser.Term.funBinder) := #[]
@@ -397,16 +412,23 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
     let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
     elabCommand (← `(command|
-      @[inline] def $newId := fun (s : $storeId) $binders* =>
+      @[own_facts, inline] def $newId := fun (s : $storeId) $binders* =>
         (s.allocW $kindId $wrStx $pfStx : $ptrId × $storeId)))
     let freeId := mkIdent (ns ++ `free)
-    elabCommand (← `(command|
-      @[inline] def $freeId (s : $storeId) (p : $ptrId) : $storeId := s.free p))
+    let ownedId := mkIdent (ns ++ `owned)
     if owning then
-      -- Whether some own field holds the object: `free` leaves an owned one alone.
-      let ownedId := mkIdent (ns ++ `owned)
       elabCommand (← `(command|
-        @[inline] def $ownedId (s : $storeId) (p : $ptrId) : Bool := s.owned p))
+        @[own_facts, inline] def $freeId (s : $storeId) (p : $ptrId)
+            (h : $ownedId s p = false := by own_tactic) : $storeId := s.free p h))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (ns ++ `free?)) (s : $storeId) (p : $ptrId) : Option $storeId :=
+          s.free? p))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (ns ++ `free!)) (s : $storeId) (p : $ptrId) : $storeId :=
+          s.free! p))
+    else
+      elabCommand (← `(command|
+        @[inline] def $freeId (s : $storeId) (p : $ptrId) : $storeId := s.free p))
     -- A getter, a setter and an unchecked getter per data field.
     for f in spec.fields do
       let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
@@ -418,21 +440,23 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         @[inline] def $getId (s : $storeId) (p : $ptrId) : $tyStx :=
           (s.get p $fieldPat : $tyStx)))
       elabCommand (← `(command|
-        @[inline] def $setId (s : $storeId) (p : $ptrId) (v : $tyStx) : $storeId :=
+        @[own_facts, inline] def $setId (s : $storeId) (p : $ptrId) (v : $tyStx) : $storeId :=
           s.set p $fieldPat (show Schema.Ty (k := $kindId) $fieldPat from v)))
       elabCommand (← `(command|
-        @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : $tyStx :=
+        @[own_facts, inline] def $uId (s : $storeId) (p : $ptrId)
+            (h : $aliveId s p := by own_tactic) : $tyStx :=
           (s.getA p $fieldPat h : $tyStx)))
       -- A write that skips the check, for a caller that already holds the liveness.
       let suId := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "U"))
       elabCommand (← `(command|
-        @[inline] def $suId (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
-            $storeId :=
+        @[own_facts, inline] def $suId (s : $storeId) (p : $ptrId) (v : $tyStx)
+            (h : $aliveId s p := by own_tactic) : $storeId :=
           s.setA p $fieldPat (show Schema.Ty (k := $kindId) $fieldPat from v) h))
       -- A read and a write back under one liveness check.
       let modId := mkIdent (ns ++ modifierName f.name)
       elabCommand (← `(command|
-        @[inline] def $modId (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) : $storeId :=
+        @[own_facts, inline] def $modId (s : $storeId) (p : $ptrId) (g : $tyStx → $tyStx) :
+            $storeId :=
           s.modify p $fieldPat
             (show Schema.Ty (k := $kindId) $fieldPat → Schema.Ty (k := $kindId) $fieldPat from g)))
     -- Two data fields of one object under one liveness check. One definition per kind rather than
@@ -451,17 +475,65 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
       let putId := mkIdent (ns ++ Name.mkSimple ("put" ++ o.name.getString!.capitalize))
       let takeId := mkIdent (ns ++ Name.mkSimple ("take" ++ o.name.getString!.capitalize))
+      let tgtNs := kindNamespace schema o.target
+      let tgtAliveId := mkIdent (tgtNs ++ `alive)
+      let tgtOwnedId := mkIdent (tgtNs ++ `owned)
       elabCommand (← `(command|
-        @[inline] def $getId (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId := s.child p $ownPat))
+        @[own_facts, reducible, inline] def $getId (s : $storeId) (p : $ptrId) :
+            Ptr? $tgtKindId := s.child p $ownPat))
       elabCommand (← `(command|
-        @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : Ptr? $tgtKindId :=
-          s.childN ⟨p, h⟩ $ownPat))
+        @[own_facts, inline] def $uId (s : $storeId) (p : $ptrId)
+            (h : $aliveId s p := by own_tactic) : Ptr? $tgtKindId := s.childA p $ownPat h))
+      -- `put` in its three forms: the conditions as proofs, as `none`, as a panic.
       elabCommand (← `(command|
-        @[inline] def $putId (s : $storeId) (p : $ptrId) (c : $tgtPtrId) : $storeId :=
-          s.put p $ownPat c))
+        @[own_facts, inline] def $putId (s : $storeId) (p : $ptrId) (c : $tgtPtrId)
+            (hp : $aliveId s p := by own_tactic) (hc : $tgtAliveId s c := by own_tactic)
+            (hc0 : $tgtOwnedId s c = false := by own_tactic)
+            (he : $getId s p = Ptr?.nil := by own_tactic) : $storeId :=
+          s.put p $ownPat c hp hc hc0 he))
       elabCommand (← `(command|
-        @[inline] def $takeId (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId × $storeId :=
-          s.take p $ownPat))
+        @[inline] def $(mkIdent (putId.getId.getString! ++ "?" |> Name.mkSimple |> (ns ++ ·)))
+            (s : $storeId) (p : $ptrId) (c : $tgtPtrId) : Option $storeId := s.put? p $ownPat c))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (putId.getId.getString! ++ "!" |> Name.mkSimple |> (ns ++ ·)))
+            (s : $storeId) (p : $ptrId) (c : $tgtPtrId) : $storeId := s.put! p $ownPat c))
+      elabCommand (← `(command|
+        @[own_facts, inline] def $takeId (s : $storeId) (p : $ptrId)
+            (h : $aliveId s p := by own_tactic) : Ptr? $tgtKindId × $storeId :=
+          s.take p $ownPat h))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (takeId.getId.getString! ++ "?" |> Name.mkSimple |> (ns ++ ·)))
+            (s : $storeId) (p : $ptrId) : Option (Ptr? $tgtKindId × $storeId) :=
+          s.take? p $ownPat))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (takeId.getId.getString! ++ "!" |> Name.mkSimple |> (ns ++ ·)))
+            (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId × $storeId := s.take! p $ownPat))
+      -- Allocate straight into the field: the target kind's `new`, and the `put` with nothing
+      -- in between, so a chain of own fields is built one operation per link.
+      let some ti := specs.findIdx? (·.name == o.target) | throwError "unknown kind"
+      let tgtSpec := specs[ti]!
+      let tgtFt := fieldTypeIds[ti]!
+      let mut tgtBinders :
+          Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
+        #[]
+      let mut tgtArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+      for f in tgtSpec.fields do
+        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+        -- `(x : T)` written as a quotation would parse as a type ascription where a
+        -- declaration's binders go, so the binder node is built.
+        tgtBinders := tgtBinders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+          #[mkAtom "(", mkNullNode #[mkIdent f.name],
+            mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[], mkAtom ")"]⟩
+        tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
+          | $(mkIdent (tgtFt.getId ++ f.name)):ident => $(mkIdent f.name):ident))
+      let (wrStx, pfStx) ← allocWriter tgtKindId tgtFt tgtSpec tgtArms
+      elabCommand (← `(command|
+        @[own_facts, inline]
+        def $(mkIdent (ns ++ Name.mkSimple ("newInto" ++ o.name.getString!.capitalize)))
+            (s : $storeId) (p : $ptrId) $tgtBinders*
+            (hp : $aliveId s p := by own_tactic)
+            (he : $getId s p = Ptr?.nil := by own_tactic) : $tgtPtrId × $storeId :=
+          s.allocIntoW p $ownPat $wrStx $pfStx hp he))
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a
@@ -525,7 +597,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let ownedId := mkIdent (ns ++ `owned)
       elabCommand (← `(command|
         theorem $freeDeadName (s : $storeId) (p : $ptrId) (h : $ownedId s p = false) :
-            $aliveId ($freeId s p) p = false :=
+            $aliveId ($freeId s p h) p = false :=
           _root_.FlatStore.MemPrim.OwnMap.free_dead s p h))
     else
       elabCommand (← `(command|
@@ -554,13 +626,13 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let ownPat := mkIdent (oid ++ o.name)
       let tgtKindId := mkIdent (kindCtorName schema o.target)
       let tgtAliveId := mkIdent (kindNamespace schema o.target ++ `alive)
-      let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
+      let getId := mkIdent (ns ++ o.name)
       let aliveChildId := mkIdent (ns ++ Name.mkSimple ("alive_" ++ o.name.getString!))
       elabCommand (← `(command|
         theorem $aliveChildId (s : $storeId) (p : $ptrId) (h : $aliveId s p)
-            (hne : ($uId s p h).raw ≠ 0) :
-            $tgtAliveId s (⟨($uId s p h).raw⟩ : Ptr $tgtKindId) :=
-          _root_.FlatStore.MemPrim.OwnMap.alive_childN' s ⟨p, h⟩ $ownPat hne))
+            (hne : ($getId s p).raw ≠ 0) :
+            $tgtAliveId s (⟨($getId s p).raw⟩ : Ptr $tgtKindId) :=
+          _root_.FlatStore.MemPrim.OwnMap.alive_childA s p $ownPat h hne))
     -- A data write anywhere leaves a pointer's liveness alone, and so does an allocation of
     -- another kind, in either of the two forms.
     for (spec2, ft2) in specs.zip fieldTypeIds do
@@ -573,21 +645,29 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         let lemName := mkIdent (ns ++ Name.mkSimple
           ("alive_set_" ++ spec2.name.getString! ++ "_" ++ f.name.getString!))
         elabCommand (← `(command|
-          @[simp] theorem $lemName (s : $storeId) (p : $ptrId) (q : $ptr2Id) (v : $tyStx) :
-              $aliveId ($setId s q v) p = $aliveId s p :=
+          @[simp, own_facts] theorem $lemName (s : $storeId) (p : $ptrId) (q : $ptr2Id)
+              (v : $tyStx) : $aliveId ($setId s q v) p = $aliveId s p :=
             $(mkIdent (base ++ `alive_set)) s q $fieldPat v p))
       if spec2.name == spec.name then continue
       let kind2Id := mkIdent (kindCtorName schema spec2.name)
       let lemName := mkIdent (ns ++ Name.mkSimple ("alive_alloc_" ++ spec2.name.getString!))
       elabCommand (← `(command|
-        @[simp] theorem $lemName (s : $storeId) (p : $ptrId)
+        @[simp, own_facts] theorem $lemName (s : $storeId) (p : $ptrId)
             (init : (f : $ft2) → @$tyId $kind2Id f) :
             $aliveId (s.alloc $kind2Id init).2 p = $aliveId s p :=
           $(mkIdent (base ++ `alive_alloc_kind_ne)) s $kind2Id init p (by decide)))
+      -- Two kinds with different kind numbers never name one object, which is what the
+      -- `_other` laws of ownership ask for; `own_tactic` finds it here rather than deciding it.
+      if owning then
+        let distName := mkIdent (ns ++ Name.mkSimple ("distinct_" ++ spec2.name.getString!))
+        elabCommand (← `(command|
+          @[own_facts] theorem $distName (p : $ptrId) (q : $ptr2Id) :
+              _root_.FlatStore.MemPrim.OwnMap.Distinct p q = True :=
+            _root_.FlatStore.MemPrim.OwnMap.distinct_kind p q (by decide)))
       -- The same of `allocW`, which is the form a generated `new` has.
       let lemWName := mkIdent (ns ++ Name.mkSimple ("alive_allocW_" ++ spec2.name.getString!))
       elabCommand (← `(command|
-        @[simp] theorem $lemWName (s : $storeId) (p : $ptrId)
+        @[simp, own_facts] theorem $lemWName (s : $storeId) (p : $ptrId)
             (wr : _root_.FlatStore.Mem → Nat → _root_.FlatStore.Mem)
             (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
             $aliveId (s.allocW $kind2Id wr hw).2 p = $aliveId s p :=

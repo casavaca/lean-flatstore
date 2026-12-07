@@ -82,13 +82,36 @@ example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s 
   Graph.node.label_set_self s p v h
 
 /-- A schema with an own field generates one store as well, called `Store` like the plain one and
-with the same accessor names; what it adds is `put` and `take` on the own fields. -/
+with the same accessor names; what it adds is `put` and `take` on the own fields.
+
+The `put` writes no proof of its four conditions: everything it needs follows from the two
+allocations, and `own_tactic` moves those facts to the store the `put` is given. The results are
+bound without destructuring the pairs, which is what keeps the store a term the tactic can look
+inside rather than an opaque local. -/
 def ownRingLabel : UInt32 :=
+  let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+  let rb := OwnGraph.node.new ra.2 2
+  let re := OwnGraph.edge.new rb.2 ra.1 rb.1
+  let s := OwnGraph.node.putFirstEdge re.2 ra.1 re.1
+  OwnGraph.node.label s (OwnGraph.edge.dst s re.1)
+
+/-- The same with `put!`, which tests the four conditions and panics if they do not hold: that is
+what a pointer with no history behind it needs. -/
+def ownRingLabel! : UInt32 :=
   let (a, s) := OwnGraph.node.new OwnGraph.Store.empty 1
   let (b, s) := OwnGraph.node.new s 2
   let (e, s) := OwnGraph.edge.new s a b
-  let s := OwnGraph.node.putFirstEdge s a e
+  let s := OwnGraph.node.putFirstEdge! s a e
   OwnGraph.node.label s (OwnGraph.edge.dst s e)
+
+example : ownRingLabel! = 2 := by native_decide
+
+/-- `put?` answers `none` when the field is not empty. -/
+example :
+    (let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+     let re := OwnGraph.edge.new ra.2 ra.1 ra.1
+     let s := OwnGraph.node.putFirstEdge re.2 ra.1 re.1
+     (OwnGraph.node.putFirstEdge? s ra.1 re.1).isSome) = false := by native_decide
 
 example : ownRingLabel = 2 := by native_decide
 
@@ -126,7 +149,7 @@ example (s : OwnGraph.Store) (p : OwnGraph.Node) (g : UInt32 → UInt32) :
 /-- The one law that reads differently: in an owning store `free` leaves an owned object alone,
 so being dead afterwards is a law about an object nothing owns. -/
 example (s : OwnGraph.Store) (p : OwnGraph.Node) (h : OwnGraph.node.owned s p = false) :
-    OwnGraph.node.alive (OwnGraph.node.free s p) p = false :=
+    OwnGraph.node.alive (OwnGraph.node.free s p h) p = false :=
   OwnGraph.node.free_dead s p h
 
 end Macro

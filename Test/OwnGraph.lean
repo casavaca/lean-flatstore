@@ -9,7 +9,9 @@ list, and each edge owns the next edge. `src` and `dst` stay weak — a node is 
 edges that point at it — so reading a neighbour's label is checked, as it is for any weak pointer.
 
 Walking the edge list is not checked: the edges come out of own fields, and the invariant says an
-own field of a live object holds a live object.
+own field of a live object holds a live object. Nor is anything here proved by hand: `put` and
+`take` take their conditions as proofs, and `own_tactic` finds each of them in what the code
+before it established.
 -/
 
 namespace Example
@@ -93,8 +95,11 @@ instance : OwnSchema OKind where
 
 /-! ## What a user writes -/
 
-@[inline] def oLabel (u : OwnMap OKind) (p : ONode) : UInt32 := u.get p ONodeF.label
-@[inline] def oSetLabel (u : OwnMap OKind) (p : ONode) (v : UInt32) : OwnMap OKind :=
+@[own_facts, inline] def oLabel (u : OwnMap OKind) (p : ONode) : UInt32 := u.get p ONodeF.label
+
+/-- The accessors a user writes go into the `own_facts` set, so that `own_tactic` sees the store
+operation under them. -/
+@[own_facts, inline] def oSetLabel (u : OwnMap OKind) (p : ONode) (v : UInt32) : OwnMap OKind :=
   u.set p ONodeF.label v
 
 @[inline] def oAddNode (u : OwnMap OKind) (label : UInt32) : ONode × OwnMap OKind :=
@@ -103,46 +108,50 @@ instance : OwnSchema OKind where
 /-- Push an edge from `a` to `b` on the head of `a`'s edge list.
 
 The old head is owned by `a`, so it is taken out first and put into the new edge: ownership moves,
-it is never shared. -/
-def oAddEdge (u : OwnMap OKind) (a b : ONode) : OwnMap OKind :=
-  let r := u.take a ONodeO.firstEdge
-  let old := r.1
-  let u := r.2
-  let r := u.allocInto a ONodeO.firstEdge fun
+it is never shared. No condition of the `put` is written down — `a` is alive by the caller's
+proof, the new edge is alive and unowned because it was just allocated, its `next` is empty for
+the same reason, and the old head is alive and unowned because `take` is what took its owner
+away. -/
+def oAddEdge (u : OwnMap OKind) (a b : ONode) (ha : u.alive a) : OwnMap OKind :=
+  let t := u.take a ONodeO.firstEdge
+  let r := t.2.allocInto a ONodeO.firstEdge fun
     | OEdgeF.src => a
     | OEdgeF.dst => b
-  let e := r.1
-  let u := r.2
-  match old.toOption with
-  | some o => u.put e OEdgeO.next o
-  | none => u
+  match h : t.1.toOption with
+  | some o => r.2.put r.1 OEdgeO.next o
+  | none => r.2
 
 /-- Sum the labels of the nodes an edge list points at. The walk down the own chain is not
-checked; reading `dst`'s label is, because `dst` is a weak pointer. -/
-def oSumEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → UInt64 → UInt64
-  | 0, acc => acc
-  | fuel + 1, acc =>
-    let d := u.getL e OEdgeF.dst
+checked; reading `dst`'s label is, because `dst` is a weak pointer.
+
+The liveness proof is the last argument, so that the recursive call writes nothing: `own_tactic`
+proves the next edge alive from `alive_childA`, which is the invariant. -/
+def oSumEdges (u : OwnMap OKind) (fuel : Nat) (acc : UInt64) (e : OEdge)
+    (he : u.alive e := by own_tactic) : UInt64 :=
+  match fuel with
+  | 0 => acc
+  | fuel + 1 =>
+    let d := u.getA e OEdgeF.dst
     let acc := acc + (oLabel u d).toUInt64
-    let q := u.childN e OEdgeO.next
+    let q := u.childA e OEdgeO.next
     if h : q.raw = 0 then acc
-    else oSumEdges u (u.live e OEdgeO.next h) fuel acc
+    else oSumEdges u fuel acc ⟨q.raw⟩
 
 /-- Add one to the label of every node an edge of the list points at. Each write makes a new
-store, so the live pointer moves to it with `afterSet`, which is the identity at run time. -/
-def oBumpEdges (u : OwnMap OKind) (e : OwnMap.LivePtr u OKind.edge) : Nat → OwnMap OKind
+store, and the proof moves to it by `alive_set` rather than by hand. -/
+def oBumpEdges (u : OwnMap OKind) (fuel : Nat) (e : OEdge)
+    (he : u.alive e := by own_tactic) : OwnMap OKind :=
+  match fuel with
   | 0 => u
   | fuel + 1 =>
-    let d := u.getL e OEdgeF.dst
-    let q := u.childN e OEdgeO.next
-    -- The written value is bound once: reading it again inside `afterSet`, whose value argument
-    -- is erased, would keep `u` alive across the write, and the write would copy the store.
+    let d := u.getA e OEdgeF.dst
+    let q := u.childA e OEdgeO.next
+    -- The written value is bound once: reading it again after the write would keep `u` alive
+    -- across it, and the write would copy the store.
     let v := oLabel u d + 1
     let u' := oSetLabel u d v
     if h : q.raw = 0 then u'
-    else
-      -- `q` is still the own word of `e` in `u'`, so the walk continues unchecked.
-      oBumpEdges u' ((u.live e OEdgeO.next h).afterSet d ONodeF.label v) fuel
+    else oBumpEdges u' fuel ⟨q.raw⟩
 
 /-! ## The workload -/
 
@@ -154,8 +163,9 @@ def buildOwn (n : Nat) : Array ONode × OwnMap OKind := Id.run do
     u := u'
     ns := ns.push p
   for i in [:n] do
-    u := oAddEdge u ns[i]! ns[(i + 1) % n]!
-    u := oAddEdge u ns[i]! ns[(i + n / 2) % n]!
+    for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
+      let a := ns[i]!
+      if h : u.alive a then u := oAddEdge u a b h
   return (ns, u)
 
 def sumOwn (u : OwnMap OKind) (ns : Array ONode) : UInt64 := Id.run do
@@ -163,25 +173,25 @@ def sumOwn (u : OwnMap OKind) (ns : Array ONode) : UInt64 := Id.run do
   for p in ns do
     acc := acc + (oLabel u p).toUInt64
     if h : u.alive p then
-      let q := u.childN (OwnMap.LivePtr.of p h) ONodeO.firstEdge
+      let q := u.childA p ONodeO.firstEdge
       if hq : q.raw = 0 then pure ()
-      else acc := acc + oSumEdges u (u.live (OwnMap.LivePtr.of p h) ONodeO.firstEdge hq) 8 0
+      else acc := acc + oSumEdges u 8 0 ⟨q.raw⟩
   return acc
 
 def bumpOwn (u₀ : OwnMap OKind) (ns : Array ONode) : OwnMap OKind := Id.run do
   let mut u := u₀
   for p in ns do
     if h : u.alive p then
-      let q := u.childN (OwnMap.LivePtr.of p h) ONodeO.firstEdge
+      let q := u.childA p ONodeO.firstEdge
       if hq : q.raw = 0 then pure ()
-      else u := oBumpEdges u (u.live (OwnMap.LivePtr.of p h) ONodeO.firstEdge hq) 8
+      else u := oBumpEdges u 8 ⟨q.raw⟩
   return u
 
 /-! ## Deleting an object through its owner
 
 This is the shape of a pass that removes an operation from a block's list and points a use
-somewhere else. Nothing here mentions bytes, and the only proof the user writes is the one
-`u.alive` check that turns a pointer into a `LivePtr`.
+somewhere else. Nothing here mentions bytes, and the one place a condition is not proved is the
+one the tactic cannot reach: see the comment at the `put?`.
 -/
 
 /-- Remove the first edge of `a`'s list, pointing the second edge's `src` at `b` instead.
@@ -190,23 +200,25 @@ somewhere else. Nothing here mentions bytes, and the only proof the user writes 
 it, so it is moved onto `a` first. -/
 def oDropFirstEdge (u : OwnMap OKind) (a b : ONode) : OwnMap OKind :=
   if h : u.alive a then
-    let first := u.childN (OwnMap.LivePtr.of a h) ONodeO.firstEdge
+    let first := u.childA a ONodeO.firstEdge
     if hf : first.raw = 0 then u
     else
-      let e := u.live (OwnMap.LivePtr.of a h) ONodeO.firstEdge hf
-      -- Move the tail off the edge that is about to go, then put it on the node.
-      let r := u.take e.ptr OEdgeO.next
-      let tail := r.1
-      let u := r.2
-      let u := u.freeAt a ONodeO.firstEdge
-      let u := match tail.toOption with
-        | some t => u.put a ONodeO.firstEdge t
+      let e : OEdge := ⟨first.raw⟩
+      -- Move the tail off the edge that is about to go, then free that edge through its owner.
+      let t := u.take e OEdgeO.next
+      let u := t.2.freeAt a ONodeO.firstEdge
+      -- The tail is alive here — it is not the edge that was freed, because that edge was owned
+      -- by `a` and so could not also be held by its own `next` — but that argument is about the
+      -- invariant and not about what the operations before it did, which is what `own_tactic`
+      -- moves. So this `put` tests its conditions.
+      let u := match t.1.toOption with
+        | some tl => (u.put? a ONodeO.firstEdge tl).getD u
         | none => u
       -- Rewire the weak use: the new first edge comes from `b` now.
       if h' : u.alive a then
-        let q := u.childN (OwnMap.LivePtr.of a h') ONodeO.firstEdge
+        let q := u.childA a ONodeO.firstEdge
         if hq : q.raw = 0 then u
-        else u.set (u.live (OwnMap.LivePtr.of a h') ONodeO.firstEdge hq).ptr OEdgeF.src b
+        else u.set (⟨q.raw⟩ : OEdge) OEdgeF.src b
       else u
   else u
 
