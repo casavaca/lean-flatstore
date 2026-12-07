@@ -50,14 +50,19 @@ The laws have no `sorry` and depend only on `propext`, `Classical.choice` and `Q
 ## Performance
 
 The ring workload at n = 10⁶ (build `n` nodes with two edges each, walk every edge list writing as
-it goes, read every node and its neighbours), in instructions as callgrind counts them, ×10⁹:
+it goes, read every node and its neighbours). Time on one core of a Ryzen 7 3700X, minimum of
+fifteen runs; instructions as callgrind counts them, which any machine reproduces:
 
-| instructions | generated store | `Std.HashMap` | by hand |
+| | generated store | `Std.HashMap` | by hand |
 |---|---|---|---|
-| total | 3.84 | 3.72 | 3.12 |
-| build | 2.34 | 2.10 | 1.41 |
-| bump | 0.95 | 0.80 | 0.74 |
-| sum | 0.55 | 0.82 | 0.97 |
+| total, ms | 281 | 399 | 227 |
+| build | 178 | 202 | 100 |
+| bump | 64 | 53 | 47 |
+| sum | 36 | 141 | 79 |
+| total, instructions ×10⁹ | 3.84 | 3.72 | 3.12 |
+
+The store does the hash map's work in instructions and takes 30% less time, because its objects
+are contiguous words and it misses the cache half as often.
 
 Method, every variant and what the numbers show: [`docs/slotmap/benchmarks.md`](docs/slotmap/benchmarks.md).
 

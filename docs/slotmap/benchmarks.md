@@ -28,10 +28,14 @@ memory the first one mapped and is measured faster than it is.
 ## Numbers (Lean v4.37.0-rc1)
 
 The ring workload builds `n` nodes with two edges each (`build`), walks every edge list writing as
-it goes (`bump`), then reads every node and its neighbours (`sum`). The figures are **instructions**,
-counted by `valgrind --tool=callgrind` as the inclusive cost of each phase's function, so they do
-not depend on the machine's load or on where the code landed in the executable, and the same binary
-gives the same counts anywhere. Time is not reported: it moves with the machine and the run.
+it goes (`bump`), then reads every node and its neighbours (`sum`).
+
+Two kinds of number, for two questions. **Instructions** say how much work the code does: counted
+by `valgrind --tool=callgrind` as the inclusive cost of each phase's function, they do not depend on
+the machine's load or on where the code landed in the executable, and the same binary gives the same
+counts anywhere. **Time** says what that work costs on a real cache hierarchy, which instructions do
+not see: a store whose data is contiguous runs the same instructions faster than one that chases
+pointers. Time is one machine's, so it is given with the machine and how it was taken.
 
 ```
 valgrind --tool=callgrind ./.lake/build/bin/bench gen 1000000 1
@@ -41,6 +45,8 @@ callgrind_annotate --inclusive=yes callgrind.out.<pid> | grep -E 'build|bump|sum
 Only variants with the same loop shape can be compared phase by phase: `gen`, `own-gen`, `own` and
 `direct` walk the edge list as a tail recursion, `slotmap` builds the list of neighbours first, and
 `hand` uses nested `for` loops.
+
+### Instructions
 
 | ring, instructions | `gen` | `own-gen` | `slotmap` | `own` | `direct` | by hand | `Std.HashMap` |
 |---|---|---|---|---|---|---|---|
@@ -55,8 +61,46 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 
 `total` is the three phases; freeing the store and starting the process are not in it.
 
-- **The generated store is level with `Std.HashMap` on the whole ring: 3.84 against 3.72·10⁹
-  instructions at n = 10⁶.** `sum` takes 1.5× fewer (0.55 against 0.82), `build` 1.11× more (2.34
+### Time (Ryzen 7 3700X, one core)
+
+Each variant in its own process pinned to one core, five runs per process, the variants interleaved
+over three rounds; the figure is the minimum of the fifteen runs, so memory is already faulted in.
+The three rounds' minima of a variant's total agree within 4%.
+
+| ring, ms | `gen` | `own-gen` | `slotmap` | `own` | `direct` | by hand | `Std.HashMap` |
+|---|---|---|---|---|---|---|---|
+| n = 10⁵ total | 27.7 | 53.0 | 50.4 | 63.4 | 44.3 | **21.9** | 31.7 |
+| build | 17.8 | 42.0 | 32.2 | 51.1 | 32.0 | 9.3 | 16.6 |
+| bump | 6.4 | 7.3 | 9.3 | 7.4 | 7.5 | 4.7 | 5.2 |
+| sum | 3.3 | 3.5 | 8.5 | 4.5 | 4.4 | 7.7 | 9.5 |
+| n = 10⁶ total | 281 | 541 | 515 | 638 | 449 | **227** | 399 |
+| build | 178 | 428 | 330 | 515 | 324 | 100 | 202 |
+| bump | 64 | 74 | 92 | 74 | 76 | 47 | 53 |
+| sum | 36 | 37 | 89 | 48 | 47 | 79 | 141 |
+
+Where the time goes that instructions do not show, from `perf stat` on one run of the whole process
+at n = 10⁶:
+
+| | `gen` | by hand | `Std.HashMap` |
+|---|---|---|---|
+| instructions | 4.08·10⁹ | 3.42·10⁹ | 4.33·10⁹ |
+| cycles | 1.28·10⁹ | 1.07·10⁹ | 1.76·10⁹ |
+| instructions per cycle | 3.19 | 3.20 | 2.46 |
+| L1 data-cache load misses | 14.7·10⁶ | 16.8·10⁶ | 32.8·10⁶ |
+| data-TLB load misses | 0.14·10⁶ | 0.20·10⁶ | 0.34·10⁶ |
+
+- **The store wins on time by missing the cache half as often.** On the whole ring at n = 10⁶ the
+  generated store takes 281 ms against `Std.HashMap`'s 399, while their instructions are level.
+  A slot map keeps an object's fields in consecutive words and finds a neighbour by a slot number,
+  so it has half the L1 misses and 40% of the TLB misses of the hash map, and retires 3.19
+  instructions per cycle against 2.46. `sum`, which is almost all reads, shows it most: 36 ms
+  against 141. The hand-written version, on the same kind of word arrays, has the store's
+  instructions per cycle, so what separates the store from it is the instructions, not the cache.
+
+### What the instructions show
+
+- **The generated store is level with `Std.HashMap` on the whole ring in instructions: 3.84 against
+  3.72·10⁹ at n = 10⁶.** `sum` takes 1.5× fewer (0.55 against 0.82), `build` 1.11× more (2.34
   against 2.10) and `bump` 1.19× more (0.95 against 0.80). The store writes a header and every
   field through `Nat` arithmetic where the hash map hashes an `id`, and it reads a neighbour by
   following a slot number where the hash map probes: that is the trade.
