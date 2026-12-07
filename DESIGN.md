@@ -205,14 +205,16 @@ set   : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K   -- a dead p
 `alloc` always succeeds. `getA` takes a proof that the pointer is alive and skips the liveness
 check, the way `m[a]` with a proof of `a ∈ m` does for `Std.HashMap`.
 
-A `MemMap K` is a `Store K` together with the invariant `Wf`, which fixes the tables' sizes and
-says that a live slot's header holds its kind. Every operation returns one, carrying the proof, so
-a user threads no invariant through anything.
+A `MemMap K` is a `Store K` together with the invariant `Wf`, which says that a live slot's header
+holds its kind. Every operation returns one, carrying the proof, so a user threads no invariant
+through anything.
 
-Underneath, a `Store K` is an `Array Table` of 32 entries, one per size class, and a `Table` is two
-memories — the headers and the fields — the next never-used slot, and the free list's head. A write
-takes the table out of the array first (`Array.swapAt!`), so the memories inside it are not shared
-and the write is in place.
+Underneath, a `Store K` is a `Vector Table 32`, one table per size class, and a `Table` is two
+memories — the headers and the fields — the next never-used slot, and the free list's head. The
+length is in the type and every schema proves `cls k < 32`, so a class's table is reached through
+`clsIdx k : Fin 32` and the access is `lean_array_fget`: no bounds compare and no panic branch, and
+no law has a hypothesis about how many tables there are. A write takes the table out of the vector
+first (`Vector.swapAt`), so the memories inside it are not shared and the write is in place.
 
 ### Laws
 

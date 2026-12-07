@@ -60,7 +60,7 @@ instance : Inhabited (OwnStore K) := ⟨empty⟩
 
 /-- The word in the own field `o` of `x`: the raw pointer of what it holds, `0` when empty. -/
 @[inline] def ownW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : Nat :=
-  (u.s.tab (cls k)).fld.read (oaddr x o)
+  (u.s.tab (clsIdx k)).fld.read (oaddr x o)
 
 /-- The back-pointer of `p`. -/
 @[inline] def parW (u : OwnStore K) {k : K} (p : Ptr k) : Nat :=
@@ -92,7 +92,7 @@ theorem fit_of_oindex {base w : Nat} {k : K} (o : Own k) (hw : slotWidth k ≤ w
 @[inline] def setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) : OwnStore K :=
   match u with
   | ⟨s, pars⟩ =>
-    ⟨s.modifyTab (cls k) fun t =>
+    ⟨s.modifyTab (clsIdx k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
         ⟨hdr, fld.write (slotBase (slotWidth k) x.raw + oindex o) v, next, head⟩,
@@ -107,7 +107,7 @@ theorem fit_of_oindex {base w : Nat} {k : K} (o : Own k) (hw : slotWidth k ≤ w
 @[inline] def clearOwns (u : OwnStore K) {k : K} (x : Ptr k) : OwnStore K :=
   match u with
   | ⟨s, pars⟩ =>
-    ⟨s.modifyTab (cls k) fun t =>
+    ⟨s.modifyTab (clsIdx k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
         ⟨hdr, clearOwnsAt fld (slotBase (slotWidth k) x.raw) (owns k), next, head⟩,
@@ -234,7 +234,7 @@ theorem owner_unique {u : OwnStore K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : O
       (s' := slotOf y.raw) (b := oindex o') (n := 1) (by omega) (by omega)
       (by omega) (by omega)
   obtain ⟨hk, hraw⟩ :=
-    eq_of_alive_same_slot (p := x) (q := y) hc.symm hx hy hs.symm
+    eq_of_alive_same_slot (p := x) (q := y) (clsIdx_of_cls hc.symm) hx hy hs.symm
   exact ⟨hk, hraw, by omega⟩
 
 /-- Two own fields of live objects are the same field when their codes agree. -/
@@ -251,41 +251,35 @@ of one class's back-pointer memory and nothing else. Everything below is a frame
 the two.
 -/
 
-theorem fld_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
-    (hsize : cls k < u.s.tabs.size) :
-    ((u.setOwnW x o v).s.tab (cls k)).fld = (u.s.tab (cls k)).fld.write (oaddr x o) v := by
+theorem fld_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    ((u.setOwnW x o v).s.tab (clsIdx k)).fld = (u.s.tab (clsIdx k)).fld.write (oaddr x o) v := by
   cases u with
   | mk s pars =>
-    show ((s.modifyTab (cls k) _).tab (cls k)).fld = _
-    rw [tab_modifyTab_self s (cls k) hsize _]
-    cases s.tab (cls k)
+    show ((s.modifyTab (clsIdx k) _).tab (clsIdx k)).fld = _
+    rw [tab_modifyTab_self s (clsIdx k) _]
+    cases s.tab (clsIdx k)
     rfl
 
-theorem tab_setOwnW_other (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) (c : Nat)
-    (hc : c ≠ cls k) : (u.setOwnW x o v).s.tab c = u.s.tab c := by
+theorem tab_setOwnW_other (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (c : Fin numCls) (hc : c ≠ clsIdx k) : (u.setOwnW x o v).s.tab c = u.s.tab c := by
   cases u with
   | mk s pars =>
-    show (s.modifyTab (cls k) _).tab c = _
-    exact tab_modifyTab_other s (cls k) c (fun e => hc e.symm) _
+    show (s.modifyTab (clsIdx k) _).tab c = _
+    exact tab_modifyTab_other s (clsIdx k) c (fun e => hc e.symm) _
 
-theorem hdr_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) (c : Nat)
-    (hsize : cls k < u.s.tabs.size) :
+theorem hdr_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
+    (c : Fin numCls) :
     ((u.setOwnW x o v).s.tab c).hdr = (u.s.tab c).hdr := by
   cases u with
   | mk s pars =>
-    show ((s.modifyTab (cls k) _).tab c).hdr = _
-    by_cases hc : c = cls k
+    show ((s.modifyTab (clsIdx k) _).tab c).hdr = _
+    by_cases hc : c = clsIdx k
     · subst hc
-      rw [tab_modifyTab_self s (cls k) hsize _]
-    · rw [tab_modifyTab_other s (cls k) c (fun e => hc e.symm) _]
+      rw [tab_modifyTab_self s (clsIdx k) _]
+    · rw [tab_modifyTab_other s (clsIdx k) c (fun e => hc e.symm) _]
 
 @[simp] theorem pars_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
     (u.setOwnW x o v).pars = u.pars := by cases u; rfl
-
-@[simp] theorem size_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
-    (u.setOwnW x o v).s.tabs.size = u.s.tabs.size := by
-  cases u with
-  | mk s pars => exact size_modifyTab s (cls k) _
 
 @[simp] theorem s_setPar (u : OwnStore K) (k' : K) (w v : Nat) : (u.setPar k' w v).s = u.s := by
   cases u; rfl
@@ -296,13 +290,13 @@ theorem hdr_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) (
   | mk s pars => simp [setPar, modifyPar]
 
 theorem par_setPar_self (u : OwnStore K) (k' : K) (w v : Nat)
-    (hsize : cls k' < u.pars.size) :
+    (hsizep : cls k' < u.pars.size) :
     (u.setPar k' w v).par (cls k') = (u.par (cls k')).write (slotOf w) v := by
   cases u with
   | mk s pars =>
     unfold setPar modifyPar par
     simp only
-    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_left rfl, Array.getElem?_eq_getElem (by simpa using hsize)]
+    rw [Array.getElem!_eq_getD, Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getD_eq_getD_getElem?, Array.getElem?_modify, ite_eq_left rfl, Array.getElem?_eq_getElem (by simpa using hsizep)]
     rfl
 
 theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Nat) (hc : c ≠ cls k') :
@@ -316,11 +310,11 @@ theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Nat) (hc : c
 /-! ### Reading after a write -/
 
 theorem alive_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
-    (q : Ptr k') (hsize : cls k < u.s.tabs.size) :
+    (q : Ptr k') :
     (u.setOwnW x o v).s.alive q = u.s.alive q := by
   unfold Store.alive
   simp only [aliveRaw_eq]
-  rw [hdr_setOwnW u x o v (cls k') hsize]
+  rw [hdr_setOwnW u x o v (clsIdx k')]
 
 @[simp] theorem alive_setPar (u : OwnStore K) {k' : K} (k'' : K) (w v : Nat) (q : Ptr k') :
     (u.setPar k'' w v).s.alive q = u.s.alive q := by rw [s_setPar]
@@ -335,39 +329,39 @@ theorem alive_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : N
   unfold parW par
   rw [pars_setOwnW]
 
-theorem ownW_setOwnW_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
-    (hsize : cls k < u.s.tabs.size) : (u.setOwnW x o v).ownW x o = v := by
+theorem ownW_setOwnW_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    (u.setOwnW x o v).ownW x o = v := by
   unfold ownW
-  rw [fld_setOwnW u x o v hsize, Mem.read_write_self]
+  rw [fld_setOwnW u x o v, Mem.read_write_self]
 
 theorem ownW_setOwnW_other (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
-    (y : Ptr k') (o' : Own k') (hsize : cls k < u.s.tabs.size)
+    (y : Ptr k') (o' : Own k')
     (hne : cls k' ≠ cls k ∨ oaddr y o' ≠ oaddr x o) :
     (u.setOwnW x o v).ownW y o' = u.ownW y o' := by
   unfold ownW
-  by_cases hc : cls k' = cls k
-  case neg => rw [tab_setOwnW_other u x o v (cls k') hc]
+  by_cases hc : clsIdx k' = clsIdx k
+  case neg => rw [tab_setOwnW_other u x o v (clsIdx k') hc]
   case pos =>
     have ha : oaddr y o' ≠ oaddr x o := by
       rcases hne with h | h
-      · exact absurd hc h
+      · exact absurd (cls_of_clsIdx hc) h
       · exact h
-    rw [hc, fld_setOwnW u x o v hsize, Mem.read_write_of_ne _ _ ha]
+    rw [hc, fld_setOwnW u x o v, Mem.read_write_of_ne _ _ ha]
 
 theorem parW_setPar_self (u : OwnStore K) (k' : K) (q : Ptr k') (v : Nat)
-    (hsize : cls k' < u.pars.size) : (u.setPar k' q.raw v).parW q = v := by
+    (hsizep : cls k' < u.pars.size) : (u.setPar k' q.raw v).parW q = v := by
   unfold parW
-  rw [par_setPar_self u k' q.raw v hsize, Mem.read_write_self]
+  rw [par_setPar_self u k' q.raw v hsizep, Mem.read_write_self]
 
 theorem parW_setPar_other (u : OwnStore K) (k' k'' : K) (w v : Nat) (q : Ptr k'')
-    (hsize : cls k' < u.pars.size)
+    (hsizep : cls k' < u.pars.size)
     (hne : cls k'' ≠ cls k' ∨ slotOf q.raw ≠ slotOf w) :
     (u.setPar k' w v).parW q = u.parW q := by
   unfold parW
   rcases hne with hc | hs
   · rw [par_setPar_other u k' w v (cls k'') hc]
   · by_cases hc : cls k'' = cls k'
-    · rw [hc, par_setPar_self u k' w v hsize, Mem.read_write_of_ne _ _ hs]
+    · rw [hc, par_setPar_self u k' w v hsizep, Mem.read_write_of_ne _ _ hs]
     · rw [par_setPar_other u k' w v (cls k'') hc]
 
 /-! ### A data write touches no own word and no back-pointer -/
@@ -384,7 +378,7 @@ theorem parW_setPar_other (u : OwnStore K) (k' k'' : K) (w v : Nat) (q : Ptr k''
   rw [pars_set]
 
 theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (x : Ptr k')
-    (o : Own k') (hx : u.s.alive x = true) (hsize : cls k < u.s.tabs.size) :
+    (o : Own k') (hx : u.s.alive x = true) :
     (u.set p f v).ownW x o = u.ownW x o := by
   unfold ownW
   by_cases hp : u.s.alive p = true
@@ -394,15 +388,15 @@ theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f
     rw [s_set, hst]
   case pos =>
   rw [s_set]
-  refine read_fld_set u.s p f v (cls k') (oaddr x o) hsize ?_
-  by_cases hc : cls k' = cls k
+  refine read_fld_set u.s p f v (clsIdx k') (oaddr x o) ?_
+  by_cases hc : clsIdx k' = clsIdx k
   case neg => exact Or.inl hc
   case pos =>
   refine Or.inr ?_
   intro ⟨h1, h2⟩
   -- One class: either another slot, whose words are other words, or the same slot, where a data
   -- field's words are never an own field's word.
-  have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
+  have hw : slotWidth k' = slotWidth k := slotWidth_clsIdx hc
   have hfit := index_fit (K := K) f
   have ho := oindex_lt o
   have hoa : oaddr x o = slotOf x.raw * slotWidth k + oindex o := by
@@ -432,11 +426,10 @@ theorem owf_empty : OWf (empty : OwnStore K) := by
 
 theorem owf_set {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     OWf (u.set p f v) := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   refine ⟨by rw [s_set]; exact wf_set hw.store p f v, by rw [pars_set]; exact hw.size,
     fun x o hx => ?_⟩
-  rw [s_set, alive_set _ p f v _ hsize] at hx
-  rw [ownW_set u p f v x o hx hsize, parW_set, s_set, alive_set _ p f v _ hsize]
+  rw [s_set, alive_set _ p f v _] at hx
+  rw [ownW_set u p f v x o hx, parW_set, s_set, alive_set _ p f v _]
   exact hw.own x o hx
 
 /-! ### `put` and `take`
@@ -467,7 +460,6 @@ theorem put_eq_self {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (t
 
 theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) : OWf (u.put n o c) := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   have hsizec : cls (target o) < u.pars.size := by rw [hw.size]; exact cls_lt (target o)
   by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
   case neg => rw [put_eq_self h]; exact hw
@@ -480,22 +472,22 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
       ((u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o + 1)).s.alive q =
         u.s.alive q := by
     intro k' q
-    rw [alive_setPar, alive_setOwnW u n o c.raw q hsize]
+    rw [alive_setPar, alive_setOwnW u n o c.raw q]
   refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
   · -- The slot map is untouched but for one field word, which `Wf` does not speak about.
     rw [s_setPar]
     cases u with
     | mk st pars =>
-      refine ⟨by rw [size_setOwnW]; exact hw.store.size, fun cc => ?_⟩
+      refine ⟨fun cc => ?_⟩
       show TabWf ((OwnStore.setOwnW ⟨st, pars⟩ n o c.raw).s.tab cc)
-      by_cases hcc : cc = cls k
+      by_cases hcc : cc = clsIdx k
       · subst hcc
-        rw [show ((OwnStore.setOwnW ⟨st, pars⟩ n o c.raw).s.tab (cls k)) =
-            ⟨(st.tab (cls k)).hdr, ((st.tab (cls k)).fld.write (oaddr n o) c.raw), (st.tab (cls k)).next, (st.tab (cls k)).freeHead⟩ from ?_]
-        · exact tabWf_fld (hw.store.tabs (cls k)) _
-        · show (st.modifyTab (cls k) _).tab (cls k) = _
-          rw [tab_modifyTab_self st (cls k) hsize _]
-          cases st.tab (cls k)
+        rw [show ((OwnStore.setOwnW ⟨st, pars⟩ n o c.raw).s.tab (clsIdx k)) =
+            ⟨(st.tab (clsIdx k)).hdr, ((st.tab (clsIdx k)).fld.write (oaddr n o) c.raw), (st.tab (clsIdx k)).next, (st.tab (clsIdx k)).freeHead⟩ from ?_]
+        · exact tabWf_fld (hw.store.tabs (clsIdx k)) _
+        · show (st.modifyTab (clsIdx k) _).tab (clsIdx k) = _
+          rw [tab_modifyTab_self st (clsIdx k) _]
+          cases st.tab (clsIdx k)
           rfl
       · rw [tab_setOwnW_other ⟨st, pars⟩ n o c.raw cc hcc]
         exact hw.store.tabs cc
@@ -520,16 +512,16 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
       have hsizec' : cls (target o') < (u.setOwnW x o' c.raw).pars.size := by
         rw [pars_setOwnW]; exact hsizec
       refine Or.inr ⟨?_, ?_⟩
-      · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw hsize, halive]
+      · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw, halive]
         exact hc
-      · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw hsize]
+      · rw [ownW_setPar, ownW_setOwnW_self u x o' c.raw]
         exact parW_setPar_self (u.setOwnW x o' c.raw) (target o') c _ hsizec'
     · -- Another field: its word is untouched, and so is its child's back-pointer.
       have hne : cls k' ≠ cls k ∨ oaddr x o' ≠ oaddr n o := by
         by_cases hcl : cls k' = cls k
         · exact Or.inr (fun e => hsame ⟨hcl, e⟩)
         · exact Or.inl hcl
-      rw [ownW_setPar, ownW_setOwnW_other u n o c.raw x o' hsize hne]
+      rw [ownW_setPar, ownW_setOwnW_other u n o c.raw x o' hne]
       rcases hw.own x o' hx with hz | ⟨hal, hpar⟩
       · exact Or.inl hz
       refine Or.inr ⟨by rw [halive]; exact hal, ?_⟩
@@ -565,7 +557,6 @@ theorem take_eq_self {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k}
 
 theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
     OWf (u.take n o).2 := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   have hsizec : cls (target o) < u.pars.size := by rw [hw.size]; exact cls_lt (target o)
   by_cases h : u.s.alive n && u.ownW n o != 0
   case neg => rw [take_eq_self h]; exact hw
@@ -582,23 +573,23 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
   have halive : ∀ {k' : K} (q : Ptr k'),
       ((u.setOwnW n o 0).setPar (target o) (u.ownW n o) 0).s.alive q = u.s.alive q := by
     intro k' q
-    rw [alive_setPar, alive_setOwnW u n o 0 q hsize]
+    rw [alive_setPar, alive_setOwnW u n o 0 q]
   have hsizec' : cls (target o) < (u.setOwnW n o 0).pars.size := by
     rw [pars_setOwnW]; exact hsizec
   refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
   · rw [s_setPar]
     cases u with
     | mk st pars =>
-      refine ⟨by rw [size_setOwnW]; exact hw.store.size, fun cc => ?_⟩
+      refine ⟨fun cc => ?_⟩
       show TabWf ((OwnStore.setOwnW ⟨st, pars⟩ n o 0).s.tab cc)
-      by_cases hcc : cc = cls k
+      by_cases hcc : cc = clsIdx k
       · subst hcc
-        rw [show ((OwnStore.setOwnW ⟨st, pars⟩ n o 0).s.tab (cls k)) =
-            ⟨(st.tab (cls k)).hdr, ((st.tab (cls k)).fld.write (oaddr n o) 0), (st.tab (cls k)).next, (st.tab (cls k)).freeHead⟩ from ?_]
-        · exact tabWf_fld (hw.store.tabs (cls k)) _
-        · show (st.modifyTab (cls k) _).tab (cls k) = _
-          rw [tab_modifyTab_self st (cls k) hsize _]
-          cases st.tab (cls k)
+        rw [show ((OwnStore.setOwnW ⟨st, pars⟩ n o 0).s.tab (clsIdx k)) =
+            ⟨(st.tab (clsIdx k)).hdr, ((st.tab (clsIdx k)).fld.write (oaddr n o) 0), (st.tab (clsIdx k)).next, (st.tab (clsIdx k)).freeHead⟩ from ?_]
+        · exact tabWf_fld (hw.store.tabs (clsIdx k)) _
+        · show (st.modifyTab (clsIdx k) _).tab (clsIdx k) = _
+          rw [tab_modifyTab_self st (clsIdx k) _]
+          cases st.tab (clsIdx k)
           rfl
       · rw [tab_setOwnW_other ⟨st, pars⟩ n o 0 cc hcc]
         exact hw.store.tabs cc
@@ -619,13 +610,13 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k) :
       have hoo' : o' = o := oindex_inj hidx
       subst hoo
       subst hoo'
-      exact Or.inl (by rw [ownW_setPar, ownW_setOwnW_self u x o' 0 hsize])
+      exact Or.inl (by rw [ownW_setPar, ownW_setOwnW_self u x o' 0])
     · -- Another field: its word stands, and its child's back-pointer is not the one cleared.
       have hne : cls k' ≠ cls k ∨ oaddr x o' ≠ oaddr n o := by
         by_cases hcl : cls k' = cls k
         · exact Or.inr (fun e => hsame ⟨hcl, e⟩)
         · exact Or.inl hcl
-      rw [ownW_setPar, ownW_setOwnW_other u n o 0 x o' hsize hne]
+      rw [ownW_setPar, ownW_setOwnW_other u n o 0 x o' hne]
       rcases hw.own x o' hx with hz | ⟨hal', hpar'⟩
       · exact Or.inl hz
       refine Or.inr ⟨by rw [halive]; exact hal', ?_⟩
@@ -698,71 +689,68 @@ theorem read_fld_clearOwns_self (base : Nat) {k : K}
         rw [← oindex_inj this]
         exact ho'')
 
-theorem read_fld_clearOwns (u : OwnStore K) {k : K} (x : Ptr k) (c j : Nat)
-    (hsize : cls k < u.s.tabs.size)
-    (hj : c ≠ cls k ∨ ¬ (slotBase (slotWidth k) x.raw ≤ j ∧ j < slotEnd (slotWidth k) x.raw)) :
+theorem read_fld_clearOwns (u : OwnStore K) {k : K} (x : Ptr k) (c : Fin numCls) (j : Nat)
+    (hj : c ≠ clsIdx k ∨ ¬ (slotBase (slotWidth k) x.raw ≤ j ∧ j < slotEnd (slotWidth k) x.raw)) :
     (((u.clearOwns x).s).tab c).fld.read j = (u.s.tab c).fld.read j := by
   cases u with
   | mk st pars =>
-    show ((st.modifyTab (cls k) _).tab c).fld.read j = _
-    by_cases hc : c = cls k
-    case neg => rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+    show ((st.modifyTab (clsIdx k) _).tab c).fld.read j = _
+    by_cases hc : c = clsIdx k
+    case neg => rw [tab_modifyTab_other st (clsIdx k) c (fun e => hc e.symm) _]
     case pos =>
       subst hc
-      rw [tab_modifyTab_self st (cls k) hsize _]
+      rw [tab_modifyTab_self st (clsIdx k) _]
       have hjj : ¬ (slotBase (slotWidth k) x.raw ≤ j ∧ j < slotEnd (slotWidth k) x.raw) := by
         rcases hj with h | h
         · exact absurd rfl h
         · exact h
-      cases st.tab (cls k)
+      cases st.tab (clsIdx k)
       exact read_fld_clearOwns_other (slotBase (slotWidth k) x.raw)
         (owns k) j (fun o' _ => by
           have := oindex_lt o'
           unfold slotEnd at hjj
           omega) _
 
-@[simp] theorem hdr_clearOwns (u : OwnStore K) {k : K} (x : Ptr k) (c : Nat)
-    (hsize : cls k < u.s.tabs.size) :
+@[simp] theorem hdr_clearOwns (u : OwnStore K) {k : K} (x : Ptr k) (c : Fin numCls) :
     (((u.clearOwns x).s).tab c).hdr = (u.s.tab c).hdr := by
   cases u with
   | mk st pars =>
-    show ((st.modifyTab (cls k) _).tab c).hdr = _
-    by_cases hc : c = cls k
+    show ((st.modifyTab (clsIdx k) _).tab c).hdr = _
+    by_cases hc : c = clsIdx k
     · subst hc
-      rw [tab_modifyTab_self st (cls k) hsize _]
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+      rw [tab_modifyTab_self st (clsIdx k) _]
+    · rw [tab_modifyTab_other st (clsIdx k) c (fun e => hc e.symm) _]
 
-theorem alive_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k')
-    (hsize : cls k < u.s.tabs.size) : ((u.clearOwns x).s).alive q = u.s.alive q := by
+theorem alive_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') :
+    ((u.clearOwns x).s).alive q = u.s.alive q := by
   unfold Store.alive
   simp only [aliveRaw_eq]
-  rw [hdr_clearOwns u x (cls k') hsize]
+  rw [hdr_clearOwns u x (clsIdx k')]
 
-theorem ownW_clearOwns_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k)
-    (hsize : cls k < u.s.tabs.size) : (u.clearOwns x).ownW x o = 0 := by
+theorem ownW_clearOwns_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) :
+    (u.clearOwns x).ownW x o = 0 := by
   unfold ownW
   cases u with
   | mk st pars =>
-    show ((st.modifyTab (cls k) _).tab (cls k)).fld.read (oaddr x o) = 0
-    rw [tab_modifyTab_self st (cls k) hsize _]
-    cases st.tab (cls k)
+    show ((st.modifyTab (clsIdx k) _).tab (clsIdx k)).fld.read (oaddr x o) = 0
+    rw [tab_modifyTab_self st (clsIdx k) _]
+    cases st.tab (clsIdx k)
     exact read_fld_clearOwns_self (slotBase (slotWidth k) x.raw)
       (owns k) (mem_owns o) _
 
 /-- Clearing own fields leaves every own word of another slot, or another class, alone. -/
 theorem ownW_clearOwns_other (u : OwnStore K) {k k' : K} (x : Ptr k) (y : Ptr k') (o' : Own k')
-    (hsize : cls k < u.s.tabs.size)
     (hne : cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf x.raw) :
     (u.clearOwns x).ownW y o' = u.ownW y o' := by
   unfold ownW
-  refine read_fld_clearOwns u x (cls k') (oaddr y o') hsize ?_
+  refine read_fld_clearOwns u x (clsIdx k') (oaddr y o') ?_
   rcases hne with hc | hs
-  · exact Or.inl hc
-  · by_cases hc : cls k' = cls k
+  · exact Or.inl (fun e => hc (cls_of_clsIdx e))
+  · by_cases hc : clsIdx k' = clsIdx k
     case neg => exact Or.inl hc
     case pos =>
       refine Or.inr (fun ⟨h1, h2⟩ => ?_)
-      have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
+      have hw : slotWidth k' = slotWidth k := slotWidth_clsIdx hc
       have ho := oindex_lt o'
       have hoa : oaddr y o' = slotOf y.raw * slotWidth k + oindex o' := by
         unfold oaddr;simp only [slotBase_eq]; rw [hw]
@@ -786,31 +774,27 @@ theorem alloc_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
 
 /-- The store the ownership layer leaves differs from the slot map's only in field words, which
 is not what `Wf` speaks about. -/
-theorem wf_of_fld (st : Store K) (pars : Array Mem) {k : K} (x : Ptr k) (hw : Wf st)
-    (hsize : cls k < st.tabs.size) : Wf ((OwnStore.clearOwns ⟨st, pars⟩ x).s) := by
-  refine ⟨by
-    show (st.modifyTab (cls k) _).tabs.size = numCls
-    rw [size_modifyTab]
-    exact hw.size, fun c => ?_⟩
+theorem wf_of_fld (st : Store K) (pars : Array Mem) {k : K} (x : Ptr k) (hw : Wf st) :
+    Wf ((OwnStore.clearOwns ⟨st, pars⟩ x).s) := by
+  refine ⟨fun c => ?_⟩
   refine tabWf_of_hdr (hw.tabs c) ?_ ?_ ?_
-  · exact hdr_clearOwns ⟨st, pars⟩ x c hsize
-  · show ((st.modifyTab (cls k) _).tab c).next = _
-    by_cases hc : c = cls k
+  · exact hdr_clearOwns ⟨st, pars⟩ x c
+  · show ((st.modifyTab (clsIdx k) _).tab c).next = _
+    by_cases hc : c = clsIdx k
     · subst hc
-      rw [tab_modifyTab_self st (cls k) hsize _]
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
-  · show ((st.modifyTab (cls k) _).tab c).freeHead = _
-    by_cases hc : c = cls k
+      rw [tab_modifyTab_self st (clsIdx k) _]
+    · rw [tab_modifyTab_other st (clsIdx k) c (fun e => hc e.symm) _]
+  · show ((st.modifyTab (clsIdx k) _).tab c).freeHead = _
+    by_cases hc : c = clsIdx k
     · subst hc
-      rw [tab_modifyTab_self st (cls k) hsize _]
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+      rw [tab_modifyTab_self st (clsIdx k) _]
+    · rw [tab_modifyTab_other st (clsIdx k) c (fun e => hc e.symm) _]
 
 /-- `alloc` keeps the invariant. Stated about the claim's result, so that the proof does not carry
 the whole of `alloc` around. -/
 theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
     (p : Ptr k) (st' : Store K) (halloc : u.s.alloc k init = (p, st')) :
     OWf ((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0) := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   have hsizep : cls k < u.pars.size := by rw [hw.size]; exact cls_lt k
   obtain ⟨halivep, hdeadp, -, hframe⟩ := alloc_fresh hw.store k init
   have hwa : Wf st' := by rw [← show (u.s.alloc k init).2 = st' from by rw [halloc]]
@@ -820,20 +804,19 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
   rw [show (u.s.alloc k init).1 = p from by rw [halloc]] at hdeadp
   rw [show (u.s.alloc k init).1 = p from by rw [halloc],
     show (u.s.alloc k init).2 = st' from by rw [halloc]] at hframe
-  have hsize' : cls k < st'.tabs.size := by rw [hwa.size]; exact cls_lt k
   -- The slot the claim took was dead, so no live object is in it.
-  have hslot0 : slotOf p.raw = claimSlot (u.s.tab (cls k)) := by
-    rw [show p = (u.s.alloc k init).1 from by rw [halloc], fst_alloc u.s k init hsize,
-      claim_eq (u.s.tab (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
+  have hslot0 : slotOf p.raw = claimSlot (u.s.tab (clsIdx k)) := by
+    rw [show p = (u.s.alloc k init).1 from by rw [halloc], fst_alloc u.s k init,
+      claim_eq (u.s.tab (clsIdx k)) (kindIdx k)]
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (clsIdx k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
+  have hdead0 : hdrAlive ((u.s.tab (clsIdx k)).hdr.read (claimSlot (u.s.tab (clsIdx k)))) = false :=
+    (claim_slot_dead (hw.store.tabs (clsIdx k))).1
   have hother : ∀ {k' : K} (y : Ptr k'), u.s.alive y = true →
       cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf p.raw := by
     intro k' y hy
-    by_cases hc : cls k' = cls k
-    case neg => exact Or.inl hc
+    by_cases hc : clsIdx k' = clsIdx k
+    case neg => exact Or.inl (fun e => hc (clsIdx_of_cls e))
     case pos =>
       refine Or.inr (fun hs => ?_)
       have h1 := (alive_iff u.s y).mp hy
@@ -850,10 +833,10 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
       (((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0).s).alive q = st'.alive q := by
     intro k' q
     rw [alive_setPar]
-    exact alive_clearOwns ⟨st', u.pars⟩ p q hsize'
+    exact alive_clearOwns ⟨st', u.pars⟩ p q
   refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
   · rw [s_setPar]
-    exact wf_of_fld st' u.pars p hwa hsize'
+    exact wf_of_fld st' u.pars p hwa
   · rw [size_pars_setPar, pars_clearOwns]; exact hw.size
   · rw [halive] at hx
     by_cases hnew : kindIdx k' = kindIdx k ∧ x.raw = p.raw
@@ -869,7 +852,7 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
       subst hxx
       refine Or.inl ?_
       rw [ownW_setPar]
-      exact ownW_clearOwns_self ⟨st', u.pars⟩ x o' hsize'
+      exact ownW_clearOwns_self ⟨st', u.pars⟩ x o'
     · -- An old object: it is in another slot, so its own words and its child stand.
       have hnex : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw := by
         by_cases hk : kindIdx k' = kindIdx k
@@ -879,16 +862,16 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
         rw [← (hframe x hnex).1]
         exact hx
       have hne : cls k' ≠ cls k ∨ slotOf x.raw ≠ slotOf p.raw := hother x hxold
-      have haddr : cls k' ≠ cls k ∨
+      have haddr : clsIdx k' ≠ clsIdx k ∨
           ¬ (slotBase (slotWidth k) p.raw ≤ oaddr x o' ∧
             oaddr x o' < slotEnd (slotWidth k) p.raw) := by
         rcases hne with hc | hs
-        · exact Or.inl hc
-        · by_cases hc : cls k' = cls k
+        · exact Or.inl (fun e => hc (cls_of_clsIdx e))
+        · by_cases hc : clsIdx k' = clsIdx k
           case neg => exact Or.inl hc
           case pos =>
             refine Or.inr (fun ⟨h1, h2⟩ => ?_)
-            have hw' : slotWidth k' = slotWidth k := slotWidth_cls hc
+            have hw' : slotWidth k' = slotWidth k := slotWidth_clsIdx hc
             have ho := oindex_lt o'
             have hoa : oaddr x o' = slotOf x.raw * slotWidth k + oindex o' := by
               unfold oaddr;simp only [slotBase_eq]; rw [hw']
@@ -902,13 +885,13 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
             exact hs hs'
       have hownW : (((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0)).ownW x o' =
           u.ownW x o' := by
-        rw [ownW_setPar, ownW_clearOwns_other ⟨st', u.pars⟩ p x o' hsize' (by
+        rw [ownW_setPar, ownW_clearOwns_other ⟨st', u.pars⟩ p x o' (by
             rcases hne with hc | hs
             · exact Or.inl hc
             · exact Or.inr hs)]
-        show (st'.tab (cls k')).fld.read (oaddr x o') = _
+        show (st'.tab (clsIdx k')).fld.read (oaddr x o') = _
         rw [← show (u.s.alloc k init).2 = st' from by rw [halloc]]
-        exact read_fld_alloc hw.store k init (cls k') (oaddr x o') (by
+        exact read_fld_alloc hw.store k init (clsIdx k') (oaddr x o') (by
           rw [show (u.s.alloc k init).1 = p from by rw [halloc]]
           exact haddr)
       rw [hownW]
@@ -973,7 +956,7 @@ theorem alive_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own 
 
 /-- Clearing the back-pointers of what one object holds leaves every other back-pointer alone. -/
 theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k))
-    (q : Ptr k') (hsize : ∀ o : Own k, cls (target o) < u.pars.size)
+    (q : Ptr k') (hsizep : ∀ o : Own k, cls (target o) < u.pars.size)
     (hne : ∀ o ∈ os, u.ownW x o ≠ 0 →
       (cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf (u.ownW x o))) :
     (clearPars u x os).parW q = u.parW q := by
@@ -985,15 +968,15 @@ theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List 
     by_cases hz : u.ownW x o = 0
     · rw [show (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) = u from by
         rw [ite_eq_left (by simpa using hz)]]
-      exact ih u hsize (fun o' ho' => hne o' (List.mem_cons_of_mem _ ho'))
+      exact ih u hsizep (fun o' ho' => hne o' (List.mem_cons_of_mem _ ho'))
     · rw [show (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) =
         u.setPar (target o) (u.ownW x o) 0 from by rw [ite_eq_right (by simpa using hz)]]
       rw [ih (u.setPar (target o) (u.ownW x o) 0)
-        (by intro o''; rw [size_pars_setPar]; exact hsize o'')
+        (by intro o''; rw [size_pars_setPar]; exact hsizep o'')
         (fun o' ho' => by
           rw [ownW_setPar]
           exact hne o' (List.mem_cons_of_mem _ ho')),
-        parW_setPar_other u (target o) k' (u.ownW x o) 0 q (hsize o)
+        parW_setPar_other u (target o) k' (u.ownW x o) 0 q (hsizep o)
           (hne o List.mem_cons_self hz)]
 
 @[simp] theorem s_freeSlot (u : OwnStore K) {k : K} (p : Ptr k) :
@@ -1007,10 +990,10 @@ theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List 
   unfold parW par
   rw [pars_freeSlot]
 
-theorem ownW_freeSlot (u : OwnStore K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k')
-    (hsize : cls k < u.s.tabs.size) : (u.freeSlot p).ownW x o' = u.ownW x o' := by
+theorem ownW_freeSlot (u : OwnStore K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k') :
+    (u.freeSlot p).ownW x o' = u.ownW x o' := by
   unfold ownW
-  rw [s_freeSlot, fld_free u.s p (cls k') hsize]
+  rw [s_freeSlot, fld_free u.s p (clsIdx k')]
 
 theorem free_eq {u : OwnStore K} {k : K} {p : Ptr k} (h : u.s.alive p && u.parW p == 0) :
     u.free p = (clearPars u p (owns k)).freeSlot p := by
@@ -1023,7 +1006,6 @@ theorem free_eq_self {u : OwnStore K} {k : K} {p : Ptr k}
   rw [ite_eq_right h]
 
 theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free p) := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   by_cases h : u.s.alive p && u.parW p == 0
   case neg => rw [free_eq_self h]; exact hw
   case pos =>
@@ -1031,15 +1013,14 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
   rw [free_eq h]
   have hpars : ∀ (o : Own k), cls (target o) < u.pars.size := fun o => by
     rw [hw.size]; exact cls_lt (target o)
-  have hsizec : cls k < (clearPars u p (owns k)).s.tabs.size := by rw [s_clearPars]; exact hsize
   -- Liveness: only `p` dies.
   have halive : ∀ {k' : K} (q : Ptr k'), kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw →
       ((clearPars u p (owns k)).freeSlot p).s.alive q = u.s.alive q := by
     intro k' q hne
-    rw [s_freeSlot, alive_free_other p hsizec q hne, s_clearPars]
+    rw [s_freeSlot, alive_free_other p q hne, s_clearPars]
   have hdeadp : ((clearPars u p (owns k)).freeSlot p).s.alive p = false := by
     rw [s_freeSlot]
-    exact (free_dead p hsizec).1
+    exact (free_dead p).1
   refine ⟨?_, ?_, fun {k'} x o' hx => ?_⟩
   · rw [s_freeSlot, s_clearPars]
     exact wf_free hw.store p
@@ -1062,7 +1043,7 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
         rw [hdeadp] at hx
         exact absurd hx (by simp)
     have hxold : u.s.alive x = true := by rw [← halive x hxne]; exact hx
-    rw [ownW_freeSlot _ p x o' hsizec, ownW_clearPars]
+    rw [ownW_freeSlot _ p x o', ownW_clearPars]
     rcases hw.own x o' hxold with hz | ⟨hal, hparx⟩
     · exact Or.inl hz
     refine Or.inr ⟨?_, ?_⟩
@@ -1101,28 +1082,28 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) : OWf (u.free
 
 /-- Clearing own fields leaves every data field of a live object alone. -/
 theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : Field k')
-    (hq : u.s.alive q = true) (hx : u.s.alive x = true) (hsize : cls k < u.s.tabs.size) :
+    (hq : u.s.alive q = true) (hx : u.s.alive x = true) :
     ((u.clearOwns x).s).get q f = u.s.get q f := by
   simp only [Store.get_eq]
-  rw [alive_clearOwns u x q hsize, ite_eq_left hq, ite_eq_left hq]
+  rw [alive_clearOwns u x q, ite_eq_left hq, ite_eq_left hq]
   congr 1
   funext i
   unfold readF
-  by_cases hc : cls k' = cls k
+  by_cases hc : clsIdx k' = clsIdx k
   case neg =>
     cases u with
     | mk st pars =>
-      show ((st.modifyTab (cls k) _).tab (cls k')).fld.read _ = _
-      rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
+      show ((st.modifyTab (clsIdx k) _).tab (clsIdx k')).fld.read _ = _
+      rw [tab_modifyTab_other st (clsIdx k) (clsIdx k') (fun e => hc e.symm) _]
   case pos =>
-    have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
+    have hw : slotWidth k' = slotWidth k := slotWidth_clsIdx hc
     have hfit := index_fit (K := K) f
     have hi := i.isLt
     cases u with
     | mk st pars =>
-      show ((st.modifyTab (cls k) _).tab (cls k')).fld.read _ = _
-      rw [hc, tab_modifyTab_self st (cls k) hsize _]
-      cases st.tab (cls k)
+      show ((st.modifyTab (clsIdx k) _).tab (clsIdx k')).fld.read _ = _
+      rw [hc, tab_modifyTab_self st (clsIdx k) _]
+      cases st.tab (clsIdx k)
       refine read_fld_clearOwns_other (slotBase (slotWidth k) x.raw)
         (owns k) _ (fun o _ => ?_) _
       -- One class: another slot, or the same slot, where the indices cannot meet.
@@ -1147,30 +1128,29 @@ theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : 
 theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
     {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
     kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((u.s.alloc k init).1).raw := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
-  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init hsize, claim_eq (u.s.tab (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
+  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (clsIdx k)) := by
+    rw [fst_alloc u.s k init, claim_eq (u.s.tab (clsIdx k)) (kindIdx k)]
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (clsIdx k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
-  by_cases hc : cls k' = cls k
+  have hdead0 : hdrAlive ((u.s.tab (clsIdx k)).hdr.read (claimSlot (u.s.tab (clsIdx k)))) = false :=
+    (claim_slot_dead (hw.store.tabs (clsIdx k))).1
+  by_cases hc : clsIdx k' = clsIdx k
   case neg => exact Or.inl (fun e => hc (by rw [kindIdx_inj e]))
   case pos =>
     refine Or.inr (fun e => ?_)
     have h1 := (alive_iff u.s y).mp hy
-    rw [hc, show slotOf y.raw = claimSlot (u.s.tab (cls k)) from by rw [e, hslot0]] at h1
+    rw [hc, show slotOf y.raw = claimSlot (u.s.tab (clsIdx k)) from by rw [e, hslot0]] at h1
     rw [h1, mkHdr_alive] at hdead0
     exact absurd hdead0 (by simp)
 
 /-- `free` leaves every other object alive. -/
 theorem alive_free (u : OwnStore K) {k k' : K} (q : Ptr k') (p : Ptr k)
-    (hne : kindIdx k ≠ kindIdx k' ∨ p.raw ≠ q.raw) (hsize : cls k' < u.s.tabs.size) :
+    (hne : kindIdx k ≠ kindIdx k' ∨ p.raw ≠ q.raw) :
     (u.free q).s.alive p = u.s.alive p := by
   by_cases h : u.s.alive q && u.parW q == 0
   case neg => rw [free_eq_self h]
   case pos =>
-    rw [free_eq h, s_freeSlot, alive_free_other q (by rw [s_clearPars]; exact hsize) p hne, s_clearPars]
+    rw [free_eq h, s_freeSlot, alive_free_other q p hne, s_clearPars]
 
 /-! ## The laws
 
@@ -1180,10 +1160,10 @@ What a user is told. Each one is about the definitions above, which are the ones
 /-- An own-word write leaves every data field of a live object alone: a data field's words are
 never an own field's word. -/
 theorem get_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat) (q : Ptr k')
-    (f : Field k') (hq : u.s.alive q = true) (hx : u.s.alive x = true)
-    (hsize : cls k < u.s.tabs.size) : (u.setOwnW x o v).s.get q f = u.s.get q f := by
+    (f : Field k') (hq : u.s.alive q = true) (hx : u.s.alive x = true) :
+    (u.setOwnW x o v).s.get q f = u.s.get q f := by
   simp only [Store.get_eq]
-  rw [alive_setOwnW u x o v q hsize]
+  rw [alive_setOwnW u x o v q]
   by_cases hqa : u.s.alive q = true
   case neg => rw [ite_eq_right hqa, ite_eq_right hqa]
   case pos =>
@@ -1191,12 +1171,12 @@ theorem get_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat
   congr 1
   funext i
   unfold readF
-  by_cases hc : cls k' = cls k
-  case neg => rw [tab_setOwnW_other u x o v (cls k') hc]
+  by_cases hc : clsIdx k' = clsIdx k
+  case neg => rw [tab_setOwnW_other u x o v (clsIdx k') hc]
   case pos =>
-    rw [hc, fld_setOwnW u x o v hsize, Mem.read_write_of_ne]
+    rw [hc, fld_setOwnW u x o v, Mem.read_write_of_ne]
     -- One class: another slot, or the same slot, where the indices cannot meet.
-    have hw : slotWidth k' = slotWidth k := slotWidth_cls hc
+    have hw : slotWidth k' = slotWidth k := slotWidth_clsIdx hc
     have hfit := index_fit (K := K) f
     have ho := oindex_lt o
     have hi := i.isLt
@@ -1219,13 +1199,13 @@ theorem get_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat
 
 /-- A data write touches no own field. -/
 theorem child_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (x : Ptr k')
-    (o : Own k') (hsize : cls k < u.s.tabs.size) : (u.set p f v).child x o = u.child x o := by
+    (o : Own k') : (u.set p f v).child x o = u.child x o := by
   unfold child
-  rw [s_set, alive_set u.s p f v x hsize]
+  rw [s_set, alive_set u.s p f v x]
   by_cases hx : u.s.alive x = true
   case neg => rw [ite_eq_right hx, ite_eq_right hx]
   case pos =>
-    rw [ite_eq_left hx, ite_eq_left hx, ownW_set u p f v x o hx hsize]
+    rw [ite_eq_left hx, ite_eq_left hx, ownW_set u p f v x o hx]
 
 /-- A data write touches no owner word. -/
 theorem owned_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
@@ -1234,21 +1214,19 @@ theorem owned_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty 
   rw [parW_set]
 
 /-- `put` fills the field it names, and that field reads the object back. -/
-theorem child_put (u : OwnStore K) (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
+theorem child_put (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) (hn : u.s.alive n) (hc : u.s.alive c) (hpc : u.parW c = 0)
     (hno : u.ownW n o = 0) : (u.put n o c).child n o = .of c := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   have h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0 := by
     simp [hn, hc, hpc, hno]
   rw [put_eq h]
   unfold child
-  rw [alive_setPar, alive_setOwnW u n o c.raw n hsize, ite_eq_left hn, ownW_setPar, ownW_setOwnW_self u n o c.raw hsize]
+  rw [alive_setPar, alive_setOwnW u n o c.raw n, ite_eq_left hn, ownW_setPar, ownW_setOwnW_self u n o c.raw]
   rfl
 
 /-- After `take`, the field is empty. -/
-theorem child_take (u : OwnStore K) (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
+theorem child_take (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
     (hn : u.s.alive n) : (u.take n o).2.child n o = .nil := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   by_cases hz : u.ownW n o = 0
   · -- The field was already empty, so `take` did nothing.
     rw [take_eq_self (by simp [hz])]
@@ -1258,7 +1236,7 @@ theorem child_take (u : OwnStore K) (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
   · rw [take_eq (by simp [hn, hz])]
     unfold child
     simp only
-    rw [alive_setPar, alive_setOwnW u n o 0 n hsize, ite_eq_left hn, ownW_setPar, ownW_setOwnW_self u n o 0 hsize]
+    rw [alive_setPar, alive_setOwnW u n o 0 n, ite_eq_left hn, ownW_setPar, ownW_setOwnW_self u n o 0]
     rfl
 
 /-- What a non-empty own field of a live object holds is alive: this is the invariant. -/
@@ -1273,35 +1251,35 @@ theorem alive_child (u : OwnStore K) (hw : OWf u) {k : K} (x : Ptr k) (o : Own k
 
 /-- `put` does not change which objects are alive. -/
 theorem alive_put (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
-    (q : Ptr k') (hsize : cls k < u.s.tabs.size) : (u.put n o c).s.alive q = u.s.alive q := by
+    (q : Ptr k') : (u.put n o c).s.alive q = u.s.alive q := by
   by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
   case neg => rw [put_eq_self h]
-  case pos => rw [put_eq h, alive_setPar, alive_setOwnW u n o c.raw q hsize]
+  case pos => rw [put_eq h, alive_setPar, alive_setOwnW u n o c.raw q]
 
 /-- `take` does not change which objects are alive. -/
-theorem alive_take (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k')
-    (hsize : cls k < u.s.tabs.size) : (u.take n o).2.s.alive q = u.s.alive q := by
+theorem alive_take (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') :
+    (u.take n o).2.s.alive q = u.s.alive q := by
   by_cases h : u.s.alive n && u.ownW n o != 0
   case neg => rw [take_eq_self h]
   case pos =>
     rw [take_eq h]
     simp only
-    rw [alive_setPar, alive_setOwnW u n o 0 q hsize]
+    rw [alive_setPar, alive_setOwnW u n o 0 q]
 
 /-- `put` writes one own word, so every live object's data fields read as before. -/
 theorem get_put (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
-    (q : Ptr k') (f : Field k') (hq : u.s.alive q) (hsize : cls k < u.s.tabs.size) :
+    (q : Ptr k') (f : Field k') (hq : u.s.alive q) :
     (u.put n o c).s.get q f = u.s.get q f := by
   by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
   case neg => rw [put_eq_self h]
   case pos =>
     obtain ⟨⟨⟨hn, hc⟩, -⟩, -⟩ := by simpa [Bool.and_eq_true, beq_iff_eq] using h
     rw [put_eq h, s_setPar]
-    exact get_setOwnW u n o c.raw q f hq hn hsize
+    exact get_setOwnW u n o c.raw q f hq hn
 
 /-- `take` writes one own word, so every live object's data fields read as before. -/
 theorem get_take (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') (f : Field k')
-    (hq : u.s.alive q) (hsize : cls k < u.s.tabs.size) :
+    (hq : u.s.alive q) :
     (u.take n o).2.s.get q f = u.s.get q f := by
   by_cases h : u.s.alive n && u.ownW n o != 0
   case neg => rw [take_eq_self h]
@@ -1310,18 +1288,18 @@ theorem get_take (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k'
     rw [take_eq h]
     simp only
     rw [s_setPar]
-    exact get_setOwnW u n o 0 q f hq hn hsize
+    exact get_setOwnW u n o 0 q f hq hn
 
 /-- Two own fields of live objects are the same field, or their words are different words. -/
 theorem own_ne (u : OwnStore K) {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k} {o' : Own k'}
     (hx : u.s.alive x = true) (hy : u.s.alive y = true)
     (hne : kindIdx k' ≠ kindIdx k ∨ y.raw ≠ x.raw ∨ oindex o' ≠ oindex o) :
     cls k' ≠ cls k ∨ oaddr y o' ≠ oaddr x o := by
-  by_cases hc : cls k' = cls k
-  case neg => exact Or.inl hc
+  by_cases hc : clsIdx k' = clsIdx k
+  case neg => exact Or.inl (fun e => hc (clsIdx_of_cls e))
   case pos =>
     refine Or.inr (fun ha => ?_)
-    obtain ⟨hk, hraw, hidx⟩ := owner_unique hy hx (code_eq_of_addr (K := K) hc ha)
+    obtain ⟨hk, hraw, hidx⟩ := owner_unique hy hx (code_eq_of_addr (K := K) (cls_of_clsIdx hc) ha)
     rcases hne with h | h | h
     · exact h hk
     · exact h hraw
@@ -1329,7 +1307,7 @@ theorem own_ne (u : OwnStore K) {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k} 
 
 /-- `put` fills one own field; every other own field of a live object reads as before. -/
 theorem child_put_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
-    (x : Ptr k') (o' : Own k') (hx : u.s.alive x) (hsize : cls k < u.s.tabs.size)
+    (x : Ptr k') (o' : Own k') (hx : u.s.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ n.raw ∨ oindex o' ≠ oindex o) :
     (u.put n o c).child x o' = u.child x o' := by
   by_cases h : u.s.alive n && u.s.alive c && u.parW c == 0 && u.ownW n o == 0
@@ -1338,11 +1316,11 @@ theorem child_put_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (c :
     obtain ⟨⟨⟨hn, -⟩, -⟩, -⟩ := by simpa [Bool.and_eq_true, beq_iff_eq] using h
     rw [put_eq h]
     unfold child
-    rw [alive_setPar, alive_setOwnW u n o c.raw x hsize, ite_eq_left hx, ite_eq_left hx, ownW_setPar, ownW_setOwnW_other u n o c.raw x o' hsize (own_ne u hn hx hne)]
+    rw [alive_setPar, alive_setOwnW u n o c.raw x, ite_eq_left hx, ite_eq_left hx, ownW_setPar, ownW_setOwnW_other u n o c.raw x o' (own_ne u hn hx hne)]
 
 /-- `take` empties one own field; every other own field of a live object reads as before. -/
 theorem child_take_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (x : Ptr k')
-    (o' : Own k') (hx : u.s.alive x) (hsize : cls k < u.s.tabs.size)
+    (o' : Own k') (hx : u.s.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ n.raw ∨ oindex o' ≠ oindex o) :
     (u.take n o).2.child x o' = u.child x o' := by
   by_cases h : u.s.alive n && u.ownW n o != 0
@@ -1352,7 +1330,7 @@ theorem child_take_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (x 
     rw [take_eq h]
     unfold child
     simp only
-    rw [alive_setPar, alive_setOwnW u n o 0 x hsize, ite_eq_left hx, ite_eq_left hx, ownW_setPar, ownW_setOwnW_other u n o 0 x o' hsize (own_ne u hn hx hne)]
+    rw [alive_setPar, alive_setOwnW u n o 0 x, ite_eq_left hx, ite_eq_left hx, ownW_setPar, ownW_setOwnW_other u n o 0 x o' (own_ne u hn hx hne)]
 
 /-- `put` gives one object an owner; every other object's owner word reads as before. -/
 theorem owned_put_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
@@ -1406,12 +1384,10 @@ theorem owned_take_self (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
 
 /-! ### What `alloc` and `free` leave alone -/
 
-theorem alive_alloc (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
+theorem alive_alloc (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f)
     {k' : K} (q : Ptr k') : (u.alloc k init).2.s.alive q = (u.s.alloc k init).2.alive q := by
-  have hsize' : cls k < ((u.s.alloc k init).2).tabs.size := by
-    rw [(wf_alloc hw.store k init).size]; exact cls_lt k
   rw [alloc_eq, alive_setPar]
-  exact alive_clearOwns ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 q hsize'
+  exact alive_clearOwns ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 q
 
 /-- The new object has no owner. -/
 theorem owned_alloc_self (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f) :
@@ -1424,15 +1400,13 @@ theorem owned_alloc_self (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fiel
   simp
 
 /-- Every own field of the new object is empty. -/
-theorem child_alloc_self (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
+theorem child_alloc_self (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f)
     (o : Own k) : (u.alloc k init).2.child (u.alloc k init).1 o = .nil := by
-  have hwa : Wf (u.s.alloc k init).2 := wf_alloc hw.store k init
-  have hsize' : cls k < ((u.s.alloc k init).2).tabs.size := by rw [hwa.size]; exact cls_lt k
   unfold child
   rw [alloc_eq]
   simp only
-  rw [ownW_setPar, ownW_clearOwns_self ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 o
-    hsize']
+  rw [ownW_setPar,
+    ownW_clearOwns_self ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 o]
   split <;> rfl
 
 /-- `alloc` writes the new object's own words and owner word only. -/
@@ -1440,36 +1414,33 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     {k' : K} (x : Ptr k') (o' : Own k') (hx : u.s.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ ((u.s.alloc k init).1).raw) :
     (u.alloc k init).2.child x o' = u.child x o' := by
-  have hwa : Wf (u.s.alloc k init).2 := wf_alloc hw.store k init
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
-  have hsize' : cls k < ((u.s.alloc k init).2).tabs.size := by rw [hwa.size]; exact cls_lt k
   obtain ⟨halivep, hdeadp, -, hframe⟩ := alloc_fresh hw.store k init
   -- The claimed slot was dead, so `x` is in another slot.
-  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init hsize, claim_eq (u.s.tab (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
+  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (clsIdx k)) := by
+    rw [fst_alloc u.s k init, claim_eq (u.s.tab (clsIdx k)) (kindIdx k)]
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (clsIdx k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
+  have hdead0 : hdrAlive ((u.s.tab (clsIdx k)).hdr.read (claimSlot (u.s.tab (clsIdx k)))) = false :=
+    (claim_slot_dead (hw.store.tabs (clsIdx k))).1
   have hother : cls k' ≠ cls k ∨ slotOf x.raw ≠ slotOf ((u.s.alloc k init).1).raw := by
-    by_cases hc : cls k' = cls k
-    case neg => exact Or.inl hc
+    by_cases hc : clsIdx k' = clsIdx k
+    case neg => exact Or.inl (fun e => hc (clsIdx_of_cls e))
     case pos =>
       refine Or.inr (fun hs => ?_)
       have h1 := (alive_iff u.s x).mp hx
       rw [hc, hs, hslot0] at h1
       rw [h1, mkHdr_alive] at hdead0
       exact absurd hdead0 (by simp)
-  have haddr : cls k' ≠ cls k ∨
+  have haddr : clsIdx k' ≠ clsIdx k ∨
       ¬ (slotBase (slotWidth k) ((u.s.alloc k init).1).raw ≤ oaddr x o' ∧
         oaddr x o' < slotEnd (slotWidth k) ((u.s.alloc k init).1).raw) := by
     rcases hother with hc | hs
-    · exact Or.inl hc
-    · by_cases hc : cls k' = cls k
+    · exact Or.inl (fun e => hc (cls_of_clsIdx e))
+    · by_cases hc : clsIdx k' = clsIdx k
       case neg => exact Or.inl hc
       case pos =>
         refine Or.inr (fun ⟨h1, h2⟩ => ?_)
-        have hw' : slotWidth k' = slotWidth k := slotWidth_cls hc
+        have hw' : slotWidth k' = slotWidth k := slotWidth_clsIdx hc
         have ho := oindex_lt o'
         have hoa : oaddr x o' = slotOf x.raw * slotWidth k + oindex o' := by
           unfold oaddr;simp only [slotBase_eq]; rw [hw']
@@ -1485,11 +1456,11 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     rw [alloc_eq]
     simp only
     rw [ownW_setPar, ownW_clearOwns_other ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 x o'
-      hsize' hother]
-    show (((u.s.alloc k init).2).tab (cls k')).fld.read (oaddr x o') = _
-    exact read_fld_alloc hw.store k init (cls k') (oaddr x o') haddr
+      hother]
+    show (((u.s.alloc k init).2).tab (clsIdx k')).fld.read (oaddr x o') = _
+    exact read_fld_alloc hw.store k init (clsIdx k') (oaddr x o') haddr
   unfold child
-  rw [alive_alloc u hw k init x, (hframe x hne).1, ite_eq_left hx, ite_eq_left hx, hword]
+  rw [alive_alloc u k init x, (hframe x hne).1, ite_eq_left hx, ite_eq_left hx, hword]
 
 /-- `alloc` clears the new object's owner word and no other. -/
 theorem owned_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
@@ -1505,18 +1476,15 @@ theorem owned_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
   rfl
 
 /-- `free` leaves every other object's own fields alone. -/
-theorem child_free_other (u : OwnStore K) (hw : OWf u) {k k' : K} (p : Ptr k) (x : Ptr k')
+theorem child_free_other (u : OwnStore K) {k k' : K} (p : Ptr k) (x : Ptr k')
     (o' : Own k') (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw) :
     (u.free p).child x o' = u.child x o' := by
-  have hsize : cls k < u.s.tabs.size := by rw [hw.store.size]; exact cls_lt k
   by_cases h : u.s.alive p && u.parW p == 0
   case neg => rw [free_eq_self h]
   case pos =>
-    have hsizec : cls k < (clearPars u p (owns k)).s.tabs.size := by
-      rw [s_clearPars]; exact hsize
     unfold child
     rw [free_eq h]
-    rw [ownW_freeSlot _ p x o' hsizec, ownW_clearPars, s_freeSlot, alive_free_other p hsizec x hne, s_clearPars]
+    rw [ownW_freeSlot _ p x o', ownW_clearPars, s_freeSlot, alive_free_other p x hne, s_clearPars]
 
 /-- `free` clears the owner words of what the freed object held, and no others. -/
 theorem owned_free_other (u : OwnStore K) (hw : OWf u) {k k' : K} (p : Ptr k) (q : Ptr k')
@@ -1626,9 +1594,6 @@ owner. -/
 
 /-! ### The laws -/
 
-private theorem size (u : OwnMap K) (k : K) : cls k < u.store.s.tabs.size := by
-  rw [u.wf.store.size]; exact cls_lt k
-
 private theorem sizep (u : OwnMap K) (k : K) : cls k < u.store.pars.size := by
   rw [u.wf.size]; exact cls_lt k
 
@@ -1636,12 +1601,12 @@ private theorem sizep (u : OwnMap K) (k : K) : cls k < u.store.pars.size := by
 
 theorem get_set_self (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (h : u.alive p) : (u.set p f v).get p f = v :=
-  MemPrim.get_set_self u.store.s p f v h (u.size k)
+  MemPrim.get_set_self u.store.s p f v h
 
 theorem get_set_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k)
     (g : Field k') (v : Ty f) (hne : loc p f ≠ loc q g) :
     (u.set p f v).get q g = u.get q g :=
-  MemPrim.get_set_other u.store.s p q f g v hne (u.size k)
+  MemPrim.get_set_other u.store.s p q f g v hne
 
 theorem get_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
     u.get p f = dflt f :=
@@ -1653,7 +1618,7 @@ theorem getA_eq_get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.aliv
 
 theorem alive_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (u.set p f v).alive q = u.alive q :=
-  MemPrim.alive_set u.store.s p f v q (u.size k)
+  MemPrim.alive_set u.store.s p f v q
 
 theorem raw_ne_zero (u : OwnMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
   MemPrim.raw_ne_zero u.wf.store p h
@@ -1692,7 +1657,7 @@ theorem alive_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) {c : Ptr (tar
 
 theorem child_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (x : Ptr k')
     (o : Own k') : (u.set p f v).child x o = u.child x o :=
-  OwnStore.child_set u.store p f v x o (u.size k)
+  OwnStore.child_set u.store p f v x o
 
 theorem owned_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (u.set p f v).owned q = u.owned q :=
@@ -1700,31 +1665,31 @@ theorem owned_set (u : OwnMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
 
 theorem alive_put (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (q : Ptr k') : (u.put n o c).alive q = u.alive q :=
-  OwnStore.alive_put u.store n o c q (u.size k)
+  OwnStore.alive_put u.store n o c q
 
 theorem alive_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') :
     (u.take n o).2.alive q = u.alive q :=
-  OwnStore.alive_take u.store n o q (u.size k)
+  OwnStore.alive_take u.store n o q
 
 theorem get_put (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (q : Ptr k') (f : Field k') (hq : u.alive q) : (u.put n o c).get q f = u.get q f :=
-  OwnStore.get_put u.store n o c q f hq (u.size k)
+  OwnStore.get_put u.store n o c q f hq
 
 theorem get_take (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : Ptr k') (f : Field k')
     (hq : u.alive q) : (u.take n o).2.get q f = u.get q f :=
-  OwnStore.get_take u.store n o q f hq (u.size k)
+  OwnStore.get_take u.store n o q f hq
 
 theorem child_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (x : Ptr k') (o' : Own k') (hx : u.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ n.raw ∨ oindex o' ≠ oindex o) :
     (u.put n o c).child x o' = u.child x o' :=
-  OwnStore.child_put_other u.store n o c x o' hx (u.size k) hne
+  OwnStore.child_put_other u.store n o c x o' hx hne
 
 theorem child_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (x : Ptr k')
     (o' : Own k') (hx : u.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ n.raw ∨ oindex o' ≠ oindex o) :
     (u.take n o).2.child x o' = u.child x o' :=
-  OwnStore.child_take_other u.store n o x o' hx (u.size k) hne
+  OwnStore.child_take_other u.store n o x o' hx hne
 
 theorem owned_put_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (q : Ptr k') (hne : cls k' ≠ cls (target o) ∨ slotOf q.raw ≠ slotOf c.raw) :
@@ -1741,7 +1706,7 @@ theorem owned_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (q : 
 theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hpc : u.owned c = false)
     (he : (u.child n o).toOption = none) : (u.put n o c).child n o = .of c := by
-  refine OwnStore.child_put u.store u.wf n o c hn hc ?_ ?_
+  refine OwnStore.child_put u.store n o c hn hc ?_ ?_
   · unfold owned OwnStore.owned at hpc
     simpa using hpc
   · unfold child OwnStore.child at he
@@ -1754,7 +1719,7 @@ theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (targe
 
 theorem child_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
     (u.take n o).2.child n o = .nil :=
-  OwnStore.child_take u.store u.wf n o hn
+  OwnStore.child_take u.store n o hn
 
 theorem owned_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hpc : u.owned c = false)
@@ -1779,21 +1744,18 @@ theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
       (∀ f, (u.alloc k init).2.get (u.alloc k init).1 f = init f) := by
   obtain ⟨halive, hbefore, hfields, -⟩ := MemPrim.alloc_fresh u.wf.store k init
   refine ⟨?_, hbefore, OwnStore.owned_alloc_self u.store u.wf k init,
-    OwnStore.child_alloc_self u.store u.wf k init, ?_⟩
+    OwnStore.child_alloc_self u.store k init, ?_⟩
   · show (u.store.alloc k init).2.s.alive _ = true
-    rw [OwnStore.alive_alloc u.store u.wf k init]
+    rw [OwnStore.alive_alloc u.store k init]
     exact halive
   · intro f
-    have hwa : Wf (u.store.s.alloc k init).2 := wf_alloc u.wf.store k init
-    have hsize' : cls k < ((u.store.s.alloc k init).2).tabs.size := by
-      rw [hwa.size]; exact cls_lt k
     show (u.store.alloc k init).2.s.get _ f = init f
     rw [OwnStore.alloc_eq]
     rw [show (u.alloc k init).1 = (u.store.s.alloc k init).1 from by
         show (u.store.alloc k init).1 = _
         rw [OwnStore.alloc_eq], s_setPar,
       get_clearOwns ⟨(u.store.s.alloc k init).2, u.store.pars⟩ (u.store.s.alloc k init).1
-        (u.store.s.alloc k init).1 f halive halive hsize']
+        (u.store.s.alloc k init).1 f halive halive]
     exact hfields f
 
 theorem child_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
@@ -1810,7 +1772,7 @@ theorem owned_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f)
 theorem child_free_other (u : OwnMap K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k')
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw) :
     (u.free p).child x o' = u.child x o' :=
-  OwnStore.child_free_other u.store u.wf p x o' hne
+  OwnStore.child_free_other u.store p x o' hne
 
 theorem owned_free_other (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k')
     (hne : ∀ o : Own k, u.store.ownW p o ≠ 0 →
@@ -1904,7 +1866,7 @@ variable {u : OwnMap K} {k : K}
     LivePtr (u.alloc k' init).2 k :=
   ⟨p.ptr, by
     show (u.alloc k' init).2.store.s.alive p.ptr = true
-    rw [show (u.alloc k' init).2.store = (u.store.alloc k' init).2 from rfl, OwnStore.alive_alloc u.store u.wf k' init p.ptr, alive_alloc_other u.wf.store k' init p.ptr
+    rw [show (u.alloc k' init).2.store = (u.store.alloc k' init).2 from rfl, OwnStore.alive_alloc u.store k' init p.ptr, alive_alloc_other u.wf.store k' init p.ptr
         (OwnStore.ne_alloc_of_alive u.store u.wf k' init p.ptr p.alive)]
     exact p.alive⟩
 
@@ -1913,7 +1875,7 @@ variable {u : OwnMap K} {k : K}
     (hne : kindIdx k ≠ kindIdx k' ∨ p.ptr.raw ≠ q.raw) : LivePtr (u.free q) k :=
   ⟨p.ptr, by
     show (u.free q).store.s.alive p.ptr = true
-    rw [show (u.free q).store = u.store.free q from rfl, OwnStore.alive_free u.store q p.ptr hne (u.size k')]
+    rw [show (u.free q).store = u.store.free q from rfl, OwnStore.alive_free u.store q p.ptr hne]
     exact p.alive⟩
 
 end LivePtr
