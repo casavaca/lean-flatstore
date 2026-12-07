@@ -63,8 +63,10 @@ than `n` words hold has no codec, so a field of such a type is rejected where it
 a message that names the type. The library has codecs for `UInt8/16/32/64` and `Bool`, each one
 word, and its own for `Ptr k` and `PtrN k`, a pointer that may be absent.
 
-Reading has two forms, as `Std.HashMap` has: the generated getter returns the field's default for
-a dead pointer, and the `U` form takes a proof that the pointer is alive and skips the check:
+Reading has two forms, as `Std.HashMap` has: the generated getter returns `dflt f` for a dead
+pointer — what the field's codec reads out of all-zero words, which is `0`, `false` or the null
+pointer for the codecs above — and the `U` form takes a proof that the pointer is alive and skips
+the check:
 
 ```lean
 if h : Kind.node.alive s p then Kind.node.labelU s p h else 0
@@ -131,7 +133,7 @@ not a side condition.
 |---|---|
 | `get_set_self` | writing a field of a live object and reading it back gives the value written |
 | `get_set_other`, `get_set_field` | writing one location leaves every other location unchanged |
-| `get_dead` | a dead pointer reads the default value |
+| `get_dead` | a dead pointer reads `dflt f`, what the field's codec reads out of all-zero words |
 | `getA_eq_get` | `getA`, the read that skips the liveness check, reads what `get` reads |
 | `alive_set` | writing a field does not change which objects are alive |
 | `raw_ne_zero` | a live pointer is not the default pointer |

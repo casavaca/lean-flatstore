@@ -93,8 +93,18 @@ class Schema (K : Type) where
   /-- Every field of a kind, so that `alloc` can initialize them all. -/
   fields : (k : K) → List (Field k)
   mem_fields : ∀ {k} (f : Field k), f ∈ fields k
-  /-- What a dead pointer reads. -/
-  dflt : {k : K} → (f : Field k) → Ty f
+
+namespace Schema
+
+/-- What a dead pointer reads: the value the field's codec decodes all-zero words to.
+
+A slot that was never used holds zeros, so this is what reading one *would* give, and it costs the
+schema nothing: `decN` is total, so every field type already has this value and none needs an
+`Inhabited` instance for it. -/
+@[inline] def dflt {K : Type} [Schema K] {k : K} (f : Field k) : Ty f :=
+  (codec f).decN fun _ => 0
+
+end Schema
 
 /-- The size classes `bytestore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
 most half again as wide as the one before, so a kind's slot is less than half again as wide as its

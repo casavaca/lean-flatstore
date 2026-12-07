@@ -82,10 +82,6 @@ instance : OwnSchema OKind where
     | .node, .label => inferInstance
     | .edge, .src => inferInstance
     | .edge, .dst => inferInstance
-  dflt {k} f := match k, f with
-    | .node, .label => 0
-    | .edge, .src => ⟨0⟩
-    | .edge, .dst => ⟨0⟩
   Own := OOwn
   target := OTarget
   oindex := oOIndex

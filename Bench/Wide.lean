@@ -57,9 +57,6 @@ instance : Schema K where
     | .small => [.a]
     | .wide => [.f0, .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .fa, .fb, .fc, .fd, .fe, .ff]
   mem_fields {k} f := by cases k <;> cases f <;> simp
-  dflt {k} f := match k, f with
-    | .small, _ => 0
-    | .wide, _ => 0
 
 @[noinline] def build (n : Nat) : Array (Ptr K.small) × Array (Ptr K.wide) × MemMap K := Id.run do
   let mut s : MemMap K := MemMap.empty

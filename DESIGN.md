@@ -197,7 +197,7 @@ empty : MemMap K
 alloc : MemMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × MemMap K
 free  : MemMap K → Ptr k → MemMap K
 alive : MemMap K → Ptr k → Bool
-get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead pointer reads the default
+get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead pointer reads `dflt f`
 getA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → alive s p → Ty f
 set   : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K   -- a dead pointer changes nothing
 ```
@@ -215,8 +215,9 @@ length is in the type and a schema's `cls k` is a `Fin 32`, so a class's table i
 `cls k` as it stands and the access is `lean_array_fget`: no bounds compare and no panic branch, and
 no law has a hypothesis about how many tables there are. A class number carrying its own bound is
 also what lets one statement of "`k` and `k'` are in one class" serve both the table index and the
-address arithmetic, with no conversion between a bounded and an unbounded form. A write takes the table out of the vector
-first (`Vector.swapAt`), so the memories inside it are not shared and the write is in place.
+address arithmetic, with no conversion between a bounded and an unbounded form. A write takes the
+table out of the vector first (`Vector.swapAt`), so the memories inside it are not shared and the
+write is in place.
 
 ### Laws
 
@@ -224,7 +225,7 @@ first (`Vector.swapAt`), so the memories inside it are not shared and the write 
 |---|---|
 | `get_set_self` | `alive s p → get (set s p f v) p f = v` |
 | `get_set_other`, `get_set_field` | writing one location leaves every other location unchanged |
-| `get_dead` | `alive s p = false → get s p f = default` |
+| `get_dead` | `alive s p = false → get s p f = dflt f` |
 | `getA_eq_get` | `getA s p f h = get s p f` |
 | `alive_set` | `set` does not change which pointers are alive |
 | `alloc_fresh` | the new pointer was dead and is alive with the given fields; every other pointer keeps its liveness and its fields |

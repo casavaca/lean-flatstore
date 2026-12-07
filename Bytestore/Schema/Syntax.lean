@@ -137,7 +137,6 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
           cases k <;> cases f <;> cases g <;> first | exact absurd rfl h | decide
         fields := fun k => match k with $fieldsArms:matchAlt*
         mem_fields {k} f := by cases k <;> cases f <;> simp
-        dflt {k} f := by cases k <;> cases f <;> exact default
         Own := $ownId
         target := $tgtId
         oindex := $oidxId
@@ -165,8 +164,7 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
       index_disj {k f g} h := by
         cases k <;> cases f <;> cases g <;> first | exact absurd rfl h | decide
       fields := fun k => match k with $fieldsArms:matchAlt*
-      mem_fields {k} f := by cases k <;> cases f <;> simp
-      dflt {k} f := by cases k <;> cases f <;> exact default))
+      mem_fields {k} f := by cases k <;> cases f <;> simp))
 
 /-- The local names a destructured representation binds for class group `j`. -/
 private def clsLocalNames (j : Nat) : Name × Name × Name × Name :=
@@ -306,7 +304,8 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
           _root_.Bytestore.MemPrim.MemMap.get_set_self s p $fieldPat v h))
       elabCommand (← `(command|
         theorem $deadName (s : $storeId) (p : $ptrId) (h : $aliveId s p = false) :
-            $getId s p = default :=
+            $getId s p =
+              (_root_.Bytestore.Schema.dflt (k := $kindId) $fieldPat : $tyStx) :=
           _root_.Bytestore.MemPrim.MemMap.get_dead s p $fieldPat h))
       elabCommand (← `(command|
         theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :

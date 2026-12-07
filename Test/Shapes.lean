@@ -96,13 +96,6 @@ instance : Schema Shape where
     cases k <;> cases f <;> cases g <;> first | exact absurd rfl h | decide
   fields | .tiny => [.a] | .pair => [.xy, .tag] | .big => [.q, .next, .t]
   mem_fields {k} f := by cases k <;> cases f <;> simp
-  dflt {k} f := match k, f with
-    | .tiny, .a => 0
-    | .pair, .xy => ⟨0, 0⟩
-    | .pair, .tag => false
-    | .big, .q => ⟨0, 0, 0, 0⟩
-    | .big, .next => .nil
-    | .big, .t => .nil
 
 /-! ## The operations, over both stores -/
 

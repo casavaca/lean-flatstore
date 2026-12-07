@@ -24,7 +24,6 @@ instance : Schema K1 where
   fields | .a => [0, 1]
   mem_fields {k} f := by cases k; show f ∈ [(0 : Fin 2), 1]; match f with | 0 => simp | 1 => simp
   codec {k} f := match k, f with | .a, _ => inferInstance
-  dflt {k} f := match k, f with | .a, _ => (0 : UInt64)
 
 @[noinline] def build (n : Nat) (base : UInt64) : SlotMap K1 := Id.run do
   let mut s : SlotMap K1 := SlotMap.empty

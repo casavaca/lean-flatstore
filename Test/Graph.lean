@@ -76,12 +76,6 @@ instance : Schema Kind where
     | .edge, .src => inferInstance
     | .edge, .dst => inferInstance
     | .edge, .next => inferInstance
-  dflt {k} f := match k, f with
-    | .node, .label => 0
-    | .node, .firstEdge => .nil
-    | .edge, .src => ⟨0⟩
-    | .edge, .dst => ⟨0⟩
-    | .edge, .next => .nil
 
 /-! ## The operations, as a class
 
