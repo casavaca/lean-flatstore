@@ -60,7 +60,6 @@ instance : Schema Kind where
   -- multiply with an overflow check instead of a multiply by a constant. `slot_schema` emits the
   -- numbers the same way.
   cls | .node => 1 | .edge => 2
-  cls_lt k := by cases k <;> decide
   slotWidth | .node => 2 | .edge => 3
   slotWidth_lt k := by cases k <;> decide
   slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide

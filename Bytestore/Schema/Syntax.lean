@@ -126,7 +126,6 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
         kindIdx_lt k := by cases k <;> decide
         kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
         cls := fun k => match k with $clsArms:matchAlt*
-        cls_lt k := by cases k <;> decide
         slotWidth := fun k => match k with $widthArms:matchAlt*
         slotWidth_lt k := by cases k <;> decide
         slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
@@ -156,7 +155,6 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
       kindIdx_lt k := by cases k <;> decide
       kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
       cls := fun k => match k with $clsArms:matchAlt*
-      cls_lt k := by cases k <;> decide
       slotWidth := fun k => match k with $widthArms:matchAlt*
       slotWidth_lt k := by cases k <;> decide
       slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide

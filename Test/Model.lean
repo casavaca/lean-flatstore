@@ -254,7 +254,7 @@ generation, and return the model's number for it. The free list is taken apart w
       let g := next.read (cls k) * 32 + cls k
       let gen := genH (hdr.read g) + 1
       (mkRaw g gen, ⟨hdr.write g (mkHdr (kindIdx k) gen), fld,
-        next.write (cls k) (next.read (cls k) + 1), fl, inv_bump inv (cls_lt k) (kindIdx_lt k)⟩)
+        next.write (cls k) (next.read (cls k) + 1), fl, inv_bump inv (cls k).isLt (kindIdx_lt k)⟩)
     else
       let g := (ListMem.get fl (cls k)).head!
       let gen := genH (hdr.read g) + 1
@@ -459,10 +459,12 @@ theorem off_inj {r r' j j' : Nat} (hj : j < 2 ^ 16) (hj' : j' < 2 ^ 16)
 
 /-- The model's number of a pointer of class `c` is in class `c`. -/
 theorem gr_class {k : K} (p : Ptr k) : slotOf (gr p) % 32 = cls k := by
-  unfold gr; rw [slotOf_graw]; have := cls_lt k; omega
+  unfold gr; rw [slotOf_graw]; have : (cls k).val < 32 := (cls k).isLt; omega
 
-theorem gr_inj {k k' : K} {p : Ptr k} {q : Ptr k'} (h : gr p = gr q) : cls k = cls k' ∧ p.raw = q.raw :=
-  graw_inj (cls_lt k) (cls_lt k') h
+theorem gr_inj {k k' : K} {p : Ptr k} {q : Ptr k'} (h : gr p = gr q) :
+    cls k = cls k' ∧ p.raw = q.raw :=
+  match graw_inj (cls k).isLt (cls k').isLt h with
+  | ⟨hc, hr⟩ => ⟨Fin.ext hc, hr⟩
 
 @[simp] theorem hdr_initFields (m : Model K) (r : Nat) {k : K} (init : (f : Field k) → Ty f)
     (fs : List (Field k)) : (m.initFields r init fs).hdr = m.hdr := by
@@ -535,7 +537,7 @@ theorem claim_spec (m : Model K) (k : K) :
     (m.claim k).2.fld = m.fld ∧ slotOf (m.claim k).1 % 32 = cls k := by
   obtain ⟨hdr, fld, next, fl, I⟩ := m
   have hk := kindIdx_lt k
-  have hc := cls_lt k
+  have hc : (cls k).val < 32 := (cls k).isLt
   cases hcl : ListMem.get fl (cls k) with
   | cons g rest =>
     have hg := I.free_ok (cls k) g (by rw [hcl]; exact List.mem_cons_self)
@@ -857,7 +859,7 @@ theorem freed_alloc (m : Model K) (k : K) (init : (f : Field k) → Ty f) {r : N
   rw [hdr_initFields, next_initFields]
   obtain ⟨hdr, fld, next, fl, I⟩ := m
   have hk := kindIdx_lt k
-  have hc := cls_lt k
+  have hc : (cls k).val < 32 := (cls k).isLt
   cases hcl : ListMem.get fl (cls k) with
   | cons g rest =>
     simp only [claim, hcl, List.head!, List.tail, reduceCtorEq, dite_false] at h ⊢

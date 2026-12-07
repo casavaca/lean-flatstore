@@ -76,7 +76,6 @@ instance : Schema Shape where
   kindIdx_lt k := by cases k <;> decide
   kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
   cls | .tiny => 0 | .pair => 2 | .big => 4
-  cls_lt k := by cases k <;> decide
   slotWidth
     | .tiny => 1
     | .pair => 3

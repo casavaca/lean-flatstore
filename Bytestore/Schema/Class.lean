@@ -61,6 +61,10 @@ instance (priority := low) {α : Type} {n : Nat} [Codec α n] : FieldCodec α wh
     simp only [Nat.toUInt64_eq, UInt64.toNat_ofNat']
     exact (Nat.mod_mod_of_dvd _ (by decide)).symm
 
+/-- How many size classes there are. A class number is a `Fin numCls`, so it indexes a store's
+tables with no bounds check and no law needs a hypothesis about it. -/
+abbrev numCls : Nat := 32
+
 class Schema (K : Type) where
   Field : K → Type
   Ty : {k : K} → Field k → Type
@@ -70,9 +74,9 @@ class Schema (K : Type) where
   kindIdx_lt : ∀ k, kindIdx k < 2 ^ 31
   kindIdx_inj : ∀ {k k' : K}, kindIdx k = kindIdx k' → k = k'
   /-- The size class of a kind: objects of kinds in one class share a table of slots, and with it
-  the slot numbers and the free list. -/
-  cls : K → Nat
-  cls_lt : ∀ k, cls k < 32
+  the slot numbers and the free list. It is a `Fin numCls`, so it is a store's table index as it
+  stands. -/
+  cls : K → Fin numCls
   /-- The number of field words in a slot of a kind's class: the kind's fields fit in it. -/
   slotWidth : K → Nat
   slotWidth_lt : ∀ k, slotWidth k < 2 ^ 16
@@ -95,8 +99,8 @@ class Schema (K : Type) where
 /-- The size classes `bytestore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
 most half again as wide as the one before, so a kind's slot is less than half again as wide as its
 fields. `classOf n` is the class for a kind of `n` words and `classWidth c` the width of class `c`;
-a schema written by hand, or generated, takes `cls k := classOf n` and
-`slotWidth k := classWidth (classOf n)`. -/
+a schema written by hand, or generated, writes the numbers these give for each kind — `classOf n`
+as the `Fin numCls` numeral `cls k` and `classWidth (classOf n)` as `slotWidth k`. -/
 def classWidth (c : Nat) : Nat :=
   if c < 3 then c + 1 else if c % 2 = 1 then 2 ^ ((c + 1) / 2) else 3 * 2 ^ (c / 2 - 1)
 

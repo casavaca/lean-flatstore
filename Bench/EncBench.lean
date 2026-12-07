@@ -12,7 +12,6 @@ instance : Schema K1 where
   kindIdx_lt _ := by decide
   kindIdx_inj {k k'} _ := by cases k <;> cases k' <;> rfl
   cls _ := 1
-  cls_lt _ := by decide
   slotWidth _ := 2
   slotWidth_lt _ := by decide
   slotWidth_cls _ := rfl

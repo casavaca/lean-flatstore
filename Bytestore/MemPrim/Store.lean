@@ -32,24 +32,6 @@ def Table.empty : Table := ⟨Mem.empty, Mem.empty, 0, 0⟩
 
 instance : Inhabited Table := ⟨Table.empty⟩
 
-/-- How many size classes there are, as `Schema.cls` numbers them. -/
-def numCls : Nat := 32
-
-/-- The size class of `k` as an index into a store's tables. Every schema proves `cls k < 32`
-(`Schema.cls_lt`), so the index carries its own bound and a table access needs neither a bounds
-check at run time nor a hypothesis in a statement. -/
-@[inline] def clsIdx (k : K) : Fin numCls := ⟨cls k, cls_lt k⟩
-
-/-- Two kinds in one class have the same index, and conversely. -/
-theorem clsIdx_of_cls {k k' : K} (h : cls k = cls k') : clsIdx k = clsIdx k' := Fin.ext h
-
-theorem cls_of_clsIdx {k k' : K} (h : clsIdx k = clsIdx k') : cls k = cls k' :=
-  congrArg Fin.val h
-
-/-- `Schema.slotWidth_cls` on indices: one class, one slot width. -/
-theorem slotWidth_clsIdx {k k' : K} (h : clsIdx k = clsIdx k') : slotWidth k = slotWidth k' :=
-  slotWidth_cls (cls_of_clsIdx h)
-
 /-- A slot map: one table per size class. The number of tables is in the type, so reading a class's
 table is an array read with no bounds check and no panic branch. -/
 structure Store (K : Type) [Schema K] where
@@ -105,7 +87,7 @@ theorem aliveRaw_eq (t : Table) (kd r : Nat) :
 
 /-- Whether `p` points at a live object. -/
 @[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
-  aliveRaw (st.tab (clsIdx k)) (kindIdx k) p.raw
+  aliveRaw (st.tab (cls k)) (kindIdx k) p.raw
 
 /-- The address of the first word of the slot of `r` in a table of slot width `w`.
 
@@ -158,12 +140,12 @@ theorem valAt_eq (t : Table) (base : Nat) {k : K} (f : Field k) :
 
 /-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
 @[inline] def Store.get (st : Store K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if st.alive p then valAt (st.tab (clsIdx k)) (slotBase (slotWidth k) p.raw) f
+  if st.alive p then valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
   else dflt f
 
 theorem Store.get_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) :
     st.get p f =
-      if st.alive p then (codec f).decN (readF (st.tab (clsIdx k)) (slotBase (slotWidth k) p.raw) f)
+      if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
       else dflt f := by
   unfold Store.get
   rw [valAt_eq]
@@ -171,10 +153,10 @@ theorem Store.get_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) :
 /-- `get` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (_h : st.alive p) : Ty f :=
-  valAt (st.tab (clsIdx k)) (slotBase (slotWidth k) p.raw) f
+  valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
 
 theorem Store.getA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
-    st.getA p f h = (codec f).decN (readF (st.tab (clsIdx k)) (slotBase (slotWidth k) p.raw) f) := by
+    st.getA p f h = (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f) := by
   unfold Store.getA
   rw [valAt_eq]
 
@@ -229,7 +211,7 @@ theorem fit_of_index {base w : Nat} {k : K} (f : Field k) (hw : slotWidth k ≤ 
 /-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
 @[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=
   if st.alive p then
-    st.modifyTab (clsIdx k) fun t =>
+    st.modifyTab (cls k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
         ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
@@ -322,13 +304,13 @@ not rebuilt once per field. -/
   match st with
   | ⟨tabs⟩ =>
     -- The table is taken out of the vector before it is written, so nothing is shared.
-    match tabs.swapAt (clsIdx k).val Table.empty (clsIdx k).isLt with
+    match tabs.swapAt (cls k).val Table.empty (cls k).isLt with
     | (t, tabs) =>
       match claim t (kindIdx k) with
       | (r, ⟨hdr, fld, next, head⟩) =>
-        (⟨r⟩, ⟨tabs.set (clsIdx k).val
+        (⟨r⟩, ⟨tabs.set (cls k).val
           ⟨hdr, initFields (K := K) fld (slotBase (slotWidth k) r) init (fields k),
-            next, head⟩ (clsIdx k).isLt⟩)
+            next, head⟩ (cls k).isLt⟩)
 
 /-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
 at its last generation is retired instead and stays off the list. -/
@@ -341,7 +323,7 @@ at its last generation is retired instead and stays off the list. -/
 
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
 @[inline] def Store.free (st : Store K) {k : K} (p : Ptr k) : Store K :=
-  if st.alive p then st.modifyTab (clsIdx k) (freeAt · p.raw) else st
+  if st.alive p then st.modifyTab (cls k) (freeAt · p.raw) else st
 
 end MemPrim
 end Bytestore

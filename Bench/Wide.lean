@@ -42,7 +42,6 @@ instance : Schema K where
   kindIdx_lt k := by cases k <;> decide
   kindIdx_inj {k k'} h := by cases k <;> cases k' <;> simp_all
   cls | .small => 0 | .wide => 7
-  cls_lt k := by cases k <;> decide
   slotWidth | .small => 1 | .wide => 16
   slotWidth_lt k := by cases k <;> decide
   slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide

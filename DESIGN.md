@@ -211,9 +211,11 @@ through anything.
 
 Underneath, a `Store K` is a `Vector Table 32`, one table per size class, and a `Table` is two
 memories — the headers and the fields — the next never-used slot, and the free list's head. The
-length is in the type and every schema proves `cls k < 32`, so a class's table is reached through
-`clsIdx k : Fin 32` and the access is `lean_array_fget`: no bounds compare and no panic branch, and
-no law has a hypothesis about how many tables there are. A write takes the table out of the vector
+length is in the type and a schema's `cls k` is a `Fin 32`, so a class's table is reached through
+`cls k` as it stands and the access is `lean_array_fget`: no bounds compare and no panic branch, and
+no law has a hypothesis about how many tables there are. A class number carrying its own bound is
+also what lets one statement of "`k` and `k'` are in one class" serve both the table index and the
+address arithmetic, with no conversion between a bounded and an unbounded form. A write takes the table out of the vector
 first (`Vector.swapAt`), so the memories inside it are not shared and the write is in place.
 
 ### Laws
@@ -257,7 +259,7 @@ below free of one.
 A schema may mark pointer fields as **own fields**. `OwnMap K` is the slot map with them, and keeps
 one more word per slot: a back-pointer to the own field that owns the object in it. Each class gets
 a third memory for those words, in a `Vector Mem 32` beside the tables — reached through the same
-`clsIdx k : Fin 32`, so a back-pointer access is one `lean_array_fget` and no law has a hypothesis
+`cls k : Fin 32`, so a back-pointer access is one `lean_array_fget` and no law has a hypothesis
 about how many of those memories there are.
 
 The back-pointer is not the owning field's word index alone but `oaddr * 32 + cls`, plus one, with
