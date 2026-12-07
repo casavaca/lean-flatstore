@@ -17,6 +17,25 @@ On this memory FlatStore implements:
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
   benchmark it takes 30% less time than `Std.HashMap`.
 
+## Using it
+
+Add FlatStore to your project's `lakefile.lean`:
+
+```lean
+require flatstore from git "https://github.com/casavaca/lean-flatstore" @ "main"
+```
+
+or to `lakefile.toml`:
+
+```toml
+[[require]]
+name = "flatstore"
+git = "https://github.com/casavaca/lean-flatstore"
+rev = "main"
+```
+
+Then `import FlatStore`. Use the Lean version in this repository's `lean-toolchain`.
+
 ## What is trusted
 
 Only Lean. The library is ordinary Lean code, with no `unsafe`, `implemented_by`, `extern` or C:
@@ -45,3 +64,7 @@ lake build
 - [`docs/slotmap/README.md`](docs/slotmap/README.md) — the slot map: an example and its performance
 - [`docs/slotmap/design.md`](docs/slotmap/design.md) — schemas, handles, operations, theorems, ownership, limits
 - [`docs/slotmap/benchmarks.md`](docs/slotmap/benchmarks.md) — how the benchmarks run and what they show
+
+## License
+
+Apache 2.0; see [`LICENSE`](LICENSE).
