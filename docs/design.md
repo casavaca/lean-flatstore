@@ -85,7 +85,7 @@ A field takes a fixed number of words, fixed where the schema is written. `Codec
 `α` fits in `n` words and proves the round trip, which makes it lossless: a type with more values
 than `n` words hold has no codec, so a field of such a type is rejected where it is declared, with
 a message that names the type. The library has codecs for `UInt8/16/32/64` and `Bool`, each one
-word, and its own for `Ptr k` and `PtrN k`, a pointer that may be absent. `n` belongs to the
+word, and its own for `Ptr k` and `Ptr? k`, a pointer that may be absent. `n` belongs to the
 instance, so `get` and `set` of a field touch exactly its `n` words and a one-word field is one
 load or one store.
 
@@ -131,7 +131,7 @@ runs the ring workload at `n` and `2n` and fails if any variant's time grows thr
 
 ```
 FlatStore/Codec.lean          Codec and the instances for the scalar types
-FlatStore/Schema/Class.lean   Schema, OwnSchema, Ptr and PtrN
+FlatStore/Schema/Class.lean   Schema, OwnSchema, Ptr and Ptr?
 FlatStore/Schema/Macro.lean   a field's width, and how a slot is laid out
 FlatStore/Schema/Syntax.lean  the slot_schema command: the schema, the stores, the accessors
 FlatStore/MemPrim/Mem.lean    the memory: five primitives and their laws
@@ -142,6 +142,7 @@ FlatStore/MemPrim/Own.lean    ownership: the operations, the invariant, OwnMap a
 Test/Model.lean               the slot map written again, independently: what difftest compares to
 Test/OwnModel.lean            the same for ownership
 Test/Macro.lean               the graph schema written with slot_schema, plain and owning
+Test/MacroErrors.lean         every schema slot_schema refuses, and the message it gives
 Test/Graph.lean               the same schema written by hand, a client proof, and the workload
 Test/OwnGraph.lean            the same graph with the edge list owned, and a pass that deletes an edge
 Test/DiffTest.lean            the differential test

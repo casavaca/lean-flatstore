@@ -58,8 +58,8 @@ abbrev STy : {k : Shape} → SField k → Type
   | .pair, .xy => Pair
   | .pair, .tag => Bool
   | .big, .q => Quad
-  | .big, .next => PtrN Shape.big
-  | .big, .t => PtrN Shape.tiny
+  | .big, .next => Ptr? Shape.big
+  | .big, .t => Ptr? Shape.tiny
 
 abbrev sIndex : {k : Shape} → SField k → Nat
   | .tiny, .a => 0

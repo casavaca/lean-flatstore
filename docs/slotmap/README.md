@@ -13,31 +13,40 @@ your code holds the only reference to the store, Lean changes it in place rather
 A graph with two kinds of object, nodes and edges:
 
 ```lean
-slot_schema GKind where
-  | node => label : UInt32, firstEdge : PtrN GKind.edge
-  | edge => src : Ptr GKind.node, dst : Ptr GKind.node, next : PtrN GKind.edge
+slot_schema Graph where
+  node where
+    label : UInt32
+    firstEdge : Ptr? edge
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : Ptr? edge
 ```
 
-A node has a `UInt32` label and the first edge of its edge list; an edge has the two nodes it joins
-and the next edge in the list. `Ptr k` is a handle to an object of kind `k`, and `PtrN k` one that
-may be empty (`.nil`). From these three lines `slot_schema` generates, for each kind, a function
-that creates an object (`GKind.node.new`), a getter and a setter per field (`GKind.node.label`,
-`GKind.node.setFirstEdge`, …), and a theorem per law. Using them:
+`Graph` is a name you choose; under it comes one indented block per kind of object, and under each
+kind one line per field. A node has a `UInt32` label and the first edge of its edge list; an edge
+has the two nodes it joins and the next edge in the list. `Ptr node` is a handle to an object of
+the kind `node`, written with the kind's bare name, and `Ptr? node` one that may be empty (`.nil`).
+
+From this `slot_schema` generates the kinds (`Graph.Kind.node`), the store (`Graph.Store`), a
+handle type per kind (`Graph.Node`), and for each kind a function that creates an object
+(`Graph.node.new`), a getter and a setter per field (`Graph.node.label`,
+`Graph.node.setFirstEdge`, …), and a theorem per law. Using them:
 
 ```lean
 -- two nodes labelled 1 and 2, an edge from the first to the second,
 -- and the label of the node at the far end of that edge: 2
 def ring3Label : UInt32 :=
-  let (a, s) := GKind.node.new GKind.Store.empty 1 .nil   -- a node with label 1, no edges
-  let (b, s) := GKind.node.new s 2 .nil                   -- a node with label 2
-  let (e, s) := GKind.edge.new s a b .nil                 -- an edge a → b
-  let s := GKind.node.setFirstEdge s a (.of e)            -- hang it on a's edge list
-  GKind.node.label s (GKind.edge.dst s e)                 -- follow the edge, read the label
+  let (a, s) := Graph.node.new Graph.Store.empty 1 .nil   -- a node with label 1, no edges
+  let (b, s) := Graph.node.new s 2 .nil                   -- a node with label 2
+  let (e, s) := Graph.edge.new s a b .nil                 -- an edge a → b
+  let s := Graph.node.setFirstEdge s a (.of e)            -- hang it on a's edge list
+  Graph.node.label s (Graph.edge.dst s e)                 -- follow the edge, read the label
 
 -- one of the generated theorems: a value written to a live node's label reads back
-example (s : GKind.Store) (p : GKind.Node) (v : UInt32) (h : GKind.node.alive s p) :
-    GKind.node.label (GKind.node.setLabel s p v) p = v :=
-  GKind.node.label_set_self s p v h
+example (s : Graph.Store) (p : Graph.Node) (v : UInt32) (h : Graph.node.alive s p) :
+    Graph.node.label (Graph.node.setLabel s p v) p = v :=
+  Graph.node.label_set_self s p v h
 ```
 
 The example is `Test/Macro.lean` in the repository. Fields that own what they point at, the full list of theorems

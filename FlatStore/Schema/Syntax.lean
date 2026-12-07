@@ -4,13 +4,29 @@ import FlatStore.Schema.Macro
 # The `slot_schema` command
 
 ```lean
-slot_schema Kind where
-  | node => label : UInt32, firstEdge : PtrN Kind.edge
-  | edge => src : Ptr Kind.node, dst : Ptr Kind.node, next : PtrN Kind.edge
+slot_schema Graph where
+  node where
+    label : UInt32
+    firstEdge : Ptr? edge
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : Ptr? edge
 ```
 
-The kinds, the field types, the `Schema` instance with its proofs, and the typed accessors are
-generated. What each name is, and how a field's width is found, is in `Macro.lean`.
+A schema is a name of the user's choosing and, under it, one indented block per kind. The kinds,
+the field types, the `Schema` instance with its proofs, and the typed accessors are generated
+under that name: the kinds are `Graph.Kind`, the store is `Graph.Store`, a node's pointer type is
+`Graph.Node` and its accessors are `Graph.node.*`. What each name is, and how a field's width is
+found, is in `Macro.lean`.
+
+A field's type says what the slot word holds:
+
+* `label : UInt32` — a value of a type with a `Codec`.
+* `src : Ptr node` — a pointer to another object of this schema, written with the kind's bare
+  name; `Ptr? node` for one that may be empty.
+* `next : edge?` — an own field: the slot word holds a child of kind `edge`, or nothing, and owns
+  what it holds.
 
 The command elaborates in three passes, because each needs what the one before it declared: the
 kinds, then the field types (whose types may mention the kinds), then the instance and the
@@ -20,31 +36,37 @@ accessors (which need the widths, and so the field types' codecs).
 namespace FlatStore
 open Lean Meta Elab Command Term FlatStore.Macro
 
-/-- One field: `label : UInt32`, or `own firstEdge : edge` for a field that owns what it holds.
-An own field is one word, a pointer to an object of the kind named after the colon. -/
-syntax slotField := (&"own ")? ident " : " term
+/-- One field: `label : UInt32`, `src : Ptr node`, or `next : edge?` for a field that owns what
+it holds. An own field is one word, a pointer to an object of the kind named before the `?`. -/
+syntax slotField := ppLine ident " : " term
 
-/-- One kind: `| node => label : UInt32, firstEdge : PtrN Kind.edge`. -/
-syntax slotKind := "| " ident " => " sepBy(slotField, ", ")
+/-- One kind: its name, then its fields, one per line, indented under it. -/
+syntax slotKind := ppLine ident " where " many1Indent(slotField)
 
 /-- A schema: the kinds and their fields. -/
-syntax (name := slotSchema) "slot_schema " ident " where " withPosition((ppLine colGe slotKind)*) :
-  command
+syntax (name := slotSchema) "slot_schema " ident " where " many1Indent(slotKind) : command
 
-/-- The own-field type of a kind: `Kind.node` becomes `Kind.NodeOwn`. -/
+/-- The type of the kinds of a schema: `Graph` becomes `Graph.Kind`. -/
+private def kindTypeName (schema : Name) : Name := Name.str schema "Kind"
+
+/-- A kind as a constructor: `node` of schema `Graph` becomes `Graph.Kind.node`. -/
+private def kindCtorName (schema kind : Name) : Name :=
+  Name.str (kindTypeName schema) kind.getString!
+
+/-- The own-field type of a kind: `node` of schema `Graph` becomes `Graph.NodeOwn`. -/
 private def ownTypeName (schema kind : Name) : Name :=
   Name.str schema ((kind.getString!.capitalize) ++ "Own")
 
-/-- The field type of a kind: `Kind.node` becomes `Kind.NodeField`. -/
+/-- The field type of a kind: `node` of schema `Graph` becomes `Graph.NodeField`. -/
 private def fieldTypeName (schema kind : Name) : Name :=
   Name.str schema ((kind.getString!.capitalize) ++ "Field")
 
-/-- The namespace a kind's accessors live in: `Kind.node`. -/
+/-- The namespace a kind's accessors live in: `Graph.node`. -/
 private def kindNamespace (schema kind : Name) : Name := Name.str schema kind.getString!
 
-/-- The name of a kind's pointer type: `Kind.node` becomes `Kind.Node`. Capitalised and outside
-the kind's own namespace, so that a field type written `Ptr Kind.node` still resolves to
-`FlatStore.Ptr` inside the generated declarations. -/
+/-- The name of a kind's pointer type: `node` of schema `Graph` becomes `Graph.Node`. Capitalised,
+and apart from the constructor `Graph.Kind.node`, so that a field type written `Ptr node` still
+resolves to `FlatStore.Ptr` inside the generated declarations. -/
 private def ptrTypeName (schema kind : Name) : Name :=
   Name.str schema kind.getString!.capitalize
 
@@ -55,6 +77,69 @@ private def setterName (field : Name) : Name :=
 /-- `modifyLabel` from `label`. -/
 private def modifierName (field : Name) : Name :=
   Name.mkSimple ("modify" ++ field.getString!.capitalize)
+
+/-- The kinds of a schema, as the error messages name them. -/
+private def kindList (kinds : Array Name) : MessageData :=
+  MessageData.joinSep (kinds.toList.map fun k => m!"`{k}`") ", "
+
+/-- Is this ident a bare name, written with no namespace? Those are the ones a schema's kinds are
+written as. -/
+private def bareName? (stx : Syntax) : Option Name :=
+  match stx with
+  | .ident _ _ (.str .anonymous s) _ => some (Name.mkSimple s)
+  | _ => none
+
+/-- The kind names in a field's type, qualified: `Ptr node` becomes `Ptr Graph.Kind.node`.
+
+The argument of `Ptr` and of `Ptr?` is a kind of this schema, written bare, so a bare name there
+that is not a kind is reported with the kinds there are. A qualified name is left alone, which is
+what lets a field point into a schema declared elsewhere. -/
+private partial def qualifyKinds (schema : Name) (kinds : Array Name) (stx : Syntax) :
+    CommandElabM Syntax := do
+  match stx with
+  | .node info k args =>
+    if k == ``Lean.Parser.Term.app && args.size == 2 then
+      let f := args[0]!
+      if f.isIdent && f.getId.isStr &&
+          (f.getId.getString! == "Ptr" || f.getId.getString! == "Ptr?") then
+        let args' ← args[1]!.getArgs.mapM fun a => do
+          match bareName? a with
+          | none => pure a
+          | some n =>
+            if kinds.contains n then
+              pure (mkIdentFrom a (kindCtorName schema n))
+            else
+              withRef a <| throwError "`{n}` is not a kind of the schema `{schema}`, whose kinds \
+                are {kindList kinds}.\n\n\
+                A pointer field names the kind it points at by its bare name, as in `Ptr node`."
+        return .node info k #[f, mkNullNode args']
+    return .node info k (← args.mapM (qualifyKinds schema kinds))
+  | s => return s
+
+/-- What a field's type says. -/
+private inductive FieldForm where
+  /-- `label : UInt32`, `src : Ptr node`: a value stored in the slot, with the kinds it names
+  qualified. -/
+  | data (ty : Term)
+  /-- `next : edge?`: a word that owns an object of the named kind, or is empty. -/
+  | own (target : Name)
+
+/-- Which of the two a field's type is. A bare kind name with a `?` after it is an own field; a
+bare kind name without one would be an own field that is never empty, which is not supported yet;
+anything else is a value, and the kinds its type names are qualified. -/
+private def classifyField (schema : Name) (kinds : Array Name) (fieldName : Ident) (ty : Term) :
+    CommandElabM FieldForm := do
+  if let some n := bareName? ty then
+    let s := n.getString!
+    if s.endsWith "?" then
+      let stem := Name.mkSimple (String.ofList s.toList.dropLast)
+      if kinds.contains stem then return .own stem
+    else if kinds.contains n then
+      withRef ty <| throwError "`{fieldName.getId} : {n}` would own a `{n}` that is always \
+        there, which is not supported yet.\n\n\
+        An owned field may be empty, so write `{fieldName.getId} : {n}?`. For a reference that \
+        does not own what it points at, write `{fieldName.getId} : Ptr {n}`."
+  return .data ⟨← qualifyKinds schema kinds ty⟩
 
 /-- What a kind's `new` passes to `allocW`: a straight line of writes, one `writeField` per field
 at a literal offset, and the proof that it writes what `alloc`'s run over `fields k` writes.
@@ -82,21 +167,21 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec)
 
 /-- The `Schema` instance: the field types, the types of the fields, the kind numbers, the
 classes and the widths, the indices and the field lists, with every proof by cases. -/
-private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Array Ident)
+private def elabSchemaInstance (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
     (specs : Array KindSpec) : CommandElabM Unit := do
   let schema := schemaId.getId
   -- `Field`: one arm per kind.
-  let fieldArms ← (kindIdents.zip fieldTypeIds).mapM fun (k, ft) =>
-    `(Lean.Parser.Term.matchAltExpr| | $(mkIdent (schema ++ k.getId)):ident => $ft)
+  let fieldArms ← (specs.zip fieldTypeIds).mapM fun (spec, ft) =>
+    `(Lean.Parser.Term.matchAltExpr| | $(mkIdent (kindCtorName schema spec.name)):ident => $ft)
   let fieldId := mkIdent (schema ++ `Field)
   elabCommand (← `(command|
-    abbrev $fieldId : $schemaId → Type := fun k => match k with $fieldArms:matchAlt*))
+    abbrev $fieldId : $kindTypeId → Type := fun k => match k with $fieldArms:matchAlt*))
   -- `Ty`, `index`: one arm per kind and field.
   let mut tyArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   let mut idxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for (spec, ft) in specs.zip fieldTypeIds do
     for f in spec.fields do
-      let kindPat := mkIdent (schema ++ spec.name)
+      let kindPat := mkIdent (kindCtorName schema spec.name)
       let fieldPat := mkIdent (ft.getId ++ f.name)
       let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
       let idxStx := Syntax.mkNumLit (toString f.index)
@@ -107,17 +192,17 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
   let tyId := mkIdent (schema ++ `Ty)
   let idxId := mkIdent (schema ++ `index)
   elabCommand (← `(command|
-    abbrev $tyId : {k : $schemaId} → $fieldId k → Type := fun {k} f => match k, f with
+    abbrev $tyId : {k : $kindTypeId} → $fieldId k → Type := fun {k} f => match k, f with
       $tyArms:matchAlt*))
   elabCommand (← `(command|
-    abbrev $idxId : {k : $schemaId} → $fieldId k → Nat := fun {k} f => match k, f with
+    abbrev $idxId : {k : $kindTypeId} → $fieldId k → Nat := fun {k} f => match k, f with
       $idxArms:matchAlt*))
   -- The kind numbers, the classes and the widths.
   let mut kindIdxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   let mut clsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   let mut widthArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for (spec, i) in specs.toList.zipIdx do
-    let kindPat := mkIdent (schema ++ spec.name)
+    let kindPat := mkIdent (kindCtorName schema spec.name)
     let n := Syntax.mkNumLit (toString i)
     kindIdxArms := kindIdxArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => $n))
     -- The class and its width are worked out **here**, by calling the same functions the
@@ -135,7 +220,7 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
   -- The field list of each kind.
   let mut fieldsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for (spec, ft) in specs.zip fieldTypeIds do
-    let kindPat := mkIdent (schema ++ spec.name)
+    let kindPat := mkIdent (kindCtorName schema spec.name)
     let elems ← spec.fields.mapM fun f =>
       `(term| $(mkIdent (ft.getId ++ f.name)):ident)
     fieldsArms := fieldsArms.push (← `(Lean.Parser.Term.matchAltExpr|
@@ -147,7 +232,7 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
   let ownsId := mkIdent (schema ++ `ownsOf)
   if hasOwn then
     elabCommand (← `(command|
-      instance : OwnSchema $schemaId where
+      instance : OwnSchema $kindTypeId where
         Field := $fieldId
         Ty := $tyId
         kindIdx := fun k => match k with $kindIdxArms:matchAlt*
@@ -175,7 +260,7 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
         mem_owns {k} o := by cases k <;> cases o <;> simp))
     return
   elabCommand (← `(command|
-    instance : Schema $schemaId where
+    instance : Schema $kindTypeId where
       Field := $fieldId
       Ty := $tyId
       kindIdx := fun k => match k with $kindIdxArms:matchAlt*
@@ -197,25 +282,26 @@ private def elabSchemaInstance (schemaId : Ident) (kindIdents fieldTypeIds : Arr
 /-- The `OwnSchema` instance, when the schema declares own fields: the own-field type of each
 kind, the kind each field holds, the word it lives in, and the proofs. A kind with no own fields
 gets `Empty`, so every kind has the instance and `owns` is `[]` for those. -/
-private def elabOwnSchema (schemaId : Ident) (specs : Array KindSpec) : CommandElabM Unit := do
+private def elabOwnSchema (schemaId kindTypeId : Ident) (specs : Array KindSpec) :
+    CommandElabM Unit := do
   let schema := schemaId.getId
   let ownId := mkIdent (schema ++ `Own)
   -- `Own`: the own-field type of each kind, or `Empty`.
   let mut ownArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for spec in specs do
-    let kindPat := mkIdent (schema ++ spec.name)
+    let kindPat := mkIdent (kindCtorName schema spec.name)
     if spec.owns.isEmpty then
       ownArms := ownArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => Empty))
     else
       let oid := mkIdent (ownTypeName schema spec.name)
       ownArms := ownArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => $oid))
   elabCommand (← `(command|
-    abbrev $ownId : $schemaId → Type := fun k => match k with $ownArms:matchAlt*))
+    abbrev $ownId : $kindTypeId → Type := fun k => match k with $ownArms:matchAlt*))
   -- `target` and `oindex`: one arm per own field, and a vacuous arm for a kind with none.
   let mut tgtArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   let mut oidxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for spec in specs do
-    let kindPat := mkIdent (schema ++ spec.name)
+    let kindPat := mkIdent (kindCtorName schema spec.name)
     if spec.owns.isEmpty then
       tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
         | $kindPat:ident, o => nomatch o))
@@ -225,7 +311,7 @@ private def elabOwnSchema (schemaId : Ident) (specs : Array KindSpec) : CommandE
       let oid := ownTypeName schema spec.name
       for o in spec.owns do
         let ownPat := mkIdent (oid ++ o.name)
-        let tgt := mkIdent (schema ++ o.target)
+        let tgt := mkIdent (kindCtorName schema o.target)
         let idx := Syntax.mkNumLit (toString o.index)
         tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
           | $kindPat:ident, $ownPat:ident => $tgt))
@@ -234,22 +320,22 @@ private def elabOwnSchema (schemaId : Ident) (specs : Array KindSpec) : CommandE
   let tgtId := mkIdent (schema ++ `target)
   let oidxId := mkIdent (schema ++ `oindex)
   elabCommand (← `(command|
-    abbrev $tgtId : {k : $schemaId} → $ownId k → $schemaId := fun {k} o => match k, o with
+    abbrev $tgtId : {k : $kindTypeId} → $ownId k → $kindTypeId := fun {k} o => match k, o with
       $tgtArms:matchAlt*))
   elabCommand (← `(command|
-    abbrev $oidxId : {k : $schemaId} → $ownId k → Nat := fun {k} o => match k, o with
+    abbrev $oidxId : {k : $kindTypeId} → $ownId k → Nat := fun {k} o => match k, o with
       $oidxArms:matchAlt*))
   -- The own-field list of each kind.
   let mut ownsArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
   for spec in specs do
-    let kindPat := mkIdent (schema ++ spec.name)
+    let kindPat := mkIdent (kindCtorName schema spec.name)
     let oid := ownTypeName schema spec.name
     let elems ← spec.owns.mapM fun o => `(term| $(mkIdent (oid ++ o.name)):ident)
     ownsArms := ownsArms.push (← `(Lean.Parser.Term.matchAltExpr|
       | $kindPat:ident => [$elems,*]))
   let ownsId := mkIdent (schema ++ `ownsOf)
   elabCommand (← `(command|
-    abbrev $ownsId : (k : $schemaId) → List ($ownId k) := fun k => match k with
+    abbrev $ownsId : (k : $kindTypeId) → List ($ownId k) := fun k => match k with
       $ownsArms:matchAlt*))
 
 
@@ -261,18 +347,18 @@ store **is** `_root_.FlatStore.MemPrim.MemMap`, so its laws are the laws of `Spe
 related to anything. A kind and a field that are concrete constructors reduce the class, the slot
 width, the field index and the codec at compile time, so each access is one borrowed array get and
 a load. -/
-private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : Array KindSpec) :
-    CommandElabM Unit := do
+private def elabStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
+    (specs : Array KindSpec) : CommandElabM Unit := do
   let schema := schemaId.getId
   let storeId := mkIdent (schema ++ `Store)
   let tyId := mkIdent (schema ++ `Ty)
-  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.MemMap $schemaId))
+  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.MemMap $kindTypeId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
   elabCommand (← `(command|
     def $emptyId : $storeId := _root_.FlatStore.MemPrim.MemMap.empty))
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
-    let kindId := mkIdent (schema ++ spec.name)
+    let kindId := mkIdent (kindCtorName schema spec.name)
     let ptrId := mkIdent (ptrTypeName schema spec.name)
     elabCommand (← `(command| abbrev $ptrId := Ptr $kindId))
     let aliveId := mkIdent (ns ++ `alive)
@@ -405,7 +491,7 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
     let aliveId := mkIdent (ns ++ `alive)
     for (spec2, ft2) in specs.zip fieldTypeIds do
       if spec2.name == spec.name then continue
-      let kind2Id := mkIdent (schema ++ spec2.name)
+      let kind2Id := mkIdent (kindCtorName schema spec2.name)
       let lemName := mkIdent (ns ++ Name.mkSimple ("alive_alloc_" ++ spec2.name.getString!))
       elabCommand (← `(command|
         @[simp] theorem $lemName (s : $storeId) (p : $ptrId)
@@ -425,17 +511,17 @@ private def elabStore (schemaId : Ident) (fieldTypeIds : Array Ident) (specs : A
 
 As for the plain store, the generated store **is** `_root_.FlatStore.MemPrim.OwnMap`, so the laws and the live
 pointers are the ones proved in `Own.lean`. -/
-private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
+private def elabOwnStore (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
     (specs : Array KindSpec) : CommandElabM Unit := do
   let schema := schemaId.getId
   if specs.all (·.owns.isEmpty) then return
-  let storeId := mkIdent (schema ++ `OStore)
-  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.OwnMap $schemaId))
+  let storeId := mkIdent (schema ++ `OwnStore)
+  elabCommand (← `(command| abbrev $storeId := _root_.FlatStore.MemPrim.OwnMap $kindTypeId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
   elabCommand (← `(command| def $emptyId : $storeId := _root_.FlatStore.MemPrim.OwnMap.empty))
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
-    let kindId := mkIdent (schema ++ spec.name)
+    let kindId := mkIdent (kindCtorName schema spec.name)
     let ptrId := mkIdent (ptrTypeName schema spec.name)
     let oid := ownTypeName schema spec.name
     let aliveId := mkIdent (ns ++ `oalive)
@@ -480,22 +566,22 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
     -- The own fields: the child, the unchecked child, `put` and `take`.
     for o in spec.owns do
       let ownPat := mkIdent (oid ++ o.name)
-      let tgtKindId := mkIdent (schema ++ o.target)
+      let tgtKindId := mkIdent (kindCtorName schema o.target)
       let tgtPtrId := mkIdent (ptrTypeName schema o.target)
       let getId := mkIdent (ns ++ o.name)
       let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
       let putId := mkIdent (ns ++ Name.mkSimple ("put" ++ o.name.getString!.capitalize))
       let takeId := mkIdent (ns ++ Name.mkSimple ("take" ++ o.name.getString!.capitalize))
       elabCommand (← `(command|
-        @[inline] def $getId (s : $storeId) (p : $ptrId) : PtrN $tgtKindId := s.child p $ownPat))
+        @[inline] def $getId (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId := s.child p $ownPat))
       elabCommand (← `(command|
-        @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : PtrN $tgtKindId :=
+        @[inline] def $uId (s : $storeId) (p : $ptrId) (h : $aliveId s p) : Ptr? $tgtKindId :=
           s.childN ⟨p, h⟩ $ownPat))
       elabCommand (← `(command|
         @[inline] def $putId (s : $storeId) (p : $ptrId) (c : $tgtPtrId) : $storeId :=
           s.put p $ownPat c))
       elabCommand (← `(command|
-        @[inline] def $takeId (s : $storeId) (p : $ptrId) : PtrN $tgtKindId × $storeId :=
+        @[inline] def $takeId (s : $storeId) (p : $ptrId) : Ptr? $tgtKindId × $storeId :=
           s.take p $ownPat))
       pure ()
   -- A second pass for the laws: a kind's own field names another kind's operations, which the
@@ -507,7 +593,7 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
     let aliveId := mkIdent (ns ++ `oalive)
     for o in spec.owns do
       let ownPat := mkIdent (oid ++ o.name)
-      let tgtKindId := mkIdent (schema ++ o.target)
+      let tgtKindId := mkIdent (kindCtorName schema o.target)
       let tgtAliveId := mkIdent (kindNamespace schema o.target ++ `oalive)
       let uId := mkIdent (ns ++ Name.mkSimple (o.name.getString! ++ "U"))
       let aliveChildId := mkIdent (ns ++ Name.mkSimple ("alive_" ++ o.name.getString!))
@@ -534,70 +620,70 @@ private def elabOwnStore (schemaId : Ident) (fieldTypeIds : Array Ident)
 elab_rules : command
   | `(command| slot_schema $schemaId:ident where $kinds:slotKind*) => do
     let schema := schemaId.getId
-    -- Pass 1: the kinds.
-    let kindIdents := kinds.map fun k =>
+    let kindTypeId := mkIdent (kindTypeName schema)
+    -- Pass 0: the kind names, then what each field's type says. Both before anything is
+    -- declared, so that a schema that does not make sense declares nothing.
+    let mut kindIdents : Array Ident := #[]
+    let mut fieldStx : Array (Array (Ident × TSyntax `term)) := #[]
+    for k in kinds do
       match k with
-      | `(FlatStore.slotKind| | $name:ident => $_:slotField,*) => name
-      | _ => default
+      | `(FlatStore.slotKind| $name:ident where $flds:slotField*) =>
+        kindIdents := kindIdents.push name
+        let mut fs : Array (Ident × TSyntax `term) := #[]
+        for f in flds do
+          match f with
+          | `(FlatStore.slotField| $fname:ident : $ty:term) => fs := fs.push (fname, ty)
+          | _ => throwUnsupportedSyntax
+        fieldStx := fieldStx.push fs
+      | _ => throwUnsupportedSyntax
+    let kindNames := kindIdents.map (·.getId)
+    let forms ← fieldStx.mapM fun fs =>
+      fs.mapM fun (fname, ty) => do pure (fname, ← classifyField schema kindNames fname ty)
+    -- Pass 1: the kinds.
     let ctors ← kindIdents.mapM fun k => `(Lean.Parser.Command.ctor| | $k:ident)
     elabCommand (← `(command|
-      inductive $schemaId where $ctors:ctor* deriving DecidableEq, Repr))
+      inductive $kindTypeId where $ctors:ctor* deriving DecidableEq, Repr))
     -- Pass 2: one field type per kind.
     let mut fieldTypeIds : Array Ident := #[]
-    for k in kinds do
-      match k with
-      | `(FlatStore.slotKind| | $kindId:ident => $flds:slotField,*) =>
-        let ftName := fieldTypeName schema kindId.getId
-        let ftId := mkIdent ftName
-        fieldTypeIds := fieldTypeIds.push ftId
-        let mut fctors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
-        let mut octors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
-        for f in flds.getElems do
-          match f with
-          | `(FlatStore.slotField| own $name:ident : $_:term) =>
-            octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
-          | `(FlatStore.slotField| $name:ident : $_:term) =>
-            fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
-          | _ => throwUnsupportedSyntax
-        if fctors.isEmpty then
-          withRef kindId <| throwError "the kind `{kindId.getId}` has no data fields; a kind needs \
-            at least one field whose value is stored, so that its slot holds a word"
+    for (kindId, fs) in kindIdents.zip forms do
+      let ftId := mkIdent (fieldTypeName schema kindId.getId)
+      fieldTypeIds := fieldTypeIds.push ftId
+      let mut fctors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
+      let mut octors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
+      for (name, form) in fs do
+        match form with
+        | .own _ => octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
+        | .data _ => fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
+      if fctors.isEmpty then
+        withRef kindId <| throwError "the kind `{kindId.getId}` has no data fields; a kind needs \
+          at least one field whose value is stored, so that its slot holds a word"
+      elabCommand (← `(command|
+        inductive $ftId where $fctors:ctor* deriving DecidableEq, Repr))
+      -- The own fields of the kind, when it has any.
+      if !octors.isEmpty then
         elabCommand (← `(command|
-          inductive $ftId where $fctors:ctor* deriving DecidableEq, Repr))
-        -- The own fields of the kind, when it has any.
-        if !octors.isEmpty then
-          elabCommand (← `(command|
-            inductive $(mkIdent (ownTypeName schema kindId.getId)) where $octors:ctor*
-              deriving DecidableEq, Repr))
-      | _ => throwUnsupportedSyntax
+          inductive $(mkIdent (ownTypeName schema kindId.getId)) where $octors:ctor*
+            deriving DecidableEq, Repr))
     -- Pass 3: the widths, then the instance and the accessors.
     let mut kindSpecs : Array KindSpec := #[]
-    for k in kinds do
-      match k with
-      | `(FlatStore.slotKind| | $kindId:ident => $flds:slotField,*) =>
-        let mut raw : Array (Name × Expr × Nat) := #[]
-        let mut rawOwns : Array (Name × Name) := #[]
-        for f in flds.getElems do
-          match f with
-          | `(FlatStore.slotField| own $name:ident : $tgt:term) =>
-            match tgt with
-            | `(term| $t:ident) => rawOwns := rawOwns.push (name.getId, t.getId)
-            | _ => withRef tgt <| throwError "an own field holds a kind, written without a type: \
-                `own {name.getId} : <kind>`"
-          | `(FlatStore.slotField| $name:ident : $ty:term) =>
-            let (fname, words, type) ← liftTermElabM do
-              let type ← elabType ty
-              let type ← instantiateMVars type
-              let words ← fieldWidth ty name.getId type
-              pure (name.getId, words, type)
-            raw := raw.push (fname, type, words)
-          | _ => throwUnsupportedSyntax
-        let (fields, owns, size) := layout raw rawOwns
-        kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, size }
-      | _ => throwUnsupportedSyntax
-    if kindSpecs.any (!·.owns.isEmpty) then elabOwnSchema schemaId kindSpecs
-    elabSchemaInstance schemaId kindIdents fieldTypeIds kindSpecs
-    elabStore schemaId fieldTypeIds kindSpecs
-    elabOwnStore schemaId fieldTypeIds kindSpecs
+    for (kindId, fs) in kindIdents.zip forms do
+      let mut raw : Array (Name × Expr × Nat) := #[]
+      let mut rawOwns : Array (Name × Name) := #[]
+      for (name, form) in fs do
+        match form with
+        | .own target => rawOwns := rawOwns.push (name.getId, target)
+        | .data ty =>
+          let (words, type) ← liftTermElabM do
+            let type ← elabType ty
+            let type ← instantiateMVars type
+            let words ← fieldWidth ty name.getId type
+            pure (words, type)
+          raw := raw.push (name.getId, type, words)
+      let (fields, owns, size) := layout raw rawOwns
+      kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, size }
+    if kindSpecs.any (!·.owns.isEmpty) then elabOwnSchema schemaId kindTypeId kindSpecs
+    elabSchemaInstance schemaId kindTypeId fieldTypeIds kindSpecs
+    elabStore schemaId kindTypeId fieldTypeIds kindSpecs
+    elabOwnStore schemaId kindTypeId fieldTypeIds kindSpecs
 
 end FlatStore

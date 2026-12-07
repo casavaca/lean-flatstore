@@ -34,13 +34,13 @@ abbrev KField : Kind → Type
   | .node => NodeF
   | .edge => EdgeF
 
-/-- The type of each field. `PtrN` is a pointer that may be absent. -/
+/-- The type of each field. `Ptr?` is a pointer that may be absent. -/
 abbrev KTy : {k : Kind} → KField k → Type
   | .node, .label => UInt32
-  | .node, .firstEdge => PtrN Kind.edge
+  | .node, .firstEdge => Ptr? Kind.edge
   | .edge, .src => Node
   | .edge, .dst => Node
-  | .edge, .next => PtrN Kind.edge
+  | .edge, .next => Ptr? Kind.edge
 
 abbrev kIndex : {k : Kind} → KField k → Nat
   | .node, .label => 0
@@ -109,13 +109,13 @@ instance : Ops (Model Kind) where
 
 variable {S : Type} [Ops S]
 
-/-! Typed accessors, so that callers see `UInt32` and `PtrN` rather than `KTy f`. -/
+/-! Typed accessors, so that callers see `UInt32` and `Ptr?` rather than `KTy f`. -/
 
 @[inline] def label (s : S) (p : Node) : UInt32 := Ops.get s p NodeF.label
 @[inline] def setLabel (s : S) (p : Node) (v : UInt32) : S := Ops.set s p NodeF.label v
-@[inline] def firstEdge (s : S) (p : Node) : PtrN Kind.edge := Ops.get s p NodeF.firstEdge
+@[inline] def firstEdge (s : S) (p : Node) : Ptr? Kind.edge := Ops.get s p NodeF.firstEdge
 @[inline] def dst (s : S) (e : Edge) : Node := Ops.get s e EdgeF.dst
-@[inline] def nextEdge (s : S) (e : Edge) : PtrN Kind.edge := Ops.get s e EdgeF.next
+@[inline] def nextEdge (s : S) (e : Edge) : Ptr? Kind.edge := Ops.get s e EdgeF.next
 
 @[inline] def addNode (s : S) (label : UInt32) : Node × S :=
   Ops.alloc s Kind.node fun
@@ -135,7 +135,7 @@ variable {S : Type} [Ops S]
 def neighbors (s : S) (a : Node) (fuel : Nat) : List Node :=
   go (firstEdge s a) fuel []
 where
-  go (q : PtrN Kind.edge) : Nat → List Node → List Node
+  go (q : Ptr? Kind.edge) : Nat → List Node → List Node
     | 0, acc => acc.reverse
     | n + 1, acc =>
       match q.toOption with
@@ -147,7 +147,7 @@ reads and writes. -/
 def bumpLabels (s : S) (a : Node) (fuel : Nat) : S :=
   go s (firstEdge s a) fuel
 where
-  go (s : S) (q : PtrN Kind.edge) : Nat → S
+  go (s : S) (q : Ptr? Kind.edge) : Nat → S
     | 0 => s
     | n + 1 =>
       match q.toOption with
@@ -197,7 +197,7 @@ Nothing below mentions an implementation: it uses only `alloc_fresh`, `get_set_s
 -/
 
 theorem firstEdge_addEdge (s : MemMap Kind) (a b : Node) (ha : s.alive a) :
-    (addEdge s a b).2.get a NodeF.firstEdge = PtrN.of (addEdge s a b).1 ∧
+    (addEdge s a b).2.get a NodeF.firstEdge = Ptr?.of (addEdge s a b).1 ∧
     (addEdge s a b).2.get (addEdge s a b).1 EdgeF.dst = b := by
   simp only [addEdge, Ops.alloc, Ops.set, firstEdge, Ops.get]
   obtain ⟨-, -, hinit, hframe⟩ := s.alloc_fresh Kind.edge

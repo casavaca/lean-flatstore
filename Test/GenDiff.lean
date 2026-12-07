@@ -19,27 +19,32 @@ namespace GenDiff
 open FlatStore FlatStore.Schema
 
 slot_schema GK where
-  | node => label : UInt32, firstEdge : PtrN GK.edge
-  | edge => src : Ptr GK.node, dst : Ptr GK.node, next : PtrN GK.edge
+  node where
+    label : UInt32
+    firstEdge : Ptr? edge
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : Ptr? edge
 
 /-! ## The same operations on the model
 
 The model side is the generic `Model`, read through the same schema.
 -/
 
-abbrev M := Model GK
+abbrev M := Model GK.Kind
 
-def mLabel (m : M) (p : Ptr GK.node) : UInt32 := m.get p GK.NodeField.label
-def mSetLabel (m : M) (p : Ptr GK.node) (v : UInt32) : M := m.set p GK.NodeField.label v
-def mFirstEdge (m : M) (p : Ptr GK.node) : PtrN GK.edge := m.get p GK.NodeField.firstEdge
-def mSetFirstEdge (m : M) (p : Ptr GK.node) (v : PtrN GK.edge) : M :=
+def mLabel (m : M) (p : Ptr GK.Kind.node) : UInt32 := m.get p GK.NodeField.label
+def mSetLabel (m : M) (p : Ptr GK.Kind.node) (v : UInt32) : M := m.set p GK.NodeField.label v
+def mFirstEdge (m : M) (p : Ptr GK.Kind.node) : Ptr? GK.Kind.edge := m.get p GK.NodeField.firstEdge
+def mSetFirstEdge (m : M) (p : Ptr GK.Kind.node) (v : Ptr? GK.Kind.edge) : M :=
   m.set p GK.NodeField.firstEdge v
-def mDst (m : M) (p : Ptr GK.edge) : Ptr GK.node := m.get p GK.EdgeField.dst
-def mNext (m : M) (p : Ptr GK.edge) : PtrN GK.edge := m.get p GK.EdgeField.next
-def mNewNode (m : M) (lbl : UInt32) (fe : PtrN GK.edge) : Ptr GK.node × M :=
-  m.alloc GK.node fun | GK.NodeField.label => lbl | GK.NodeField.firstEdge => fe
-def mNewEdge (m : M) (a b : Ptr GK.node) (nx : PtrN GK.edge) : Ptr GK.edge × M :=
-  m.alloc GK.edge fun
+def mDst (m : M) (p : Ptr GK.Kind.edge) : Ptr GK.Kind.node := m.get p GK.EdgeField.dst
+def mNext (m : M) (p : Ptr GK.Kind.edge) : Ptr? GK.Kind.edge := m.get p GK.EdgeField.next
+def mNewNode (m : M) (lbl : UInt32) (fe : Ptr? GK.Kind.edge) : Ptr GK.Kind.node × M :=
+  m.alloc GK.Kind.node fun | GK.NodeField.label => lbl | GK.NodeField.firstEdge => fe
+def mNewEdge (m : M) (a b : Ptr GK.Kind.node) (nx : Ptr? GK.Kind.edge) : Ptr GK.Kind.edge × M :=
+  m.alloc GK.Kind.edge fun
     | GK.EdgeField.src => a | GK.EdgeField.dst => b | GK.EdgeField.next => nx
 
 def nextRand (x : UInt64) : UInt64 := x * 6364136223846793005 + 1442695040888963407
@@ -52,8 +57,8 @@ a pointer leads to — whether a field is empty, and the label of the node an ed
 is the same on both sides when the stores agree.
 -/
 def obsStore (s : GK.Store) (raw : Nat) : UInt64 :=
-  let n : Ptr GK.node := ⟨raw⟩
-  let e : Ptr GK.edge := ⟨raw⟩
+  let n : Ptr GK.Kind.node := ⟨raw⟩
+  let e : Ptr GK.Kind.edge := ⟨raw⟩
   let h := mix 17 (GK.node.label s n).toUInt64
   let h := mix h (if (GK.node.firstEdge s n).raw = 0 then 1 else 2)
   let h := mix h (GK.node.label s (GK.edge.src s e)).toUInt64
@@ -63,8 +68,8 @@ def obsStore (s : GK.Store) (raw : Nat) : UInt64 :=
   mix h (if GK.edge.alive s e then 2 else 0)
 
 def obsModel (m : M) (raw : Nat) : UInt64 :=
-  let n : Ptr GK.node := ⟨raw⟩
-  let e : Ptr GK.edge := ⟨raw⟩
+  let n : Ptr GK.Kind.node := ⟨raw⟩
+  let e : Ptr GK.Kind.edge := ⟨raw⟩
   let h := mix 17 (mLabel m n).toUInt64
   let h := mix h (if (mFirstEdge m n).raw = 0 then 1 else 2)
   let h := mix h (mLabel m (m.get e GK.EdgeField.src)).toUInt64
@@ -105,13 +110,13 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       mraws := mraws.push q.raw
     | 2 => s := GK.node.setLabel s ⟨r⟩ w.toUInt32; m := mSetLabel m ⟨rm⟩ w.toUInt32
     | 3 => s := GK.node.setFirstEdge s ⟨r⟩ ⟨r⟩; m := mSetFirstEdge m ⟨rm⟩ ⟨rm⟩
-    | 4 => s := GK.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.edge) GK.EdgeField.next ⟨rm⟩
-    | 5 => s := GK.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.edge) GK.EdgeField.dst ⟨rm⟩
+    | 4 => s := GK.edge.setNext s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.Kind.edge) GK.EdgeField.next ⟨rm⟩
+    | 5 => s := GK.edge.setDst s ⟨r⟩ ⟨r⟩; m := m.set (⟨rm⟩ : Ptr GK.Kind.edge) GK.EdgeField.dst ⟨rm⟩
     | 6 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
-        s := GK.node.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.node)
+        s := GK.node.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.Kind.node)
       else
-        s := GK.edge.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.edge)
+        s := GK.edge.free s ⟨r⟩; m := m.free (⟨rm⟩ : Ptr GK.Kind.edge)
     | _ =>
       ts := ts.push (obsStore s r); tm := tm.push (obsModel m rm)
   -- At the end, read every object ever allocated, on both sides.

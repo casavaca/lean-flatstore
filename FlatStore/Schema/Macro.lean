@@ -5,9 +5,14 @@ import FlatStore.MemPrim.Own
 # `slot_schema`: a schema, its accessors and its store, generated
 
 ```lean
-slot_schema Kind where
-  | node => label : UInt32, firstEdge : PtrN Kind.edge
-  | edge => src : Ptr Kind.node, dst : Ptr Kind.node, next : PtrN Kind.edge
+slot_schema Graph where
+  node where
+    label : UInt32
+    firstEdge : Ptr? edge
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : Ptr? edge
 ```
 
 generates the kinds, a field type per kind, the `Schema` instance with its proofs, and the typed
@@ -17,10 +22,11 @@ The generated names, for a schema `K` with a kind `node` and a field `label`:
 
 | name | what |
 |---|---|
-| `K` | the kinds, an `inductive` |
+| `K.Kind` | the kinds, an `inductive`, with `K.Kind.node` a constructor |
 | `K.NodeField` | the fields of `node`, an `inductive` |
-| `K.node.Ptr` | `Ptr K.node`, an `abbrev` |
-| `instance : Schema K` | the schema, with every proof |
+| `K.Node` | `Ptr K.Kind.node`, an `abbrev` |
+| `instance : Schema K.Kind` | the schema, with every proof |
+| `K.Store` | the store, an `abbrev` for `MemMap K.Kind` |
 | `K.node.label` | `fun s p => s.get p .label`, of the field's own type |
 | `K.node.setLabel` | `fun s p v => s.set p .label v` |
 | `K.node.new` | `alloc` with one argument per field, in the order written |
@@ -43,8 +49,8 @@ structure FieldSpec where
   index : Nat
   deriving Inhabited
 
-/-- An own field as written: its name and the kind it holds. An own field is one word, a pointer
-to an object of that kind, and it owns what it holds. -/
+/-- An own field as written (`next : edge?`): its name and the kind it holds. An own field is one
+word, a pointer to an object of that kind, and it owns what it holds. -/
 structure OwnSpec where
   name : Name
   /-- The name of the kind the field holds, as written. -/

@@ -7,30 +7,39 @@ laws proved. The memory under it, codecs and testing are in [`../design.md`](../
 ## Writing a schema
 
 ```lean
-slot_schema GKind where
-  | node => label : UInt32, firstEdge : PtrN GKind.edge
-  | edge => src : Ptr GKind.node, dst : Ptr GKind.node, next : PtrN GKind.edge
+slot_schema Graph where
+  node where
+    label : UInt32
+    firstEdge : Ptr? edge
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : Ptr? edge
 ```
 
-That gives the kinds, a field type per kind, the `Schema` instance with every proof, a pointer type
-per kind (`GKind.Node`), and the typed operations with their laws:
+A schema is a name of your own and, under it, a block per kind with a line per field. A field's
+type is either a type with a `Codec` (`UInt32`), a pointer to a kind of the same schema written by
+its bare name (`Ptr node`, or `Ptr? node` for one that may be empty), or an own field, below.
+
+That gives the kinds as `Graph.Kind`, a field type per kind, the `Schema` instance with every
+proof, a pointer type per kind (`Graph.Node`), and the typed operations with their laws:
 
 ```lean
-let (a, s) := GKind.node.new GKind.Store.empty 1 .nil
-let (e, s) := GKind.edge.new s a a .nil
-let s := GKind.node.setFirstEdge s a (.of e)
-GKind.node.label s (GKind.edge.dst s e)
+let (a, s) := Graph.node.new Graph.Store.empty 1 .nil
+let (e, s) := Graph.edge.new s a a .nil
+let s := Graph.node.setFirstEdge s a (.of e)
+Graph.node.label s (Graph.edge.dst s e)
 ```
 
-**The generated store is the generic store.** `GKind.Store` is an `abbrev` for `MemMap GKind`, and
-each accessor is the generic operation at a concrete kind and field:
+**The generated store is the generic store.** `Graph.Store` is an `abbrev` for
+`MemMap Graph.Kind`, and each accessor is the generic operation at a concrete kind and field:
 
 ```lean
-@[inline] def GKind.node.label (s : GKind.Store) (p : GKind.Node) : UInt32 :=
-  s.get p GKind.NodeField.label
+@[inline] def Graph.node.label (s : Graph.Store) (p : Graph.Node) : UInt32 :=
+  s.get p Graph.NodeField.label
 ```
 
-So every law is the law from `Spec.lean` — `GKind.node.label_set_self` *is*
+So every law is the law from `Spec.lean` — `Graph.node.label_set_self` *is*
 `MemMap.get_set_self s p NodeField.label v h` — and the macro emits no `@[implemented_by]` and no
 `unsafeCast` at all. A literal kind and field reduce the class, the slot width, the field index and
 the codec at compile time, so an access compiles to one borrowed array get, a bounds compare, two
@@ -45,10 +54,10 @@ offset and naming the field as a constructor, and `writesFields_of` proves that 
 `alloc`'s run writes. So `new` compiles to the claim plus one store per field, with no list, no
 codec dictionary and no closure call.
 
-Per kind the macro also emits `GKind.edge.get2`, which reads two of that kind's fields under one
-liveness check, per field `GKind.node.modifyLabel`, which reads one and writes it back under one,
-and `GKind.node.setFirstEdgeU`, which writes given a liveness proof the caller already holds. For
-each pair of kinds it emits `GKind.node.alive_alloc_edge` and `GKind.node.alive_allocW_edge`,
+Per kind the macro also emits `Graph.edge.get2`, which reads two of that kind's fields under one
+liveness check, per field `Graph.node.modifyLabel`, which reads one and writes it back under one,
+and `Graph.node.setFirstEdgeU`, which writes given a liveness proof the caller already holds. For
+each pair of kinds it emits `Graph.node.alive_alloc_edge` and `Graph.node.alive_allocW_edge`,
 which move such a proof across an allocation of the other kind — the second for the `allocW` form
 a generated `new` has — so a read, an allocation and a write back to the same object cost one
 check between them. The two fields of `get2` are arguments rather than part of the name, so a
@@ -56,11 +65,11 @@ kind gets one definition and not one per pair; at a call site they are construct
 indices and the codecs are still literals:
 
 ```lean
-let (d, q) := GKind.edge.get2 s e .dst .next
-let s := GKind.node.modifyLabel s d (· + 1)
+let (d, q) := Graph.edge.get2 s e .dst .next
+let s := Graph.node.modifyLabel s d (· + 1)
 ```
 
-`GKind.edge.get2_eq` and `GKind.node.modifyLabel_eq` are `MemMap.get2_eq` and `MemMap.modify_eq`,
+`Graph.edge.get2_eq` and `Graph.node.modifyLabel_eq` are `MemMap.get2_eq` and `MemMap.modify_eq`,
 so neither needs a law of its own.
 
 Reading has two forms, as `Std.HashMap` has: the generated getter returns `dflt f` for a dead
@@ -69,7 +78,7 @@ pointer for the library's codecs — and the `U` form takes a proof that the poi
 the check:
 
 ```lean
-if h : GKind.node.alive s p then GKind.node.labelU s p h else 0
+if h : Graph.node.alive s p then Graph.node.labelU s p h else 0
 ```
 
 A field type with no `Codec` is reported where the schema is written, naming the type.
@@ -78,16 +87,27 @@ Own fields are declared in the same place, and the command then generates the `O
 and an owning store beside the plain one:
 
 ```lean
-slot_schema OKind where
-  | node => label : UInt32, own firstEdge : edge
-  | edge => src : Ptr OKind.node, dst : Ptr OKind.node, own next : edge
+slot_schema OwnGraph where
+  node where
+    label : UInt32
+    firstEdge : edge?
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : edge?
 ```
 
-`OKind.OStore` is `OwnMap OKind`, with `OKind.node.onew`, `OKind.node.putFirstEdge`,
-`OKind.node.takeFirstEdge`, `OKind.node.firstEdge`, `OKind.node.oowned` and `OKind.node.ofree`, and
-the unchecked reads the ownership layer is for: `OKind.node.firstEdgeU` reads the own word given a
-proof that the object is alive, `OKind.node.alive_firstEdge` says what it holds is alive, and
-`OKind.edge.oalive_oset_node_label` carries such a proof across a data write.
+An own field is the kind's bare name with a `?` after it: the word holds a child of that kind, or
+nothing, and owns what it holds. The `?` is not decoration — an own field has to be allowed to be
+empty, because the parent is allocated before the child exists. Owning a child that is always
+there is a different layout and is not supported yet; writing `next : edge` says so.
+
+`OwnGraph.OwnStore` is `OwnMap OwnGraph.Kind`, with `OwnGraph.node.onew`,
+`OwnGraph.node.putFirstEdge`, `OwnGraph.node.takeFirstEdge`, `OwnGraph.node.firstEdge`,
+`OwnGraph.node.oowned` and `OwnGraph.node.ofree`, and the unchecked reads the ownership layer is
+for: `OwnGraph.node.firstEdgeU` reads the own word given a proof that the object is alive,
+`OwnGraph.node.alive_firstEdge` says what it holds is alive, and
+`OwnGraph.edge.oalive_oset_node_label` carries such a proof across a data write.
 
 ## Schema
 
@@ -242,7 +262,7 @@ The back-pointer is not the owning field's word index alone but `oaddr * 32 + cl
 slot number, so without it one object's back-pointer could name another object's field, and
 `owner_unique` — two own fields holding the same object are the same field — would be false.
 
-For a schema written by hand, `OwnMap K` is the same store as the generated `OKind.OStore`:
+For a schema written by hand, `OwnMap K` is the same store as the generated `OwnGraph.OwnStore`:
 
 ```lean
 -- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
@@ -263,10 +283,10 @@ alloc     : OwnMap K → (k : K) → ((f : Field k) → Ty f) → Ptr k × OwnMa
 allocW    : OwnMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr → Ptr k × OwnMap K
 allocInto : OwnMap K → Ptr k → (o : Own k) → (init) → Ptr (target o) × OwnMap K
 put       : OwnMap K → Ptr k → (o : Own k) → Ptr (target o) → OwnMap K
-take      : OwnMap K → Ptr k → (o : Own k) → PtrN (target o) × OwnMap K
+take      : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o) × OwnMap K
 free      : OwnMap K → Ptr k → OwnMap K
 freeAt    : OwnMap K → Ptr k → (o : Own k) → OwnMap K
-child     : OwnMap K → Ptr k → (o : Own k) → PtrN (target o)
+child     : OwnMap K → Ptr k → (o : Own k) → Ptr? (target o)
 owned     : OwnMap K → Ptr k → Bool
 ```
 
@@ -274,7 +294,7 @@ owned     : OwnMap K → Ptr k → Bool
 `free` does nothing to an owned object; `freeAt n o` takes the object out of the field and frees it.
 What a freed object's own fields held stays alive and loses its owner, so forgetting to move it out
 leaks it rather than leaving a dangling pointer. A weak pointer is an ordinary field of type `Ptr`
-or `PtrN`: many may point at one object, and reading through one is checked.
+or `Ptr?`: many may point at one object, and reading through one is checked.
 
 The invariant `OWf` says that every own field of a live object is empty or holds a live object of
 the field's target kind whose back-pointer names that field. `alive_childN` is what it buys: what an

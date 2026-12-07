@@ -13,7 +13,7 @@ holds a live object of the field's target kind, and that object's back-pointer n
 Because of it, a pointer read out of an own field of a live object needs no liveness check.
 
 Own fields are written only by `put` and `take`; `set` writes data fields. Weak pointers are
-ordinary data fields of type `Ptr` or `PtrN` and are checked on use, as in the plain slot map.
+ordinary data fields of type `Ptr` or `Ptr?` and are checked on use, as in the plain slot map.
 -/
 
 namespace FlatStore
@@ -161,7 +161,7 @@ def alloc (s : OwnModel K) (k : K) (init : (f : Field k) → Ty f) : Ptr k × Ow
   (pm.1, ⟨clearOwns pm.2 (Model.gr pm.1) (owns k), s.par.write (slotOf (Model.gr pm.1)) 0⟩)
 
 /-- The object in own field `o` of `x`; `nil` when the field is empty or `x` is dead. -/
-def child (s : OwnModel K) {k : K} (x : Ptr k) (o : Own k) : PtrN (target o) :=
+def child (s : OwnModel K) {k : K} (x : Ptr k) (o : Own k) : Ptr? (target o) :=
   if s.m.alive x then ⟨s.m.ownW x o⟩ else .nil
 
 /-- Whether some own field holds `p`. -/
@@ -176,7 +176,7 @@ def put (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) : 
   else s
 
 /-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
-def take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) : PtrN (target o) × OwnModel K :=
+def take (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) : Ptr? (target o) × OwnModel K :=
   if s.m.alive n && s.m.ownW n o != 0 then
     (⟨s.m.ownW n o⟩, ⟨s.m.setW1 (Model.off (Model.gr n) (oindex o)) 0,
       s.par.write (gslot (target o) (s.m.ownW n o)) 0⟩)
@@ -197,7 +197,7 @@ def free (s : OwnModel K) {k : K} (p : Ptr k) : OwnModel K :=
   else s
 
 /-- Free the object `q` names, if any. -/
-@[inline] def freeOpt (s : OwnModel K) {k : K} (q : PtrN k) : OwnModel K :=
+@[inline] def freeOpt (s : OwnModel K) {k : K} (q : Ptr? k) : OwnModel K :=
   match q.toOption with
   | some c => s.free c
   | none => s
@@ -527,7 +527,7 @@ theorem wf_allocInto {s : OwnModel K} (hs : s.Wf) {k : K} (n : Ptr k) (o : Own k
     (init : (f : Field (target o)) → Ty f) : (s.allocInto n o init).2.Wf :=
   wf_put (wf_alloc hs _ init) n o _
 
-theorem wf_freeOpt {s : OwnModel K} (hs : s.Wf) {k : K} (q : PtrN k) : (s.freeOpt q).Wf := by
+theorem wf_freeOpt {s : OwnModel K} (hs : s.Wf) {k : K} (q : Ptr? k) : (s.freeOpt q).Wf := by
   unfold freeOpt
   split
   · exact wf_free hs _
@@ -564,7 +564,7 @@ theorem alive_free (s : OwnModel K) {k k' : K} (p : Ptr k) (x : Ptr k')
   · exact s.m.alive_free_other p x hne
   · rfl
 
-theorem alive_freeOpt (s : OwnModel K) {k k' : K} (q : PtrN k) (x : Ptr k')
+theorem alive_freeOpt (s : OwnModel K) {k k' : K} (q : Ptr? k) (x : Ptr k')
     (hne : ∀ c : Ptr k, q.toOption = some c → kindIdx k' ≠ kindIdx k ∨ x.raw ≠ c.raw) :
     (s.freeOpt q).alive x = s.alive x := by
   unfold freeOpt
@@ -584,9 +584,9 @@ theorem alive_child {s : OwnModel K} (hs : s.Wf) {k : K} (x : Ptr k) (o : Own k)
   simp only [child, alive] at hx hc ⊢
   rw [ite_eq_left hx] at hc
   rcases hs x o hx with h0 | ⟨ha, -⟩
-  · rw [h0] at hc; simp [PtrN.toOption] at hc
+  · rw [h0] at hc; simp [Ptr?.toOption] at hc
   · have : c.raw = s.m.ownW x o := by
-      unfold PtrN.toOption at hc
+      unfold Ptr?.toOption at hc
       split at hc
       · simp at hc
       · rw [Option.some_inj] at hc; exact congrArg Ptr.raw hc.symm
@@ -595,7 +595,7 @@ theorem alive_child {s : OwnModel K} (hs : s.Wf) {k : K} (x : Ptr k) (o : Own k)
     exact ha
 
 theorem childA_eq_child (s : OwnModel K) {k : K} (x : Ptr k) (o : Own k) (h : s.alive x) :
-    (⟨s.m.ownW x o⟩ : PtrN (target o)) = s.child x o := by
+    (⟨s.m.ownW x o⟩ : Ptr? (target o)) = s.child x o := by
   simp only [child, alive] at h ⊢; rw [ite_eq_left h]
 
 /-! ## What the ownership operations do -/
@@ -604,13 +604,13 @@ theorem childA_eq_child (s : OwnModel K) {k : K} (x : Ptr k) (o : Own k) (h : s.
 `child`. -/
 theorem child_put (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : s.alive n) (hc : s.alive c) (hco : s.owned c = false) (he : s.m.ownW n o = 0) :
-    (s.put n o c).child n o = PtrN.of c := by
+    (s.put n o c).child n o = Ptr?.of c := by
   have hpc : s.par.read (slotOf (Model.gr c)) = 0 := by
     simpa [owned] using hco
   simp only [put, alive] at hn hc ⊢
   rw [ite_eq_left (by simp [hn, hc, hpc, he])]
   simp only [child, Model.alive_setW, ite_eq_left hn, Model.ownW, Model.fld_setW1,
-    NatMem.read_write, PtrN.of]
+    NatMem.read_write, Ptr?.of]
   simp
 
 /-- `take` empties the field. -/

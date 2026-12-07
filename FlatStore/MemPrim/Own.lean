@@ -72,12 +72,12 @@ instance : Inhabited (OwnStore K) := ⟨empty⟩
 @[inline] def owned (u : OwnStore K) {k : K} (p : Ptr k) : Bool := u.parW p != 0
 
 /-- The object in own field `o` of `x`; `nil` when the field is empty or `x` is dead. -/
-@[inline] def child (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : PtrN (target o) :=
+@[inline] def child (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : Ptr? (target o) :=
   if u.s.alive x then ⟨u.ownW x o⟩ else .nil
 
 /-- `child` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def childA (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (_h : u.s.alive x) :
-    PtrN (target o) := ⟨u.ownW x o⟩
+    Ptr? (target o) := ⟨u.ownW x o⟩
 
 /-! ## Writing an own word
 
@@ -137,7 +137,7 @@ owner and the field is empty. -/
 
 /-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
 @[inline] def take (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) :
-    PtrN (target o) × OwnStore K :=
+    Ptr? (target o) × OwnStore K :=
   if u.s.alive n && u.ownW n o != 0 then
     let w := u.ownW n o
     (⟨w⟩, (u.setOwnW n o 0).setPar (target o) w 0)
@@ -161,7 +161,7 @@ owner. -/
   if u.s.alive p && u.parW p == 0 then (clearPars u p (owns k)).freeSlot p else u
 
 /-- Free the object `q` names, if any. -/
-@[inline] def freeOpt (u : OwnStore K) {k : K} (q : PtrN k) : OwnStore K :=
+@[inline] def freeOpt (u : OwnStore K) {k : K} (q : Ptr? k) : OwnStore K :=
   match q.toOption with
   | some c => u.free c
   | none => u
@@ -1437,12 +1437,12 @@ instance : Inhabited (OwnMap K) := ⟨empty⟩
   u.store.getA p f h
 
 /-- The object in own field `o` of `x`; `nil` when the field is empty or `x` is dead. -/
-@[inline] def child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) : PtrN (target o) :=
+@[inline] def child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) : Ptr? (target o) :=
   u.store.child x o
 
 /-- `child` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def childA (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) (h : u.alive x) :
-    PtrN (target o) := u.store.childA x o h
+    Ptr? (target o) := u.store.childA x o h
 
 /-- Whether some own field holds `p`. `free` does nothing to an owned object. -/
 @[inline] def owned (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.owned p
@@ -1489,7 +1489,7 @@ owner and the field is empty. -/
 
 /-- Empty the own field `o` of `n` and return what it held, which now has no owner. -/
 @[inline] def take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) :
-    PtrN (target o) × OwnMap K :=
+    Ptr? (target o) × OwnMap K :=
   match u with
   | ⟨st, h⟩ =>
     let r := st.take n o
@@ -1556,7 +1556,7 @@ theorem alive_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) {c : Ptr (tar
   have hz : u.store.ownW x o ≠ 0 := by
     unfold child OwnStore.child at h
     rw [ite_eq_left (show u.store.s.alive x = true from hx)] at h
-    unfold PtrN.toOption at h
+    unfold Ptr?.toOption at h
     split at h
     · exact absurd h (by simp)
     · rename_i hne
@@ -1566,7 +1566,7 @@ theorem alive_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) {c : Ptr (tar
   have hal := OwnStore.alive_child u.store u.wf x o hx hz
   unfold child OwnStore.child at h
   rw [ite_eq_left (show u.store.s.alive x = true from hx)] at h
-  unfold PtrN.toOption at h
+  unfold Ptr?.toOption at h
   split at h
   · exact absurd h (by simp)
   · simp only [Option.some.injEq] at h
@@ -1631,7 +1631,7 @@ theorem child_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (targe
     simpa using hpc
   · unfold child OwnStore.child at he
     rw [ite_eq_left (show u.store.s.alive n = true from hn)] at he
-    unfold PtrN.toOption at he
+    unfold Ptr?.toOption at he
     split at he
     · rename_i hz
       simpa using hz
@@ -1649,7 +1649,7 @@ theorem owned_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (targe
     simpa using hpc
   · unfold child OwnStore.child at he
     rw [ite_eq_left (show u.store.s.alive n = true from hn)] at he
-    unfold PtrN.toOption at he
+    unfold Ptr?.toOption at he
     split at he
     · rename_i hz
       simpa using hz
@@ -1728,7 +1728,7 @@ end LivePtr
 
 /-- The object in own field `o` of a live pointer: no liveness check, because what the field
 holds is alive whenever the field is not empty. -/
-@[inline] def childN (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) : PtrN (target o) :=
+@[inline] def childN (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) : Ptr? (target o) :=
   u.childA x.ptr o x.alive
 
 theorem childN_eq_child (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k) :
@@ -1745,7 +1745,7 @@ theorem alive_childN' (u : OwnMap K) {k : K} (x : LivePtr u k) (o : Own k)
     (h : (u.childN x o).raw ≠ 0) :
     u.alive (⟨(u.childN x o).raw⟩ : Ptr (target o)) := by
   refine u.alive_childN x o (c := ⟨(u.childN x o).raw⟩) ?_
-  unfold PtrN.toOption
+  unfold Ptr?.toOption
   rw [ite_eq_right (by simpa using h)]
 
 /-- The live pointer in own field `o` of `x`, given that the field is not empty. -/

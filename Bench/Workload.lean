@@ -234,14 +234,14 @@ def smSumEdges (s : MemMap Kind) (e : Edge) : Nat → UInt64 → UInt64
   | fuel + 1, acc =>
     let d : Node := s.get e EdgeF.dst
     let acc := acc + (s.get d NodeF.label).toUInt64
-    let q : PtrN Kind.edge := s.get e EdgeF.next
+    let q : Ptr? Kind.edge := s.get e EdgeF.next
     if q.raw = 0 then acc else smSumEdges s ⟨q.raw⟩ fuel acc
 
 def smBumpEdges (s : MemMap Kind) (e : Edge) : Nat → MemMap Kind
   | 0 => s
   | fuel + 1 =>
     let d : Node := s.get e EdgeF.dst
-    let q : PtrN Kind.edge := s.get e EdgeF.next
+    let q : Ptr? Kind.edge := s.get e EdgeF.next
     let v : UInt32 := s.get d NodeF.label
     let s := s.set d NodeF.label (v + 1)
     if q.raw = 0 then s else smBumpEdges s ⟨q.raw⟩ fuel
@@ -250,14 +250,14 @@ def sumDirect (s : MemMap Kind) (ns : Array Node) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
     acc := acc + (s.get p NodeF.label).toUInt64
-    let q : PtrN Kind.edge := s.get p NodeF.firstEdge
+    let q : Ptr? Kind.edge := s.get p NodeF.firstEdge
     if q.raw = 0 then pure () else acc := acc + smSumEdges s ⟨q.raw⟩ 8 0
   return acc
 
 def bumpDirect (s₀ : MemMap Kind) (ns : Array Node) : MemMap Kind := Id.run do
   let mut s := s₀
   for p in ns do
-    let q : PtrN Kind.edge := s.get p NodeF.firstEdge
+    let q : Ptr? Kind.edge := s.get p NodeF.firstEdge
     if q.raw = 0 then pure () else s := smBumpEdges s ⟨q.raw⟩ 8
   return s
 
@@ -272,23 +272,23 @@ open Macro in
 /-- Push a new edge on `a`'s list: read the head, allocate the edge holding it, and write the new
 head back. One liveness check covers the read and the write, with the allocation in between —
 allocating an edge cannot change whether a node is alive, which is `alive_allocW_edge`. -/
-@[inline] def genPushEdge (s : GKind.Store) (a b : Ptr GKind.node) : GKind.Store :=
-  if h : GKind.node.alive s a then
-    let old := GKind.node.firstEdgeU s a h
-    let r := GKind.edge.new s a b old
-    GKind.node.setFirstEdgeU r.2 a (.of r.1)
-      (show GKind.node.alive (GKind.edge.new s a b old).2 a by
-        unfold GKind.edge.new
-        rw [GKind.node.alive_allocW_edge]
+@[inline] def genPushEdge (s : Graph.Store) (a b : Ptr Graph.Kind.node) : Graph.Store :=
+  if h : Graph.node.alive s a then
+    let old := Graph.node.firstEdgeU s a h
+    let r := Graph.edge.new s a b old
+    Graph.node.setFirstEdgeU r.2 a (.of r.1)
+      (show Graph.node.alive (Graph.edge.new s a b old).2 a by
+        unfold Graph.edge.new
+        rw [Graph.node.alive_allocW_edge]
         exact h)
   else s
 
 open Macro in
-def buildGen (n : Nat) : Array (Ptr GKind.node) × GKind.Store := Id.run do
-  let mut s := GKind.Store.empty
-  let mut ns : Array (Ptr GKind.node) := Array.emptyWithCapacity n
+def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
+  let mut s := Graph.Store.empty
+  let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := GKind.node.new s i.toUInt32 .nil
+    let (p, s') := Graph.node.new s i.toUInt32 .nil
     s := s'
     ns := ns.push p
   for i in [:n] do
@@ -297,37 +297,37 @@ def buildGen (n : Nat) : Array (Ptr GKind.node) × GKind.Store := Id.run do
   return (ns, s)
 
 open Macro in
-def genSumEdges (s : GKind.Store) (e : Ptr GKind.edge) : Nat → UInt64 → UInt64
+def genSumEdges (s : Graph.Store) (e : Ptr Graph.Kind.edge) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | fuel + 1, acc =>
     -- One liveness check for the edge's two fields.
-    let (d, q) := GKind.edge.get2 s e .dst .next
-    let acc := acc + (GKind.node.label s d).toUInt64
+    let (d, q) := Graph.edge.get2 s e .dst .next
+    let acc := acc + (Graph.node.label s d).toUInt64
     if q.raw = 0 then acc else genSumEdges s ⟨q.raw⟩ fuel acc
 
 open Macro in
-def sumGen (s : GKind.Store) (ns : Array (Ptr GKind.node)) : UInt64 := Id.run do
+def sumGen (s : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
-    let (lbl, q) := GKind.node.get2 s p .label .firstEdge
+    let (lbl, q) := Graph.node.get2 s p .label .firstEdge
     acc := acc + lbl.toUInt64
     if q.raw = 0 then pure () else acc := acc + genSumEdges s ⟨q.raw⟩ 8 0
   return acc
 
 open Macro in
-def genBumpEdges (s : GKind.Store) (e : Ptr GKind.edge) : Nat → GKind.Store
+def genBumpEdges (s : Graph.Store) (e : Ptr Graph.Kind.edge) : Nat → Graph.Store
   | 0 => s
   | fuel + 1 =>
     -- One liveness check for the edge's two fields, and one for the node's read and write back.
-    let (d, q) := GKind.edge.get2 s e .dst .next
-    let s := GKind.node.modifyLabel s d (· + 1)
+    let (d, q) := Graph.edge.get2 s e .dst .next
+    let s := Graph.node.modifyLabel s d (· + 1)
     if q.raw = 0 then s else genBumpEdges s ⟨q.raw⟩ fuel
 
 open Macro in
-def bumpGen (s₀ : GKind.Store) (ns : Array (Ptr GKind.node)) : GKind.Store := Id.run do
+def bumpGen (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store := Id.run do
   let mut s := s₀
   for p in ns do
-    let q := GKind.node.firstEdge s p
+    let q := Graph.node.firstEdge s p
     if q.raw = 0 then pure () else s := genBumpEdges s ⟨q.raw⟩ 8
   return s
 
@@ -339,71 +339,72 @@ carried along and moved across each write by the generated `oalive_oset_*` lemma
 -/
 
 open Macro in
-def buildOwnGen (n : Nat) : Array (Ptr OGKind.node) × OGKind.OStore := Id.run do
-  let mut s := OGKind.OStore.empty
-  let mut ns : Array (Ptr OGKind.node) := Array.emptyWithCapacity n
+def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.OwnStore := Id.run do
+  let mut s := OwnGraph.OwnStore.empty
+  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
-    let (p, s') := OGKind.node.onew s i.toUInt32
+    let (p, s') := OwnGraph.node.onew s i.toUInt32
     s := s'
     ns := ns.push p
   for i in [:n] do
     for b in [ns[(i + 1) % n]!, ns[(i + n / 2) % n]!] do
       let a := ns[i]!
       -- Take the old head out of `a`, put the new edge in, and give the old head to the edge.
-      let (old, s') := OGKind.node.takeFirstEdge s a
-      let (e, s'') := OGKind.edge.onew s' a b
+      let (old, s') := OwnGraph.node.takeFirstEdge s a
+      let (e, s'') := OwnGraph.edge.onew s' a b
       let s₃ := match old.toOption with
-        | some o => OGKind.edge.putNext s'' e o
+        | some o => OwnGraph.edge.putNext s'' e o
         | none => s''
-      s := OGKind.node.putFirstEdge s₃ a e
+      s := OwnGraph.node.putFirstEdge s₃ a e
   return (ns, s)
 
 open Macro in
-def ownGenSumEdges (s : OGKind.OStore) (e : Ptr OGKind.edge)
-    (h : OGKind.edge.oalive s e) : Nat → UInt64 → UInt64
+def ownGenSumEdges (s : OwnGraph.OwnStore) (e : Ptr OwnGraph.Kind.edge)
+    (h : OwnGraph.edge.oalive s e) : Nat → UInt64 → UInt64
   | 0, acc => acc
   | fuel + 1, acc =>
-    let d := OGKind.edge.odstU s e h
-    let q := OGKind.edge.nextU s e h
-    let acc := acc + (OGKind.node.olabel s d).toUInt64
+    let d := OwnGraph.edge.odstU s e h
+    let q := OwnGraph.edge.nextU s e h
+    let acc := acc + (OwnGraph.node.olabel s d).toUInt64
     if hq : q.raw = 0 then acc
-    else ownGenSumEdges s ⟨q.raw⟩ (OGKind.edge.alive_next s e h hq) fuel acc
+    else ownGenSumEdges s ⟨q.raw⟩ (OwnGraph.edge.alive_next s e h hq) fuel acc
 
 open Macro in
-def sumOwnGen (s : OGKind.OStore) (ns : Array (Ptr OGKind.node)) : UInt64 := Id.run do
+def sumOwnGen (s : OwnGraph.OwnStore) (ns : Array (Ptr OwnGraph.Kind.node)) : UInt64 := Id.run do
   let mut acc : UInt64 := 0
   for p in ns do
-    acc := acc + (OGKind.node.olabel s p).toUInt64
-    if h : OGKind.node.oalive s p then
-      let q := OGKind.node.firstEdgeU s p h
+    acc := acc + (OwnGraph.node.olabel s p).toUInt64
+    if h : OwnGraph.node.oalive s p then
+      let q := OwnGraph.node.firstEdgeU s p h
       if hq : q.raw = 0 then pure ()
-      else acc := acc + ownGenSumEdges s ⟨q.raw⟩ (OGKind.node.alive_firstEdge s p h hq) 8 0
+      else acc := acc + ownGenSumEdges s ⟨q.raw⟩ (OwnGraph.node.alive_firstEdge s p h hq) 8 0
   return acc
 
 open Macro in
-def ownGenBumpEdges (s : OGKind.OStore) (e : Ptr OGKind.edge)
-    (h : OGKind.edge.oalive s e) : Nat → OGKind.OStore
+def ownGenBumpEdges (s : OwnGraph.OwnStore) (e : Ptr OwnGraph.Kind.edge)
+    (h : OwnGraph.edge.oalive s e) : Nat → OwnGraph.OwnStore
   | 0 => s
   | fuel + 1 =>
-    let d := OGKind.edge.odstU s e h
-    let q := OGKind.edge.nextU s e h
-    let v := OGKind.node.olabel s d
-    if hq : q.raw = 0 then OGKind.node.osetLabel s d (v + 1)
+    let d := OwnGraph.edge.odstU s e h
+    let q := OwnGraph.edge.nextU s e h
+    let v := OwnGraph.node.olabel s d
+    if hq : q.raw = 0 then OwnGraph.node.osetLabel s d (v + 1)
     else
       -- The next edge is alive, and stays alive across the write.
-      let hq' := OGKind.edge.alive_next s e h hq
-      have h' : OGKind.edge.oalive (OGKind.node.osetLabel s d (v + 1)) ⟨q.raw⟩ := by
-        rw [OGKind.edge.oalive_oset_node_label]; exact hq'
-      ownGenBumpEdges (OGKind.node.osetLabel s d (v + 1)) ⟨q.raw⟩ h' fuel
+      let hq' := OwnGraph.edge.alive_next s e h hq
+      have h' : OwnGraph.edge.oalive (OwnGraph.node.osetLabel s d (v + 1)) ⟨q.raw⟩ := by
+        rw [OwnGraph.edge.oalive_oset_node_label]; exact hq'
+      ownGenBumpEdges (OwnGraph.node.osetLabel s d (v + 1)) ⟨q.raw⟩ h' fuel
 
 open Macro in
-def bumpOwnGen (s₀ : OGKind.OStore) (ns : Array (Ptr OGKind.node)) : OGKind.OStore := Id.run do
+def bumpOwnGen (s₀ : OwnGraph.OwnStore) (ns : Array (Ptr OwnGraph.Kind.node)) :
+    OwnGraph.OwnStore := Id.run do
   let mut s := s₀
   for p in ns do
-    if h : OGKind.node.oalive s p then
-      let q := OGKind.node.firstEdgeU s p h
+    if h : OwnGraph.node.oalive s p then
+      let q := OwnGraph.node.firstEdgeU s p h
       if hq : q.raw = 0 then pure ()
-      else s := ownGenBumpEdges s ⟨q.raw⟩ (OGKind.node.alive_firstEdge s p h hq) 8
+      else s := ownGenBumpEdges s ⟨q.raw⟩ (OwnGraph.node.alive_firstEdge s p h hq) 8
   return s
 
 end Example

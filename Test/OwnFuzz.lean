@@ -26,12 +26,12 @@ class OOps (S : Type) where
   get : S → {k : OKind} → Ptr k → (f : OField k) → OTy f
   set : S → {k : OKind} → Ptr k → (f : OField k) → OTy f → S
   owned : S → {k : OKind} → Ptr k → Bool
-  child : S → {k : OKind} → Ptr k → (o : OOwn k) → PtrN (OTarget o)
+  child : S → {k : OKind} → Ptr k → (o : OOwn k) → Ptr? (OTarget o)
   alloc : S → (k : OKind) → ((f : OField k) → OTy f) → Ptr k × S
   allocInto : S → {k : OKind} → Ptr k → (o : OOwn k) →
     ((f : OField (OTarget o)) → OTy f) → Ptr (OTarget o) × S
   put : S → {k : OKind} → Ptr k → (o : OOwn k) → Ptr (OTarget o) → S
-  take : S → {k : OKind} → Ptr k → (o : OOwn k) → PtrN (OTarget o) × S
+  take : S → {k : OKind} → Ptr k → (o : OOwn k) → Ptr? (OTarget o) × S
   free : S → {k : OKind} → Ptr k → S
   freeAt : S → {k : OKind} → Ptr k → (o : OOwn k) → S
 

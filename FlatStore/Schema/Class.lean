@@ -156,26 +156,26 @@ instance {K : Type} {k : K} : FieldCodec (Ptr k) where
   decN_mod h := nomatch h
 
 /-- A pointer field that can be absent. `nil` is `0`, which is never a live pointer. -/
-structure PtrN {K : Type} (k : K) where
+structure Ptr? {K : Type} (k : K) where
   raw : Nat
   deriving BEq, Hashable, DecidableEq, Inhabited, Repr
 
-namespace PtrN
+namespace Ptr?
 variable {K : Type} {k : K}
 
-@[inline] def nil : PtrN k := ⟨0⟩
-@[inline] def of (p : Ptr k) : PtrN k := ⟨p.raw⟩
-@[inline] def toOption (q : PtrN k) : Option (Ptr k) :=
+@[inline] def nil : Ptr? k := ⟨0⟩
+@[inline] def of (p : Ptr k) : Ptr? k := ⟨p.raw⟩
+@[inline] def toOption (q : Ptr? k) : Option (Ptr k) :=
   if q.raw == 0 then none else some ⟨q.raw⟩
 
-@[simp] theorem toOption_nil : (nil : PtrN k).toOption = none := by simp [toOption, nil]
+@[simp] theorem toOption_nil : (nil : Ptr? k).toOption = none := by simp [toOption, nil]
 
 @[simp] theorem toOption_of {p : Ptr k} (h : p.raw ≠ 0) : (of p).toOption = some p := by
   simp [toOption, of, h]
 
-end PtrN
+end Ptr?
 
-instance {K : Type} {k : K} : FieldCodec (PtrN k) where
+instance {K : Type} {k : K} : FieldCodec (Ptr? k) where
   words := 1
   encN q _ := q.raw
   decN ns := ⟨ns 0⟩
