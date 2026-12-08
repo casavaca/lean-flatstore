@@ -90,6 +90,35 @@ instance setoid : Setoid (Array Nat) where
 theorem getD_of_equiv {a b : Array Nat} (h : a ≈ b) (i : Nat) : a.getD i 0 = b.getD i 0 :=
   (h : ∀ j, a.getD j 0 = b.getD j 0) i
 
+/-- An address below the array's size as a machine word is an address inside the array.
+
+The converse does not hold, and is not provable: whether an array's size fits a word is something
+only the runtime knows — core reaches for `lcProof` where it needs that direction. This direction
+is enough, because `Array.usize` is the size reduced modulo the word, and reducing only lowers it.
+What it buys is the compare: `a < arr.usize` is two machine words, where `a.toNat < arr.size` is
+a `Nat` built from the address and a `Nat` read off the array. -/
+theorem lt_size_of_lt_usize {arr : Array Nat} {a : USize} (h : a < arr.usize) :
+    a.toNat < arr.size := by
+  have h1 : a.toNat < arr.usize.toNat := USize.lt_iff_toNat_lt.mp h
+  rw [Array.usize, Nat.toUSize_eq, USize.toNat_ofNat'] at h1
+  exact Nat.lt_of_lt_of_le h1 (Nat.mod_le _ _)
+
+/-- The cell at the machine-word address `a`, zero past the end.
+
+The address inside the array — which is nearly every read — is a machine compare against the
+array's size and a load, with no `Nat` anywhere: that is what `Array.usize` and `Array.uget` are.
+An address the compare rejects falls back on `getD`, which is what makes `getAt_eq_getD` hold for
+every array, the ones too long for a word included. -/
+@[inline] def getAt (arr : Array Nat) (a : USize) : Nat :=
+  if h : a < arr.usize then arr.uget a (lt_size_of_lt_usize h) else arr.getD a.toNat 0
+
+theorem getAt_eq_getD (arr : Array Nat) (a : USize) : getAt arr a = arr.getD a.toNat 0 := by
+  unfold getAt
+  split
+  · rename_i h
+    simp [Array.getD_eq_getD_getElem?, lt_size_of_lt_usize h]
+  · rfl
+
 end Mem
 
 /-- An unbounded memory: `Nat` addresses, `Nat` values, zero everywhere it has not been written. -/
@@ -124,6 +153,19 @@ def readU64 (m : @& Mem) (i : Nat) : UInt64 := (m.read i).toUInt64
 /-- The memory with the word `w` at address `i`. -/
 @[inline] def writeU64 (m : Mem) (i : Nat) (w : UInt64) : Mem := m.write i w.toNat
 
+/-- The value at the address `a`, which is a machine word.
+
+The same read as `read`, with the address a machine word rather than a `Nat`, so that an address
+computed above this one stays in a register: `readAt_eq` is the bridge, and no law is stated about
+`readAt` itself. What it buys is the arithmetic, not the load -- the bounds compare still crosses
+the tagged boundary once. -/
+def readAt (m : @& Mem) (a : USize) : Nat :=
+  Quotient.lift (fun arr => getAt arr a) (fun _ _ h => by
+    rw [getAt_eq_getD, getAt_eq_getD]; exact getD_of_equiv h a.toNat) m
+
+/-- The value at the machine-word address `a`, as a word. -/
+def readAtU64 (m : @& Mem) (a : USize) : UInt64 := (m.readAt a).toUInt64
+
 /-! ## The laws of a memory -/
 
 @[simp] theorem read_empty (i : Nat) : empty.read i = 0 := by
@@ -142,6 +184,14 @@ theorem read_write_of_ne (m : Mem) {i j : Nat} (v : Nat) (h : j ≠ i) :
     (m.write i v).read j = m.read j := by simp [read_write, h]
 
 @[simp] theorem readU64_eq (m : Mem) (i : Nat) : m.readU64 i = (m.read i).toUInt64 := rfl
+
+/-- A read at a machine-word address is the read at the `Nat` it is. -/
+@[simp] theorem readAt_eq (m : Mem) (a : USize) : m.readAt a = m.read a.toNat := by
+  induction m using Mem.ind with
+  | _ arr => exact getAt_eq_getD arr a
+
+@[simp] theorem readAtU64_eq (m : Mem) (a : USize) : m.readAtU64 a = m.readU64 a.toNat := by
+  simp [readAtU64, readU64]
 
 @[simp] theorem read_writeU64 (m : Mem) (i : Nat) (w : UInt64) (j : Nat) :
     (m.writeU64 i w).read j = if j = i then w.toNat else m.read j := by

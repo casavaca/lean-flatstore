@@ -107,6 +107,44 @@ theorem genOf_eq (r : Nat) : genOf r = r % 2 ^ 19 := by
   rw [UInt64.toNat_mod, hmod]
   exact Nat.mod_mod_of_dvd r (by decide)
 
+/-! ## A pointer that is a machine word
+
+A pointer handed out by a machine is a word, and a run of accesses through it wants its slot
+number and its addresses in registers rather than as `Nat`s. The guard that buys that is one
+comparison: `r.toUSize.toNat = r` says the word is the pointer, and under it `slotOfU` is
+`slotOf`. A pointer that fails the guard -- one at or above `2 ^ 64`, which no memory can address
+-- is read through the `Nat` path, so no law gains a hypothesis.
+
+The guard is written this way rather than as a bound on `r` because `USize.size` is `2 ^ 32` on one
+platform and `2 ^ 64` on the other, and this comparison is the same on both.
+-/
+
+/-- A `Nat` below `2 ^ 32` is the machine word it converts to, on either platform. -/
+theorem toNat_toUSize_small (n : Nat) (h : n < 2 ^ 32) : n.toUSize.toNat = n := by
+  have h1 := USize.le_size
+  have h2 : USize.size = 2 ^ System.Platform.numBits := rfl
+  rw [Nat.toUSize_eq, USize.toNat_ofNat']
+  exact Nat.mod_eq_of_lt (by omega)
+
+/-- The slot the pointer `u` names, in a register. -/
+@[inline] def slotOfU (u : USize) : USize := u / (2 ^ 19 : Nat).toUSize
+
+theorem slotOfU_toNat {u : USize} {r : Nat} (h : u.toNat = r) : (slotOfU u).toNat = slotOf r := by
+  unfold slotOfU slotOf
+  rw [USize.toNat_div, h, toNat_toUSize_small _ (by omega)]
+
+/-- A slot number times a slot width is at most an eighth of the pointer: a slot is at least
+`2 ^ 19` apart from the next and a width is below `2 ^ 16`, so the product cannot leave the word
+the pointer came from. -/
+theorem slot_mul_lt {r w : Nat} (hw : w < 2 ^ 16) : slotOf r * w ≤ r / 2 ^ 3 := by
+  unfold slotOf
+  have e1 : r / 2 ^ 19 * w ≤ r / 2 ^ 19 * 2 ^ 16 := Nat.mul_le_mul_left _ (by omega)
+  have e2 : r / 2 ^ 19 * 2 ^ 16 ≤ r / 2 ^ 3 := by
+    have e3 : r / 2 ^ 19 = r / 2 ^ 3 / 2 ^ 16 := by rw [Nat.div_div_eq_div_mul]
+    rw [e3]
+    exact Nat.div_mul_le_self _ _
+  omega
+
 /-! ## What the layout gives
 
 Each of these is arithmetic. The generation has to be at most `maxGen` for the fields not to

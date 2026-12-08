@@ -128,6 +128,17 @@ theorem aliveRaw_eq (t : Table) (kd r : Nat) :
   unfold aliveRaw
   rw [hdrAt_eq]
 
+/-- `aliveRaw` with the slot number already a machine word: the header read is at an address that
+was never a `Nat`. The header itself is compared as a `Nat`, because a header holds a kind number
+or a free list link and neither is bounded. -/
+@[inline] def aliveRawU (t : Table) (kd : Nat) (u : USize) (r : Nat) : Bool :=
+  t.hdr.readAt (slotOfU u) == hdrAt kd r
+
+theorem aliveRawU_eq (t : Table) (kd : Nat) {u : USize} {r : Nat} (h : u.toNat = r) :
+    aliveRawU t kd u r = aliveRaw t kd r := by
+  unfold aliveRawU aliveRaw
+  rw [Mem.readAt_eq, slotOfU_toNat h]
+
 /-- Whether `p` points at a live object. -/
 @[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
   aliveRaw (st.tab (cls k)) (kindIdx k) p.raw
@@ -148,6 +159,32 @@ theorem slotBase_eq (w r : Nat) : slotBase w r = slotOf r * w := rfl
 
 /-- The address of word `j` of the slot of `r`. -/
 @[inline] def off (w r j : Nat) : Nat := slotBase w r + j
+
+/-- The address of the first word of the slot of the pointer `u` in a table of slot width `w`, in
+a register: a shift and a multiply, under the caller's one guard that `u` is the pointer.
+
+`baseOfU_toNat` and `baseOfU_add_toNat` are what the guard buys: the word is the `Nat` address, and
+so is the word plus any offset inside the slot. -/
+@[inline] def baseOfU (w : Nat) (u : USize) : USize := slotOfU u * w.toUSize
+
+theorem baseOfU_toNat {w : Nat} {u : USize} {r : Nat} (hw : w < 2 ^ 16) (h : u.toNat = r) :
+    (baseOfU w u).toNat = slotBase w r := by
+  have hr : r < USize.size := h ▸ u.toNat_lt_size
+  have h1 := USize.le_size
+  have h2 : USize.size = 2 ^ System.Platform.numBits := rfl
+  have hb := slot_mul_lt (r := r) hw
+  unfold baseOfU
+  rw [USize.toNat_mul, slotOfU_toNat h, toNat_toUSize_small _ (by omega), slotBase_eq]
+  exact Nat.mod_eq_of_lt (by omega)
+
+theorem baseOfU_add_toNat {w j : Nat} {u : USize} {r : Nat} (hw : w < 2 ^ 16) (hj : j < 2 ^ 16)
+    (h : u.toNat = r) : (baseOfU w u + j.toUSize).toNat = slotBase w r + j := by
+  have hr : r < USize.size := h ▸ u.toNat_lt_size
+  have h1 := USize.le_size
+  have h2 : USize.size = 2 ^ System.Platform.numBits := rfl
+  have hb := slot_mul_lt (r := r) hw
+  rw [USize.toNat_add, baseOfU_toNat hw h, toNat_toUSize_small _ (by omega), slotBase_eq]
+  exact Nat.mod_eq_of_lt (by omega)
 
 /-- The words of field `f` of the object `r`, as the memory holds them.
 
@@ -187,19 +224,84 @@ theorem valAt_eq (t : Table) (base : Nat) {k : K} (f : Field k) :
   case isTrue hw => exact readFU_eq t base f hw
   case isFalse => rfl
 
-/-- The field `f` of the object `p`. A dead pointer reads `dflt f`. -/
+/-! ### The same reads off a machine-word address
+
+`readFAt`, `readFUAt` and `valAtU` are `readF`, `readFU` and `valAt` with the slot address a
+machine word. Each one's `_eq` says it is the `Nat` version at the address the word is, so nothing
+below is reproved and no law gains a hypothesis. -/
+
+@[inline] def readFAt (t : Table) (base : USize) {k : K} (f : Field k) :
+    Fin (codec f).words → Nat :=
+  fun i => t.fld.readAt (base + (index f + i.val).toUSize)
+
+@[inline] def readFUAt (t : Table) (base : USize) {k : K} (f : Field k) :
+    Fin (codec f).words → UInt64 :=
+  fun i => t.fld.readAtU64 (base + (index f + i.val).toUSize)
+
+@[inline] def valAtU (t : Table) (base : USize) {k : K} (f : Field k) : Ty f :=
+  if _hw : (codec f).wide = false then (codec f).decW (readFUAt t base f)
+  else (codec f).decN (readFAt t base f)
+
+/-- A word of a field is inside the slot, so its offset is below a slot width. -/
+theorem index_add_lt {k : K} (f : Field k) (i : Fin (codec f).words) :
+    index f + i.val < 2 ^ 16 := by
+  have h1 := index_fit f
+  have h2 := slotWidth_lt (K := K) k
+  have h3 := i.isLt
+  omega
+
+theorem readFAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
+    readFAt t (baseOfU (slotWidth k) u) f = readF t (slotBase (slotWidth k) r) f := by
+  funext i
+  unfold readFAt readF
+  rw [Mem.readAt_eq, baseOfU_add_toNat (slotWidth_lt k) (index_add_lt f i) h]
+
+theorem readFUAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
+    readFUAt t (baseOfU (slotWidth k) u) f = readFU t (slotBase (slotWidth k) r) f := by
+  funext i
+  unfold readFUAt readFU
+  rw [Mem.readAtU64_eq, baseOfU_add_toNat (slotWidth_lt k) (index_add_lt f i) h]
+
+theorem valAtU_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
+    valAtU t (baseOfU (slotWidth k) u) f = valAt t (slotBase (slotWidth k) r) f := by
+  unfold valAtU valAt
+  split
+  · rw [readFUAt_eq t f h]
+  · rw [readFAt_eq t f h]
+
+/-- The field `f` of the object `p`, off a pointer already known to be a machine word. -/
+@[inline] def Store.getFast (st : Store K) {k : K} (p : Ptr k) (f : Field k)
+    (u : USize) (_h : u.toNat = p.raw) : Ty f :=
+  let t := st.tab (cls k)
+  if aliveRawU t (kindIdx k) u p.raw then valAtU t (baseOfU (slotWidth k) u) f
+  else dflt f
+
+/-- The field `f` of the object `p`. A dead pointer reads `dflt f`.
+
+The address is guarded once, as `get2` guards it: a pointer that is a machine word has its header
+address and its field address computed in registers. -/
 @[inline] def Store.get (st : Store K) {k : K} (p : Ptr k) (f : Field k) : Ty f :=
-  if st.alive p then valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
+  let u := p.raw.toUSize
+  if h : u.toNat = p.raw then st.getFast p f u h
+  else if st.alive p then valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
   else dflt f
 
 theorem Store.get_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) :
     st.get p f =
       if st.alive p then (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f)
       else dflt f := by
-  unfold Store.get
-  rw [valAt_eq]
+  simp only [Store.get, Store.getFast, Store.alive]
+  split
+  · rename_i h
+    rw [aliveRawU_eq _ _ h, valAtU_eq _ _ h, valAt_eq]
+    rfl
+  · rw [valAt_eq]
 
-/-- `get` for a pointer known to be alive: it does not test liveness. -/
+/-- `get` for a pointer known to be alive: it does not test liveness.
+
+The address stays a `Nat` here: guarding it as `get` does measures slower, because this one is
+inlined at every unchecked read and the branch changes where the compiler puts the table's
+`reset`. -/
 @[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (_h : st.alive p) : Ty f :=
   valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
@@ -211,26 +313,53 @@ theorem Store.getA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.a
 
 theorem Store.getA_eq_get' (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
     st.getA p f h = st.get p f := by
-  unfold Store.getA Store.get
+  rw [Store.getA_eq, Store.get_eq]
   simp [h]
+
+/-- Two fields of one object off a pointer already known to be a machine word: the slot number,
+the header address and both field addresses are computed in registers. -/
+@[inline] def Store.get2Fast (st : Store K) {k : K} (p : Ptr k) (f g : Field k)
+    (u : USize) (_h : u.toNat = p.raw) : Ty f × Ty g :=
+  let t := st.tab (cls k)
+  if aliveRawU t (kindIdx k) u p.raw then
+    let b := baseOfU (slotWidth k) u
+    (valAtU t b f, valAtU t b g)
+  else (dflt f, dflt g)
+
+theorem Store.get2Fast_eq (st : Store K) {k : K} (p : Ptr k) (f g : Field k)
+    (u : USize) (h : u.toNat = p.raw) :
+    st.get2Fast p f g u h = (st.get p f, st.get p g) := by
+  simp only [Store.get2Fast, Store.get_eq, Store.alive]
+  rw [aliveRawU_eq _ _ h]
+  split <;> simp_all [valAtU_eq _ _ h, valAt_eq]
 
 /-- Two fields of one object, read with one liveness check.
 
 The check is a read of the header memory, so a pointer whose fields are read one at a time pays
 one such read per field: `get2` reads the header once and both fields off the same table and the
 same slot address. `get2_eq` says it is the pair of `get`s, so no law has to be reproved for it —
-a dead pointer still reads the defaults, which is why there is no liveness argument to supply. -/
+a dead pointer still reads the defaults, which is why there is no liveness argument to supply.
+
+The address is guarded once as well: a pointer that is a machine word goes down `get2Fast`, where
+no address is ever a `Nat`, and one that is not — at or above `2 ^ 64`, which no memory can hand
+out — takes the `Nat` path below. -/
 @[inline] def Store.get2 (st : Store K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
-  let t := st.tab (cls k)
-  if aliveRaw t (kindIdx k) p.raw then
-    let b := slotBase (slotWidth k) p.raw
-    (valAt t b f, valAt t b g)
-  else (dflt f, dflt g)
+  let u := p.raw.toUSize
+  if h : u.toNat = p.raw then st.get2Fast p f g u h
+  else
+    let t := st.tab (cls k)
+    if aliveRaw t (kindIdx k) p.raw then
+      let b := slotBase (slotWidth k) p.raw
+      (valAt t b f, valAt t b g)
+    else (dflt f, dflt g)
 
 theorem Store.get2_eq (st : Store K) {k : K} (p : Ptr k) (f g : Field k) :
     st.get2 p f g = (st.get p f, st.get p g) := by
-  unfold Store.get2 Store.get Store.alive
-  split <;> simp_all
+  simp only [Store.get2]
+  split
+  · rename_i h; exact Store.get2Fast_eq st p f g _ h
+  · simp only [Store.get_eq, Store.alive]
+    split <;> simp_all [valAt_eq]
 
 /-! ## Writing -/
 
