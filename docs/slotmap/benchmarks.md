@@ -147,6 +147,7 @@ at n = 10⁶:
   back-pointer and owner words. Ownership is worth it for what it proves — an own field of a live
   object holds a live object — more than for speed.
 - **Size classes are what the memory win is.** `widebench`, a schema with a one-word kind and a
-  sixteen-word kind, 10⁶ and 1.25·10⁵ objects: **140 MB** peak resident memory. The small kind's
-  slot is 2 words rather than the widest kind's 17, which is 33 MB of slots for this schema against
-  153 MB if every kind had one width.
+  sixteen-word kind, 10⁶ and 1.25·10⁵ objects: **141–145 MB** peak resident memory over six runs,
+  the spread being the allocator's. The small kind's slot is 2 words rather than the widest kind's
+  17, which is 33 MB of slots for this schema against 153 MB if every kind had one width. The
+  retired slot 0 of each class in use is 19 words of the total.

@@ -467,5 +467,6 @@ every variant and how to reproduce the numbers: [`benchmarks.md`](benchmarks.md)
 
 ## More
 
+- [`walkthrough.md`](walkthrough.md) — how it works, walked through with real numbers: the two memories, what a header cell holds and why, where the data is, a stale handle
 - [`design.md`](design.md) — schemas, handles, operations, theorems, ownership, limits
 - [`benchmarks.md`](benchmarks.md) — every variant, time and instructions, how to reproduce them

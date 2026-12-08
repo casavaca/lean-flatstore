@@ -2,7 +2,8 @@
 
 The first structure is a **slot map**: the store hands out a key when an object is allocated, and
 the key leads directly to the object's slot, with no hashing. This is Rust's `slotmap` with the
-laws proved. The memory under it, codecs and testing are in [`../design.md`](../design.md).
+laws proved. The memory under it, codecs and testing are in [`../design.md`](../design.md);
+[`walkthrough.md`](walkthrough.md) follows one object through the layout below with real numbers.
 
 ## Writing a schema
 
@@ -180,11 +181,17 @@ pointer is an unboxed scalar — no allocation, no reference count.
 One header word per slot, contiguous:
 
 ```
-bit 0        1 while the slot holds an object, 0 while it does not
-bits 1-19    the generation, counted up every time the slot is taken
+bits 0-18    the generation, counted up every time the slot is taken
+bit 19       1 while the slot holds an object, 0 while it does not
 bits 20 up   the kind number, or, while the slot is dead, the free list's link: the next free
-             slot plus one, 0 at the end
+             slot, 0 at the end
 ```
+
+Slot 0 is retired when a table is made — dead at its last generation, which is the header `free`
+writes to retire a slot — so no slot that can be handed out is numbered 0, and `0` names no slot
+wherever one would go: in a link, in the free list's head, in a back-pointer. It is retired rather
+than left unwritten so that it is an ordinary retired slot: a slot below `next` that is neither
+alive nor on the free list stays one case and not two.
 
 **The top field is unbounded in the logic, and that is what makes every law unconditional.**
 Nothing in the laws says a store holds fewer than so many slots: a link grows as a `Nat` and the
@@ -192,8 +199,14 @@ arithmetic stays exact. At run time a store that had handed out `2^43` slots wou
 word to `2^63`, where it stops being a tagged scalar in the array and is stored as a big number —
 `64 TiB` of headers away.
 
+The generation is in the **same bits as a pointer's**, so one formula, `h % 2^19`, reads it out of
+either, and a dead header is a generation plus a link shifted, with nothing in between. The live
+bit sits above the generation rather than below it, so it is the generation's bound — at most
+`maxGen`, which every operation keeps — that holds the two fields apart.
+
 The free list lives in the dead headers themselves, so freeing and reusing a slot allocates
-nothing, and a header is odd exactly when the slot is live, which is all the liveness test reads.
+nothing. The live bit is never read on its own: `alive` compares the whole word against the one a
+live slot of that kind and generation would hold, which answers all three questions at once.
 
 ## Operations
 
@@ -284,7 +297,8 @@ tight loop retires one slot per `2^19 - 1` uses of it.
 ## alloc
 
 `alloc` takes the first slot on the class's free list, or the next never-used one, writes the
-header, and then writes each field at its own address. A write makes room for the address it
+header, and then writes each field at its own address. The list's head is the slot itself, with
+nothing to subtract, because `0` is already not a slot. A write makes room for the address it
 writes, so nothing above the memory carries a capacity condition: that is what keeps the laws
 free of one.
 
@@ -305,8 +319,10 @@ for those words, in a `Vector Mem 32` beside the tables — reached through the 
 so a back-pointer access is one `lean_array_fget` and no law has a hypothesis about how many of
 those memories there are.
 
-The back-pointer is not the owning field's word index alone but `oaddr * 32 + cls`, plus one, with
-`0` meaning unowned. The class has to be in it: two objects of different classes can have the same
+The back-pointer is not the owning field's word index alone but `oaddr * 32 + cls`, and `0` means
+unowned with nothing added on: slot 0 is out of use, so a live object's slot number is at least one
+and so is the address of a field inside its slot, which puts every real code at `32` or more
+(`ownerCode_ne_zero`). The class has to be in it: two objects of different classes can have the same
 slot number, so without it one object's back-pointer could name another object's field, and
 `owner_unique` — two own fields holding the same object are the same field — would be false.
 
