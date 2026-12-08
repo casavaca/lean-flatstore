@@ -6,8 +6,8 @@ import FlatStore.MemPrim.Mem
 One header word per slot, contiguous:
 
 ```
-bit 0        1 while the slot holds an object, 0 while it does not
-bits 1-19    the generation, counted up every time the slot is taken (19 bits)
+bits 0-18    the generation, counted up every time the slot is taken (19 bits)
+bit 19       1 while the slot holds an object, 0 while it does not
 bits 20 up   the kind number of the object, or, while the slot is dead, the free list's
              link: the next free slot plus one, 0 at the end
 ```
@@ -17,8 +17,14 @@ nothing here says a store holds fewer than so many slots. At run time a link of 
 `2^43` slots would push the word to `2^63`, where it stops being a scalar in the array and is
 stored as a big number — `64 TiB` of headers away.
 
-A pointer packs the slot and the generation the same way round: `slot * 2^19 + gen`. A slot at its
-last generation is retired rather than freed, which is what makes a freed pointer stay dead.
+A pointer packs the generation in **the same bits**: `slot * 2^19 + gen`, so `genOfH` and `genOf`
+are the one formula, `h % 2^19`, and a dead header is its generation plus its link shifted, with
+nothing in between. A slot at its last generation is retired rather than freed, which is what
+makes a freed pointer stay dead.
+
+The live bit sits above the generation rather than below it, so it is the generation's bound that
+keeps the two apart: `mkHdr_alive`, `deadHdr_not_alive` and `mkHdr_ne_deadHdr` hold for a
+generation at most `maxGen`, as the four lemmas that read a field back always did.
 -/
 
 namespace FlatStore
@@ -35,29 +41,30 @@ namespace MemPrim
 def maxGen : Nat := 2 ^ 19 - 1
 
 /-- The header of a live slot of kind number `kd` at generation `g`. -/
-@[inline] def mkHdr (kd g : Nat) : Nat := 1 + 2 * g + kd * 2 ^ 20
+@[inline] def mkHdr (kd g : Nat) : Nat := g + 2 ^ 19 + kd * 2 ^ 20
 
 /-- The header of a dead slot at generation `g` whose free list link is `l` (`0` at the end). -/
-@[inline] def deadHdr (l g : Nat) : Nat := 2 * g + l * 2 ^ 20
+@[inline] def deadHdr (l g : Nat) : Nat := g + l * 2 ^ 20
 
 /-- Whether a header says the slot holds an object. The bit is below bit 64, so the word form is
 the `Nat` one for every header (`hdrAlive_eq`). -/
-@[inline] def hdrAlive (h : Nat) : Bool := h.toUInt64 % 2 == 1
+@[inline] def hdrAlive (h : Nat) : Bool := h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 == 1
 
-theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h % 2 == 1) := by
+theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h / 2 ^ 19 % 2 == 1) := by
   unfold hdrAlive
   have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
-  have hval : (h.toUInt64 % 2).toNat = h % 2 := by
-    rw [UInt64.toNat_mod, hmod]
-    show h % 2 ^ 64 % 2 = h % 2
-    omega
-  by_cases hp : h % 2 = 1
-  · have : h.toUInt64 % 2 = 1 := by
+  have hval : (h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2).toNat = h / 2 ^ 19 % 2 := by
+    rw [UInt64.toNat_mod, UInt64.toNat_div, hmod]
+    have : h % 2 ^ 64 / 2 ^ 19 % 2 = h / 2 ^ 19 % 2 := by omega
+    simpa using this
+  by_cases hp : h / 2 ^ 19 % 2 = 1
+  · have hone : h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 = 1 := by
       apply UInt64.toNat_inj.mp
       rw [hval, hp]
       simp
-    simp [this, hp]
-  · have hne : h.toUInt64 % 2 ≠ 1 := by
+    rw [hone, hp]
+    rfl
+  · have hne : h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 ≠ 1 := by
       intro he
       rw [← hval, he] at hp
       simp at hp
@@ -67,19 +74,19 @@ theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h % 2 == 1) := by
 /-- The link in a dead header. -/
 @[inline] def linkOf (h : Nat) : Nat := h / 2 ^ 20
 
-/-- The generation in a header.
+/-- The generation in a header: the low 19 bits, which is `genOf`'s own formula — a header and a
+pointer keep the generation in the same bits.
 
 The bits it takes are below bit 64, so they are the same bits of the word — which is what makes
 the word form equal to the `Nat` one for **every** header, with no bound to test:
 `genOfH_eq` says so. -/
-@[inline] def genOfH (h : Nat) : Nat := (h.toUInt64 / 2 % (2 ^ 19 : Nat).toUInt64).toNat
+@[inline] def genOfH (h : Nat) : Nat := (h.toUInt64 % (2 ^ 19 : Nat).toUInt64).toNat
 
-theorem genOfH_eq (h : Nat) : genOfH h = h / 2 % 2 ^ 19 := by
+theorem genOfH_eq (h : Nat) : genOfH h = h % 2 ^ 19 := by
   unfold genOfH
   have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
-  rw [UInt64.toNat_mod, UInt64.toNat_div, hmod]
-  have : h % 2 ^ 64 / 2 % 2 ^ 19 = h / 2 % 2 ^ 19 := by omega
-  simpa using this
+  rw [UInt64.toNat_mod, hmod]
+  exact Nat.mod_mod_of_dvd h (by decide)
 
 /-- The pointer of slot `s` at generation `g`. -/
 @[inline] def mkRaw (s g : Nat) : Nat := s * 2 ^ 19 + g
@@ -100,7 +107,8 @@ theorem genOf_eq (r : Nat) : genOf r = r % 2 ^ 19 := by
 /-! ## What the layout gives
 
 Each of these is arithmetic. The generation has to be at most `maxGen` for the fields not to
-overlap; the kind or link above it is free.
+overlap — the live bit is the field directly above it, so that bound is what the liveness lemmas
+rest on too; the kind or link above them is free.
 -/
 
 theorem genOf_le (r : Nat) : genOf r ≤ maxGen := by rw [genOf_eq]; unfold maxGen; omega
@@ -115,11 +123,13 @@ theorem genOf_mkRaw (s : Nat) {g : Nat} (hg : g ≤ maxGen) : genOf (mkRaw s g) 
 theorem raw_eq {r r' : Nat} (h1 : slotOf r = slotOf r') (h2 : genOf r = genOf r') : r = r' := by
   rw [genOf_eq, genOf_eq] at h2; unfold slotOf at *; omega
 
-@[simp] theorem mkHdr_alive (kd g : Nat) : hdrAlive (mkHdr kd g) = true := by
-  rw [hdrAlive_eq]; unfold mkHdr; simp; omega
+@[simp] theorem mkHdr_alive (kd : Nat) {g : Nat} (hg : g ≤ maxGen) :
+    hdrAlive (mkHdr kd g) = true := by
+  rw [hdrAlive_eq]; unfold mkHdr maxGen at *; simp; omega
 
-@[simp] theorem deadHdr_not_alive (l g : Nat) : hdrAlive (deadHdr l g) = false := by
-  rw [hdrAlive_eq]; unfold deadHdr; simp; omega
+@[simp] theorem deadHdr_not_alive (l : Nat) {g : Nat} (hg : g ≤ maxGen) :
+    hdrAlive (deadHdr l g) = false := by
+  rw [hdrAlive_eq]; unfold deadHdr maxGen at *; simp; omega
 
 @[simp] theorem zero_not_alive : hdrAlive 0 = false := by decide
 
@@ -135,10 +145,11 @@ theorem genOfH_deadHdr {l g : Nat} (hg : g ≤ maxGen) : genOfH (deadHdr l g) = 
 @[simp] theorem genOfH_zero : genOfH 0 = 0 := by decide
 
 /-- A live header is never a dead one, so a slot is live or dead and not both. -/
-theorem mkHdr_ne_deadHdr (kd g l g' : Nat) : mkHdr kd g ≠ deadHdr l g' := by
+theorem mkHdr_ne_deadHdr (kd : Nat) {g : Nat} (l : Nat) {g' : Nat}
+    (hg : g ≤ maxGen) (hg' : g' ≤ maxGen) : mkHdr kd g ≠ deadHdr l g' := by
   intro e
-  have h1 := mkHdr_alive kd g
-  rw [e, deadHdr_not_alive] at h1
+  have h1 := mkHdr_alive kd hg
+  rw [e, deadHdr_not_alive l hg'] at h1
   exact absurd h1 (by decide)
 
 /-- Two live headers are the same only if their kind and generation are. -/

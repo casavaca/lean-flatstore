@@ -91,12 +91,13 @@ overwrites the `Table.empty` the first left, which `modifyTab_eq` says. -/
 
 Built in one machine word and converted once, which is what `hdrAt_eq` says. Both parts fit a
 word whatever `r` is: `% 2 ^ 19` bounds the generation, and the kind number is below `2^31` — the
-bound every schema proves as `kindIdx_lt` — which the guard tests. The guard is written as a shift
-against a small power because a `Nat` constant of `2^31` or more is not a tagged constant but a
-heap value with a once-check, which would cost more than it saves. -/
+bound every schema proves as `kindIdx_lt` — which the guard tests, leaving the word below `2^51`.
+The guard is written as a shift against a small power because a `Nat` constant of `2^31` or more is
+not a tagged constant but a heap value with a once-check, which would cost more than it saves. -/
 @[inline] def hdrAt (kd r : Nat) : Nat :=
   if kd >>> 20 < 2 ^ 11 then
-    (1 + 2 * (r.toUInt64 % (2 ^ 19 : Nat).toUInt64) + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64).toNat
+    (r.toUInt64 % (2 ^ 19 : Nat).toUInt64 + (2 ^ 19 : Nat).toUInt64
+      + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64).toNat
   else mkHdr kd (genOf r)
 
 theorem hdrAt_eq (kd r : Nat) : hdrAt kd r = mkHdr kd (genOf r) := by
@@ -309,11 +310,11 @@ theorem Store.modify_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (g : Ty
 
 The word is built in registers and stored with `writeU64`, which is `write` of its `Nat` — so
 this is `write i (mkHdr kd g)`, as `writeHdr_eq` says. Both parts fit a word: a kind number is
-below `2^31` (`kindIdx_lt`) and a generation at most `maxGen`, and the guards test exactly that,
-written as shifts against small powers. -/
+below `2^31` (`kindIdx_lt`) and a generation at most `maxGen`, which leaves the word below `2^51`,
+and the guards test exactly that, written as shifts against small powers. -/
 @[inline] def writeHdr (m : Mem) (i kd g : Nat) : Mem :=
   if kd >>> 20 < 2 ^ 11 && g >>> 10 < 2 ^ 9 then
-    m.writeU64 i (1 + 2 * g.toUInt64 + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64)
+    m.writeU64 i (g.toUInt64 + (2 ^ 19 : Nat).toUInt64 + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64)
   else m.write i (mkHdr kd g)
 
 theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mkHdr kd g) := by

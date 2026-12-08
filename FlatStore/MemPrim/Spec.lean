@@ -470,7 +470,7 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
   have hodd : hdrAlive (t.hdr.read (slotOf r)) = true := by
     rw [aliveRaw_eq, beq_iff_eq] at ha
     rw [ha]
-    exact mkHdr_alive _ _
+    exact mkHdr_alive _ (genOf_le _)
   obtain ⟨l, hl, hnd, hmem⟩ := h.free
   -- The freed slot is on no free list: every slot on one is dead.
   have hnotmem : slotOf r ∉ l := by
@@ -499,7 +499,7 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
       rcases List.mem_cons.mp hs with hs' | hs'
       · subst hs'
         rw [Mem.read_write_self]
-        exact ⟨hslot, deadHdr_not_alive _ _, by rw [genOfH_deadHdr hgen]; omega⟩
+        exact ⟨hslot, deadHdr_not_alive _ (genOf_le _), by rw [genOfH_deadHdr hgen]; omega⟩
       · have hne : s ≠ slotOf r := fun e => hnotmem (by rw [← e]; exact hs')
         rw [Mem.read_write_of_ne _ _ hne]
         exact hmem s hs'
@@ -511,7 +511,7 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
     · intro s hs
       dsimp only at hs ⊢
       by_cases hsame : s = slotOf r
-      · rw [hsame, Mem.read_write_self, deadHdr_not_alive] at hs
+      · rw [hsame, Mem.read_write_self, deadHdr_not_alive _ (genOf_le _)] at hs
         exact absurd hs (by simp)
       · rw [Mem.read_write_of_ne _ _ hsame] at hs ⊢
         exact h.live_gen s hs
@@ -539,7 +539,7 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
     · intro s hs
       dsimp only at hs ⊢
       by_cases hsame : s = slotOf r
-      · rw [hsame, Mem.read_write_self, deadHdr_not_alive] at hs
+      · rw [hsame, Mem.read_write_self, deadHdr_not_alive _ (genOf_le _)] at hs
         exact absurd hs (by simp)
       · rw [Mem.read_write_of_ne _ _ hsame] at hs ⊢
         exact h.live_gen s hs
@@ -623,7 +623,7 @@ theorem free_dead {st : Store K} {k : K} (p : Ptr k) :
     rw [← Bool.not_eq_true]
     intro ha
     rw [alive_iff, hc, htab, hs, hhdr_self] at ha
-    exact mkHdr_ne_deadHdr (kindIdx k') (genOf q.raw) _ _ ha.symm
+    exact mkHdr_ne_deadHdr (kindIdx k') _ (genOf_le _) (genOf_le _) ha.symm
   refine ⟨hdead p rfl rfl, fun {k'} q hne => ?_⟩
   by_cases hc : cls k' = cls k
   case neg => exact same_of_tab_eq q (hother (cls k') hc)
@@ -950,7 +950,7 @@ theorem alive_alloc_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
       have hqd' : ¬ ((st.tab (cls k)).hdr.read (claimSlot (st.tab (cls k))) =
           mkHdr (kindIdx k') (genOf q.raw)) := by
         intro e
-        rw [e, mkHdr_alive] at hdead
+        rw [e, mkHdr_alive _ (genOf_le _)] at hdead
         exact absurd hdead (by simp)
       rw [show ((mkHdr (kindIdx k) (claimGen (st.tab (cls k)))) ==
           mkHdr (kindIdx k') (genOf q.raw)) = false from by simpa using hqd, show (((st.tab (cls k)).hdr.read (claimSlot (st.tab (cls k)))) ==
@@ -1001,7 +1001,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
     rw [← Bool.not_eq_true]
     intro ha
     rw [alive_iff, hslot, hgenp] at ha
-    rw [ha, mkHdr_alive] at hdead
+    rw [ha, mkHdr_alive _ hgle] at hdead
     exact absurd hdead (by simp)
   refine ⟨halive, hbefore, fun f => ?_, fun {k'} q hne => ?_⟩
   · -- The fields read what `init` says.
@@ -1023,7 +1023,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
       rw [← Bool.not_eq_true]
       intro ha
       rw [alive_iff, hc, hs] at ha
-      rw [ha, mkHdr_alive] at hdead
+      rw [ha, mkHdr_alive _ (genOf_le _)] at hdead
       exact absurd hdead (by simp)
     have hqafter : (st.alloc k init).2.alive q = false := by
       rw [← Bool.not_eq_true]
@@ -1146,7 +1146,7 @@ theorem not_alive_of_freed {st : Store K} {k : K} (p : Ptr k) (h : Freed st p) :
   rcases h with h | ⟨h1, h2⟩
   · rw [ha, genOfH_mkHdr (genOf_le _)] at h
     omega
-  · rw [ha, mkHdr_alive] at h2
+  · rw [ha, mkHdr_alive _ (genOf_le _)] at h2
     exact absurd h2 (by simp)
 
 /-- Freeing a live pointer freezes it: the slot is dead at that generation, or has moved past it
@@ -1165,7 +1165,7 @@ theorem freed_free_self {st : Store K} {k : K} (p : Ptr k) (h : st.alive p) :
     split <;> rw [Mem.read_write_self]
   refine Or.inr ⟨?_, ?_⟩
   · rw [htab, hhdr, genOfH_deadHdr hgen]
-  · rw [htab, hhdr, deadHdr_not_alive]
+  · rw [htab, hhdr, deadHdr_not_alive _ (genOf_le _)]
 
 /-- Writing a field leaves every header alone, so it leaves `Freed` alone. -/
 theorem freed_set {st : Store K} {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k') (v : Ty f)
@@ -1225,7 +1225,7 @@ theorem freed_free {st : Store K} {k k' : K} (p : Ptr k) (q : Ptr k') (h : Freed
       dsimp only
       split <;> rw [Mem.read_write_self]
     unfold Freed
-    rw [hhdr, genOfH_deadHdr (genOf_le _), deadHdr_not_alive]
+    rw [hhdr, genOfH_deadHdr (genOf_le _), deadHdr_not_alive _ (genOf_le _)]
     rcases Nat.lt_or_ge (genOf p.raw) (genOf q.raw) with hlt | hge
     · exact Or.inl hlt
     · exact Or.inr ⟨by omega, rfl⟩
@@ -1283,7 +1283,7 @@ theorem raw_ne_zero {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (ha : st.aliv
     p.raw ≠ 0 := by
   refine raw_ne_zero_of_gen p ?_
   have hhdr := (alive_iff st p).mp ha
-  have := (h.tabs (cls k)).live_gen (slotOf p.raw) (by rw [hhdr]; exact mkHdr_alive _ _)
+  have := (h.tabs (cls k)).live_gen (slotOf p.raw) (by rw [hhdr]; exact mkHdr_alive _ (genOf_le _))
   rw [hhdr, genOfH_mkHdr (genOf_le _)] at this
   exact this
 

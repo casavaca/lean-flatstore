@@ -43,6 +43,4 @@
 
 ## Layout and benchmarks
 
-- **A contiguous header.** Live: bit 0 is 1, bits 1–43 the kind, bits 44–63 the generation. Dead:
-  bit 0 is 0, bits 1–43 the free-list link, bits 44–63 the generation.
 - **Lean 4.37.0.** Move `lean-toolchain` from `v4.37.0-rc1` to the release when it is out.

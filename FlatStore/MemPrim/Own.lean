@@ -807,7 +807,7 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
       refine Or.inr (fun hs => ?_)
       have h1 := (alive_iff u.s y).mp hy
       rw [hc, hs, hslot0] at h1
-      rw [h1, mkHdr_alive] at hdead0
+      rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
       exact absurd hdead0 (by simp)
   have hne_of_alive : ∀ {k' : K} (y : Ptr k'), u.s.alive y = true →
       kindIdx k' ≠ kindIdx k ∨ y.raw ≠ p.raw := by
@@ -1100,7 +1100,7 @@ theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     refine Or.inr (fun e => ?_)
     have h1 := (alive_iff u.s y).mp hy
     rw [hc, show slotOf y.raw = claimSlot (u.s.tab (cls k)) from by rw [e, hslot0]] at h1
-    rw [h1, mkHdr_alive] at hdead0
+    rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
     exact absurd hdead0 (by simp)
 
 /-- `free` kills the object it names. -/
@@ -1373,7 +1373,7 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
       refine Or.inr (fun hs => ?_)
       have h1 := (alive_iff u.s x).mp hx
       rw [hc, hs, hslot0] at h1
-      rw [h1, mkHdr_alive] at hdead0
+      rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
       exact absurd hdead0 (by simp)
   have haddr : cls k' ≠ cls k ∨
       ¬ (slotBase (slotWidth k) ((u.s.alloc k init).1).raw ≤ oaddr x o' ∧
@@ -1463,7 +1463,7 @@ theorem slot_ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f 
     refine Or.inr (fun hs => ?_)
     have h1 := (alive_iff u.s y).mp hy
     rw [hc, hs, hslot0] at h1
-    rw [h1, mkHdr_alive] at hdead0
+    rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
     exact absurd hdead0 (by simp)
 
 /-- `owf_put` with the conditions as a user states them. -/
