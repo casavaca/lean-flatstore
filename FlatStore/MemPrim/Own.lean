@@ -2580,15 +2580,19 @@ a handle its caller holds and the next `allocOwning` may hand to a parent of its
     (u.allocOwning k o child init hc hc0).store.owned child = true := by
   rw [allocOwning_store, owned_put]
 
-/-- Every **other** own field of the new object is empty: one `allocOwning` fills one field. -/
+/-- Every **other** own field of the new object is empty: one `allocOwning` fills one field. The
+condition is stated about the two fields rather than their indices, so that a caller discharges it
+by `decide`; `own_tactic` closes it where the context holds it, as a `have` or a parameter, and
+not otherwise. -/
 @[own_facts high] theorem child_allocOwning_self (u : OwnMap K) (k : K) (o : Own k)
     (child : Ptr (target o)) (init : (f : Field k) → Ty f) (hc hc0) (o' : Own k)
-    (hne : oindex o' ≠ oindex o) :
+    (hne : o' ≠ o) :
     (u.allocOwning k o child init hc hc0).store.child
       (u.allocOwning k o child init hc hc0).ptr o' = Ptr?.nil := by
   rw [allocOwning_ptr, allocOwning_store,
     child_put_other (u.alloc k init).store (u.alloc k init).ptr o child _ _ _ _
-      (u.alloc k init).ptr o' (alive_alloc_self u k init) (Or.inr hne)]
+      (u.alloc k init).ptr o' (alive_alloc_self u k init)
+      (Or.inr (fun h => hne (oindex_inj h)))]
   exact child_alloc_self u k init o'
 
 /-- Every object other than the child keeps the owner it had: the one own word written is the new
@@ -2695,12 +2699,13 @@ theorem allocOwningW_store (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (targ
 /-- Every other own field of the new object is empty. -/
 @[own_facts high] theorem child_allocOwningW_self (u : OwnMap K) (k : K) (o : Own k)
     (child : Ptr (target o)) (wr : Mem → Nat → Mem) (hw : WritesFields k wr) (hc hc0)
-    (o' : Own k) (hne : oindex o' ≠ oindex o) :
+    (o' : Own k) (hne : o' ≠ o) :
     (u.allocOwningW k o child wr hw hc hc0).store.child
       (u.allocOwningW k o child wr hw hc hc0).ptr o' = Ptr?.nil := by
   rw [allocOwningW_ptr, allocOwningW_store,
     child_put_other (u.allocW k wr hw).store (u.allocW k wr hw).ptr o child _ _ _ _
-      (u.allocW k wr hw).ptr o' (alive_allocW_self u k wr hw) (Or.inr hne)]
+      (u.allocW k wr hw).ptr o' (alive_allocW_self u k wr hw)
+      (Or.inr (fun h => hne (oindex_inj h)))]
   exact child_allocW_self u k wr hw o'
 
 /-- Every object other than the child keeps the owner it had. -/
