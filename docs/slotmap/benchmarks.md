@@ -72,7 +72,8 @@ Only variants with the same loop shape can be compared phase by phase: `gen`, `o
 | sum | 0.55 | 0.55 | 1.23 | 0.59 | 0.72 | 0.60 | 0.97 | 0.82 |
 
 `total` is the three phases; freeing the store and starting the process are not in it. The whole
-process, which is what `perf` counts, is 3.39·10⁹ for `gen` at n = 10⁶.
+process, which is what `perf` counts, is 3.41·10⁹ for `gen` at n = 10⁶, the number
+`scripts/check-reuse.sh` measures against its ceiling.
 
 ### Time (Ryzen 7 3700X, one core)
 

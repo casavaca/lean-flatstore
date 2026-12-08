@@ -8,9 +8,14 @@
 # This script is what notices. It counts the instructions of the ring benchmark and fails if they
 # go above a ceiling chosen to sit between the two behaviours:
 #
-#   reuse works (measured)          3.389e9
+#   reuse works (measured)          3.407e9
 #   CEILING                         3.60e9
 #   reuse does not work (measured)  3.856e9
+#
+# The ceiling stays at 3.60e9: it sits 5.7% above the working number and 6.6% below the broken
+# one, and losing the reuse costs about 12%, so no drift small enough to fit under the ceiling can
+# be the reuse failing. That margin is what absorbs ordinary layout work - the working number was
+# 3.389e9 before the field offsets moved and 3.407e9 after, and the ceiling did not have to move.
 #
 # Run it after `lake build`. A failure means the reuse stopped firing, not that anything is wrong
 # with the proofs. Raise the ceiling only together with a measurement that explains the new number.

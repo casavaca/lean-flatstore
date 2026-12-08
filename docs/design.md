@@ -59,11 +59,16 @@ is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not
 is a tagged word, and replacing one is a test of the old value for a reference count, which is
 nothing for a scalar.
 
-Making `read` and `readU64` `@[inline]` is what `lincheck` forbids. It would save about 3.5% of
-the instructions of `gen`, and the `own` variant's bump then copies the array on every write, which
-makes it quadratic in `n` — because the inlined read makes the caller hold a
-reference to the field memory across the write. `put`, `write` and `writeU64` are inlined, `read`
-and `readU64` are not, and `lincheck` is the test that notices if that changes.
+Making `read` and `readU64` `@[inline]` does not pay. At this layout it saves 0.4% of the
+instructions of `gen` (3.393e9 against 3.407e9), costs 0.9% on `own-gen` (5.039e9 against
+4.992e9), and emits 3.3% more C, because the bounds check inside `Array.getD` lands at every call
+site instead of once: the 126 calls to `Mem.read` and `Mem.readU64` in `Bench/Workload.c` go away
+and its count of array bounds checks rises by the same 126, from 148 to 274. An inlined read also
+changes which reference the caller holds across a write, which is what can turn the `own`
+variant's bump into a copy of the array on every write and make it quadratic in `n`; `lincheck` is
+the test that notices, and at this layout the inlined read keeps every ratio near 2 (the `own`
+variant's is 1.77 at n = 10⁵ and 2.12 at n = 4·10⁵). `put`,
+`write` and `writeU64` are inlined, `read` and `readU64` are not.
 
 Inlining the write side saved 2.5% of the instructions of `gen` when it was measured, for 4%
 more object code: a write that lands inside the array becomes a bounds compare and a store at the
