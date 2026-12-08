@@ -810,7 +810,7 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
   -- The slot the claim took was dead, so no live object is in it.
   have hslot0 : slotOf p.raw = claimSlot (u.s.tab (cls k)) := by
     rw [show p = (u.s.alloc k init).1 from by rw [halloc], fst_alloc u.s k init,
-      claim_eq (u.s.tab (cls k)) (kindIdx k)]
+      claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
     obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
   have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
@@ -1106,7 +1106,7 @@ theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
     kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((u.s.alloc k init).1).raw := by
   have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (u.s.tab (cls k)) (kindIdx k)]
+    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
     obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
   have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
@@ -1378,7 +1378,7 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
   obtain ⟨halivep, hdeadp, -, hframe⟩ := alloc_fresh hw.store k init
   -- The claimed slot was dead, so `x` is in another slot.
   have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (u.s.tab (cls k)) (kindIdx k)]
+    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
     obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
   have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
@@ -1469,7 +1469,7 @@ theorem slot_ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f 
     {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
     cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf ((u.s.alloc k init).1).raw := by
   have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (u.s.tab (cls k)) (kindIdx k)]
+    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
     obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
     exact slotOf_mkRaw _ (by unfold claimGen; omega)
   have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=

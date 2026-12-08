@@ -720,15 +720,25 @@ subtract. -/
 /-- The generation `claim` gives it. -/
 @[inline] def claimGen (t : Table) : Nat := genOfH (t.hdr.read (claimSlot t)) + 1
 
-theorem claim_eq (t : Table) (kd : Nat) :
-    claim t kd = (mkRaw (claimSlot t) (claimGen t),
+/-- What `claim` is, in the pieces above. The never-used path writes the generation `1` without
+reading the slot's header, so what makes it the generation the header asks for is that the header
+is zero: `TabWf.above` says it is, and that is the hypothesis here. -/
+theorem claim_eq {t : Table} (h : TabWf t) (kd : Nat) :
+    claim t kd = (mkRaw (claimSlot t) (claimGen t), claimSlot t,
       ⟨t.hdr.write (claimSlot t) (mkHdr kd (claimGen t)), t.fld,
         if t.freeHead == 0 then t.next + 1 else t.next,
         if t.freeHead == 0 then 0 else linkOf (t.hdr.read (claimSlot t))⟩) := by
+  have hz : t.hdr.read t.next = 0 := h.above t.next (Nat.le_refl _)
   cases t with
   | mk hdr fld next head =>
     by_cases hh : (head == 0) = true
-    · simp only [claim, claimSlot, claimGen, hh, ite_true, mkRawFast_eq, writeHdr_eq]
+    · have hg : claimGen ⟨hdr, fld, next, head⟩ = 1 := by
+        show genOfH (hdr.read (claimSlot ⟨hdr, fld, next, head⟩)) + 1 = 1
+        rw [show claimSlot ⟨hdr, fld, next, head⟩ = next from by
+          unfold claimSlot; exact ite_eq_left hh]
+        rw [hz, genOfH_zero]
+      simp only [claim, claimSlot, claimGen, hh, ite_true, mkRawGen1_eq, writeHdrGen1_eq]
+      rw [show genOfH (hdr.read next) + 1 = 1 from by rw [hz, genOfH_zero]]
     · simp only [claim, claimSlot, claimGen, hh, Bool.false_eq_true, ite_false, mkRawFast_eq,
         writeHdr_eq]
 
@@ -754,9 +764,16 @@ theorem claim_slot_dead {t : Table} (h : TabWf t) :
     rw [hs]
     exact ⟨hmem'.2.1, hmem'.2.2, hmem'.1⟩
 
+/-- The address `claim` hands out with the slot is the address of the pointer's slot. -/
+theorem baseOf_claimSlot {t : Table} (h : TabWf t) (w : Nat) :
+    baseOf w (claimSlot t) = slotBase w (mkRaw (claimSlot t) (claimGen t)) := by
+  obtain ⟨-, hgen, -⟩ := claim_slot_dead h
+  rw [slotBase_eq, slotOf_mkRaw _ (by unfold claimGen; omega)]
+  rfl
+
 /-- Claiming a slot keeps the invariant: the slot leaves the free list, or `next` moves past it,
 and the header it gets is a live one with a generation the slot has not had. -/
-theorem tabWf_claim {t : Table} (h : TabWf t) (kd : Nat) : TabWf (claim t kd).2 := by
+theorem tabWf_claim {t : Table} (h : TabWf t) (kd : Nat) : TabWf (claim t kd).2.2 := by
   obtain ⟨hdead, hgen, hlt⟩ := claim_slot_dead h
   obtain ⟨l, hl, hnd, hmem⟩ := h.free
   have hgle : claimGen t ≤ maxGen := by unfold claimGen; omega
@@ -767,7 +784,7 @@ theorem tabWf_claim {t : Table} (h : TabWf t) (kd : Nat) : TabWf (claim t kd).2 
     · rw [ite_eq_left hh]; have := next_pos h; omega
     · rw [ite_eq_right hh]; have : t.freeHead ≠ 0 := by simpa using hh
       omega
-  rw [claim_eq t kd]
+  rw [claim_eq h kd]
   by_cases hh : (t.freeHead == 0) = true
   · -- The never-used slot: the list does not change, and `next` moves past the slot.
     have hslot : claimSlot t = t.next := by unfold claimSlot; rw [ite_eq_left hh]
@@ -850,8 +867,8 @@ say what it leaves behind, by the table of each class.
 /-- The table `alloc` leaves for the class it allocated in. -/
 def allocTab (t : Table) (k : K) (init : (f : Field k) → Ty f) : Table :=
   match claim t (kindIdx k) with
-  | (r, ⟨hdr, fld, next, head⟩) =>
-    ⟨hdr, initFields (K := K) fld (slotBase (slotWidth k) r) init (fields k), next, head⟩
+  | (_, s, ⟨hdr, fld, next, head⟩) =>
+    ⟨hdr, initFields (K := K) fld (baseOf (slotWidth k) s) init (fields k), next, head⟩
 
 /-- `alloc` swaps the table out, claims a slot in it and puts the changed table back: the two
 writes to the vector collapse into one `set`. -/
@@ -901,7 +918,7 @@ theorem tabWf_allocTab {t : Table} (h : TabWf t) (k : K) (init : (f : Field k) �
     TabWf (allocTab t k init) := by
   have hcl := tabWf_claim h (kindIdx k)
   unfold allocTab
-  rw [claim_eq t (kindIdx k)] at hcl ⊢
+  rw [claim_eq h (kindIdx k)] at hcl ⊢
   exact tabWf_fld hcl _
 
 theorem wf_alloc {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) → Ty f) :
@@ -994,7 +1011,7 @@ theorem alive_alloc_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
   have hgle : claimGen (st.tab (cls k)) ≤ maxGen := by unfold claimGen; omega
   have hraw : ((st.alloc k init).1).raw =
       mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k))) := by
-    rw [fst_alloc st k init, claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [fst_alloc st k init, claim_eq (hw.tabs (cls k)) (kindIdx k)]
   have hslot : slotOf ((st.alloc k init).1).raw = claimSlot (st.tab (cls k)) := by
     rw [hraw, slotOf_mkRaw _ hgle]
   have hgenp : genOf ((st.alloc k init).1).raw = claimGen (st.tab (cls k)) := by
@@ -1005,7 +1022,7 @@ theorem alive_alloc_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
       (st.tab (cls k)).hdr.write (claimSlot (st.tab (cls k)))
         (mkHdr (kindIdx k) (claimGen (st.tab (cls k)))) := by
     unfold allocTab
-    rw [claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [claim_eq (hw.tabs (cls k)) (kindIdx k)]
   unfold Store.alive
   simp only [aliveRaw_eq]
   by_cases hc : cls k' = cls k
@@ -1048,7 +1065,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
   -- The pointer, its slot and its generation.
   have hgle : claimGen (st.tab (cls k)) ≤ maxGen := by unfold claimGen; omega
   have hraw : ((st.alloc k init).1).raw = mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k))) := by
-    rw [fst_alloc st k init, claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [fst_alloc st k init, claim_eq hT (kindIdx k)]
   have hslot : slotOf ((st.alloc k init).1).raw = claimSlot (st.tab (cls k)) := by
     rw [hraw, slotOf_mkRaw _ hgle]
   have hgenp : genOf ((st.alloc k init).1).raw = claimGen (st.tab (cls k)) := by
@@ -1062,13 +1079,15 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
   have hahdr : (allocTab (st.tab (cls k)) k init).hdr =
       (st.tab (cls k)).hdr.write (claimSlot (st.tab (cls k))) (mkHdr (kindIdx k) (claimGen (st.tab (cls k)))) := by
     unfold allocTab
-    rw [claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [claim_eq hT (kindIdx k)]
   have hafld : (allocTab (st.tab (cls k)) k init).fld =
       (initFields (K := K) (st.tab (cls k)).fld
         (slotBase (slotWidth k) (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k)))))
         init (fields k)) := by
     unfold allocTab
-    rw [claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [claim_eq hT (kindIdx k)]
+    dsimp only
+    rw [baseOf_claimSlot hT]
   -- Alive after, dead before.
   have halive : (st.alloc k init).2.alive (st.alloc k init).1 = true := by
     rw [alive_iff, htab, hahdr, hslot, hgenp, Mem.read_write_self]
@@ -1177,12 +1196,14 @@ theorem read_fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k)
       · exact h
     have hraw : ((st.alloc k init).1).raw =
         mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k))) := by
-      rw [fst_alloc st k init, claim_eq (st.tab (cls k)) (kindIdx k)]
+      rw [fst_alloc st k init, claim_eq (hw.tabs (cls k)) (kindIdx k)]
     obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.tabs (cls k))
     have hgle : claimGen (st.tab (cls k)) ≤ maxGen := by unfold claimGen; omega
     rw [hraw, slotBase_eq, slotEnd, slotBase_eq, slotOf_mkRaw _ hgle] at hjj
     unfold allocTab
-    rw [claim_eq (st.tab (cls k)) (kindIdx k)]
+    rw [claim_eq (hw.tabs (cls k)) (kindIdx k)]
+    dsimp only
+    rw [baseOf_claimSlot (hw.tabs (cls k))]
     rw [read_initFields_other (slotWidth k)
       (mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k)))) init
       (fields k) j (fun f hf => ?_) _]
@@ -1335,7 +1356,7 @@ theorem freed_alloc {st : Store K} (hwf : Wf st) {k : K} (p : Ptr k) (k' : K)
       (st.tab (cls k')).hdr.write (claimSlot (st.tab (cls k')))
         (mkHdr (kindIdx k') (claimGen (st.tab (cls k')))) := by
     unfold allocTab
-    rw [claim_eq (st.tab (cls k')) (kindIdx k')]
+    rw [claim_eq (hwf.tabs (cls k')) (kindIdx k')]
   by_cases hs : slotOf p.raw = claimSlot (st.tab (cls k'))
   · -- `p`'s slot was claimed: its generation went up by one, past `p`'s.
     have hpgen : genOf p.raw ≤ genOfH ((st.tab (cls k')).hdr.read (slotOf p.raw)) := by

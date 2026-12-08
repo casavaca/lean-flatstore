@@ -132,6 +132,12 @@ theorem aliveRaw_eq (t : Table) (kd r : Nat) :
 @[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
   aliveRaw (st.tab (cls k)) (kindIdx k) p.raw
 
+/-- The address of the first word of slot `s` in a table of slot width `w`.
+
+A caller that already has the slot number — `claim` hands it out — computes the address from it
+rather than from a pointer, which saves taking the slot back out of the pointer. -/
+@[inline] def baseOf (w s : Nat) : Nat := s * w
+
 /-- The address of the first word of the slot of `r` in a table of slot width `w`.
 
 Every address in that slot is this plus a field's index, so a run of field accesses computes it
@@ -344,6 +350,29 @@ theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mk
     congr 1
     u64_omega
 
+/-- Write the header of a live slot of kind number `kd` at generation `1`, the generation a slot
+that was never used before takes.
+
+`writeHdr` with the generation a literal: its guard is one test rather than two, and the
+generation and the live bit are one constant in the word. -/
+@[inline] def writeHdrGen1 (m : Mem) (i kd : Nat) : Mem :=
+  if kd >>> 20 < 2 ^ 11 then
+    m.writeU64 i ((2 ^ 19 + 1 : Nat).toUInt64 + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64)
+  else m.write i (mkHdr kd 1)
+
+theorem writeHdrGen1_eq (m : Mem) (i kd : Nat) :
+    writeHdrGen1 m i kd = m.write i (mkHdr kd 1) := by
+  unfold writeHdrGen1
+  split
+  case isFalse => rfl
+  case isTrue h =>
+    have hkd : kd < 2 ^ 31 := by
+      simp only [Nat.shiftRight_eq_div_pow] at h
+      omega
+    unfold Mem.writeU64 mkHdr
+    congr 1
+    u64_omega
+
 /-- The pointer of slot `s` at generation `g`, in registers when both fit, which is what
 `mkRawFast_eq` says: a slot number is below `2^44` before the memory runs out, and a generation is
 at most `maxGen`. -/
@@ -369,18 +398,41 @@ theorem mkRawFast_eq (s g : Nat) : mkRawFast s g = mkRaw s g := by
     unfold mkRaw
     u64_omega
 
+/-- The pointer of slot `s` at generation `1`, the generation a slot that was never used before
+takes. `mkRawFast` with the generation a literal, so one guard is left rather than two. -/
+@[inline] def mkRawGen1 (s : Nat) : Nat :=
+  if s >>> 22 < 2 ^ 22 then (s.toUInt64 * (2 ^ 19 : Nat).toUInt64 + 1).toNat
+  else mkRaw s 1
+
+theorem mkRawGen1_eq (s : Nat) : mkRawGen1 s = mkRaw s 1 := by
+  unfold mkRawGen1
+  split
+  case isFalse => rfl
+  case isTrue h =>
+    have hs : s < 2 ^ 44 := by
+      simp only [Nat.shiftRight_eq_div_pow] at h
+      omega
+    unfold mkRaw
+    u64_omega
+
 /-- Take a slot and mark it live: the first on the free list, or the next never-used one. The
-generation of the slot is one more than the one its header holds. -/
-@[inline] def claim (t : Table) (kd : Nat) : Nat × Table :=
+generation of the slot is one more than the one its header holds. It hands out the slot as well as
+the pointer, because the caller wants the slot's address and taking the slot back out of the
+pointer is a shift the claim has no reason to make.
+
+The never-used slot needs no read: its header is zero, which is what `TabWf.above` says, so its
+next generation is `1`. Written as a literal it also folds the generation's guard out of both the
+pointer and the header word. `claim_eq` is where the two paths are shown to agree, and the zero
+header is its hypothesis. -/
+@[inline] def claim (t : Table) (kd : Nat) : Nat × Nat × Table :=
   match t with
   | ⟨hdr, fld, next, head⟩ =>
     if head == 0 then
-      let g := genOfH (hdr.read next) + 1
-      (mkRawFast next g, ⟨writeHdr hdr next kd g, fld, next + 1, 0⟩)
+      (mkRawGen1 next, next, ⟨writeHdrGen1 hdr next kd, fld, next + 1, 0⟩)
     else
       let h := hdr.read head
       let g := genOfH h + 1
-      (mkRawFast head g, ⟨writeHdr hdr head kd g, fld, next, linkOf h⟩)
+      (mkRawFast head g, head, ⟨writeHdr hdr head kd g, fld, next, linkOf h⟩)
 
 /-- Write the initial words of every field in `fs`.
 
@@ -419,9 +471,9 @@ theorem writesFields_of {K : Type} [Schema K] (k : K) (wr : Mem → Nat → Mem)
     let t := tabs[(cls k).val]
     let tabs := clearTab tabs (cls k) t
     match claim t (kindIdx k) with
-    | (r, ⟨hdr, fld, next, head⟩) =>
+    | (r, s, ⟨hdr, fld, next, head⟩) =>
       (⟨r⟩, ⟨tabs.set (cls k).val
-        ⟨hdr, wr fld (slotBase (slotWidth k) r), next, head⟩ (cls k).isLt⟩)
+        ⟨hdr, wr fld (baseOf (slotWidth k) s), next, head⟩ (cls k).isLt⟩)
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
