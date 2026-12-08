@@ -9,8 +9,11 @@ One header word per slot, contiguous:
 bits 0-18    the generation, counted up every time the slot is taken (19 bits)
 bit 19       1 while the slot holds an object, 0 while it does not
 bits 20 up   the kind number of the object, or, while the slot is dead, the free list's
-             link: the next free slot plus one, 0 at the end
+             link: the next free slot, 0 at the end
 ```
+
+Slot 0 is retired before a table is used, so no slot that can be handed out is numbered 0 and a
+link of 0 names no slot.
 
 The top field is **unbounded** in the logic, which is what keeps every law below unconditional:
 nothing here says a store holds fewer than so many slots. At run time a link of a store that held

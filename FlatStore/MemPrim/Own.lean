@@ -19,6 +19,11 @@ class. The class has to be in there. Without it two owners in different classes 
 the same address inside their own tables would have the same code, and then `take` could not be
 shown to leave every other owner's invariant standing — the step needs "the child's back-pointer
 names this field, so no other field holds it".
+
+`0` is no such code, which is what lets it mean *unowned* with nothing added on: slot `0` is
+retired, so a live object's slot number is at least one, and a slot with an own field in it is at
+least one word wide, which puts the field's address at one or more and its code at `32` or more
+(`ownerCode_ne_zero`).
 -/
 
 namespace FlatStore
@@ -138,7 +143,7 @@ field. It writes without testing anything; `owf_put` is what asks for the four c
 which the write keeps the invariant. -/
 @[inline] def put (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
     OwnStore K :=
-  (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o + 1)
+  (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o)
 
 /-- Whether `put n o c` keeps the invariant: `n` and `c` alive, `c` unowned, the field empty. -/
 @[inline] def putOk (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
@@ -212,7 +217,7 @@ structure OWf (u : OwnStore K) : Prop where
   own : ∀ {k : K} (x : Ptr k) (o : Own k), u.s.alive x = true →
     u.ownW x o = 0 ∨
       (u.s.alive (⟨u.ownW x o⟩ : Ptr (target o)) = true ∧
-        u.parW (⟨u.ownW x o⟩ : Ptr (target o)) = ownerCode x o + 1)
+        u.parW (⟨u.ownW x o⟩ : Ptr (target o)) = ownerCode x o)
 
 /-! ### One code, one field
 
@@ -226,6 +231,18 @@ theorem cls_of_ownerCode {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k} {o' : O
   have h2 : (cls k').val < 32 := (cls k').isLt
   unfold ownerCode at h
   exact ⟨Fin.ext (by omega), by omega⟩
+
+/-- The code of an own field of a live object is never `0`, which is what lets a back-pointer of
+`0` mean unowned with no offset: slot `0` is retired, so a live object's slot is at least one, and
+a slot that has an own field is at least one word wide. -/
+theorem ownerCode_ne_zero {st : Store K} (hw : Wf st) {k : K} {x : Ptr k} (o : Own k)
+    (hx : st.alive x = true) : ownerCode x o ≠ 0 := by
+  have hx' : aliveRaw (st.tab (cls k)) (kindIdx k) x.raw = true := hx
+  have hslot : 1 ≤ slotOf x.raw := slot_pos (hw.tabs (cls k)) hx'
+  have hwid : 1 ≤ slotWidth k := by have := oindex_lt o; omega
+  have hprod : 1 ≤ slotOf x.raw * slotWidth k := by simpa using Nat.mul_le_mul hslot hwid
+  unfold ownerCode oaddr slotBase
+  omega
 
 theorem owner_unique {u : OwnStore K} {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k}
     {o' : Own k'} (hx : u.s.alive x = true) (hy : u.s.alive y = true)
@@ -470,7 +487,7 @@ theorem putOk_iff {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (tar
   simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
 
 theorem put_eq {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (target o)} :
-    u.put n o c = (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o + 1) := rfl
+    u.put n o c = (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o) := rfl
 
 theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) (hn : u.s.alive n = true) (hc : u.s.alive c = true)
@@ -478,7 +495,7 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
   rw [put_eq]
   -- Nothing about liveness or the tables' shape changed.
   have halive : ∀ {k' : K} (q : Ptr k'),
-      ((u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o + 1)).s.alive q =
+      ((u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o)).s.alive q =
         u.s.alive q := by
     intro k' q
     rw [alive_setPar, alive_setOwnW u n o c.raw q]
@@ -542,9 +559,9 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
             unfold parW
             rw [hcl, hs]
           rw [hsame', hpar] at hpc
-          exact absurd hpc (by omega)
+          exact absurd hpc (ownerCode_ne_zero hw.store o' hx)
       rw [parW_setPar_other (u.setOwnW n o c.raw) (target o) (target o') c.raw
-        (ownerCode n o + 1) _ hne2, parW_setOwnW]
+        (ownerCode n o) _ hne2, parW_setOwnW]
       exact hpar
 
 theorem take_eq {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} (h : u.ownW n o ≠ 0) :
@@ -565,7 +582,7 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
   case neg =>
   -- What the taken field held is alive, and its back-pointer named the field.
   obtain ⟨hal, hpar⟩ : u.s.alive (⟨u.ownW n o⟩ : Ptr (target o)) = true ∧
-      u.parW (⟨u.ownW n o⟩ : Ptr (target o)) = ownerCode n o + 1 := by
+      u.parW (⟨u.ownW n o⟩ : Ptr (target o)) = ownerCode n o := by
     rcases hw.own n o hn with hz | h'
     · exact absurd hz hwz
     · exact h'
@@ -1026,7 +1043,7 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (hpar0 : u.pa
             unfold parW
             rw [show cls (target o') = cls k from by rw [kindIdx_inj hk], e]] at hparx
           rw [hpar0] at hparx
-          exact absurd hparx (by omega)
+          exact absurd hparx.symm (ownerCode_ne_zero hw.store o' hxold)
     · -- Its back-pointer was not one of those cleared, by the same uniqueness.
       rw [parW_freeSlot, parW_clearPars_other u p (owns k) _ (fun o ho hzo => ?_)]
       · exact hparx
@@ -1310,12 +1327,12 @@ theorem owned_take_other (u : OwnStore K) {k k' : K} (n : Ptr k) (o : Own k) (q 
     rw [parW_setPar_other (u.setOwnW n o 0) (target o) k' (u.ownW n o) _ q hne,
       parW_setOwnW]
 
-/-- `put` gives `c` an owner. -/
-theorem owned_put_self (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
-    (u.put n o c).owned c = true := by
+/-- `put` gives `c` an owner: the code of a live object's own field is not `0`. -/
+theorem owned_put_self (u : OwnStore K) (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own k)
+    (hn : u.s.alive n = true) (c : Ptr (target o)) : (u.put n o c).owned c = true := by
   unfold owned
   rw [put_eq, parW_setPar_self (u.setOwnW n o c.raw) (target o) c _]
-  simp [ownerCode]
+  simpa using ownerCode_ne_zero hw o hn
 
 /-- After `take`, what it held has no owner. -/
 theorem owned_take_self (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
@@ -2032,7 +2049,7 @@ theorem free!_eq_self (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = true) 
 /-- `put` gives `c` an owner, so `free` leaves it alone. -/
 @[own_facts high] theorem owned_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) (hn hc hc0 he) : (u.put n o c hn hc hc0 he).owned c = true :=
-  OwnStore.owned_put_self u.store n o c
+  OwnStore.owned_put_self u.store u.wf.store n o hn c
 
 /-- After `take`, the field is empty. -/
 @[own_facts high] theorem child_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn) :

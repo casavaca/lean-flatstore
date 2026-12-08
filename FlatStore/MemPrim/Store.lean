@@ -19,16 +19,25 @@ open Schema
 
 variable {K : Type} [Schema K]
 
-/-- One class's table. `next` is the first slot never used; `freeHead` is the first free slot plus
-one, or `0` when the free list is empty. -/
+/-- One class's table. `next` is the first slot never used; `freeHead` is the first free slot, or
+`0` when the free list is empty.
+
+Slot `0` is retired before the table is used, so no slot a caller can reach is numbered `0`. That
+is what lets `0` stand for *none* in the three places one is needed: `freeHead`, a dead header's
+link, and a back-pointer. -/
 structure Table where
   hdr : Mem
   fld : Mem
   next : Nat
   freeHead : Nat
 
-/-- A table with no slots. -/
-def Table.empty : Table := ⟨Mem.empty, Mem.empty, 0, 0⟩
+/-- A table whose one slot, slot `0`, is retired: dead at its last generation, so it is never
+alive and never goes on the free list.
+
+Retired rather than left unwritten, because that is the header `freeAt` writes to retire a slot:
+slot `0` is then an ordinary slot that was born retired, and a slot below `next` that is neither
+alive nor on the free list stays one case rather than two. -/
+def Table.empty : Table := ⟨Mem.empty.write 0 (deadHdr 0 maxGen), Mem.empty, 1, 0⟩
 
 instance : Inhabited Table := ⟨Table.empty⟩
 
@@ -369,10 +378,9 @@ generation of the slot is one more than the one its header holds. -/
       let g := genOfH (hdr.read next) + 1
       (mkRawFast next g, ⟨writeHdr hdr next kd g, fld, next + 1, 0⟩)
     else
-      let s := head - 1
-      let h := hdr.read s
+      let h := hdr.read head
       let g := genOfH h + 1
-      (mkRawFast s g, ⟨writeHdr hdr s kd g, fld, next, linkOf h⟩)
+      (mkRawFast head g, ⟨writeHdr hdr head kd g, fld, next, linkOf h⟩)
 
 /-- Write the initial words of every field in `fs`.
 
@@ -435,7 +443,7 @@ at its last generation is retired instead and stays off the list. -/
   match t with
   | ⟨hdr, fld, next, head⟩ =>
     if genOf r < maxGen then
-      ⟨hdr.write (slotOf r) (deadHdr head (genOf r)), fld, next, slotOf r + 1⟩
+      ⟨hdr.write (slotOf r) (deadHdr head (genOf r)), fld, next, slotOf r⟩
     else ⟨hdr.write (slotOf r) (deadHdr 0 (genOf r)), fld, next, head⟩
 
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
