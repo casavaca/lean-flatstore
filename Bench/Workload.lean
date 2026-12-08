@@ -511,4 +511,46 @@ def bumpOwnGen (s₀ : OwnGraph.Store) (ns : Array (Ptr OwnGraph.Kind.node)) :
       else s := ownGenBumpEdges s 8 ⟨q.raw⟩
   return s
 
+/-! ## `arrayidx` with the loop shape the store's phases have
+
+A phase-by-phase comparison only says something when the two loops have the same shape, and
+`arrayidx`'s `bump` and `sum` above are nested `for`s where every store variant walks the edge
+list by tail recursion. The difference is not cosmetic: a `for` carries its state through `forIn`,
+a generic position, so the `UInt64` accumulator and the `Nat` cursor are boxed once per step —
+heap traffic the workload never asked for, paid by the baseline and not by the store. These two
+are the same two phases over the same records as tail recursions, so that `arrayidx2` prices what
+a user writing records in an `Array` pays for the work itself. `build` is already the same shape
+in both variants and is reused as it is. -/
+
+def aiSumEdges (nodes : Array ANode) (edges : Array AEdge) (q : Nat) : Nat → UInt64 → UInt64
+  | 0, acc => acc
+  | fuel + 1, acc =>
+    let e := edges.getD q default
+    let acc := acc + (nodes.getD e.dst default).label.toUInt64
+    if e.next == 0 then acc else aiSumEdges nodes edges e.next fuel acc
+
+def sumAI2 (g : AGraph) (ns : Array Nat) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    let nd := g.nodes.getD p default
+    acc := acc + nd.label.toUInt64
+    if nd.firstEdge == 0 then pure ()
+    else acc := acc + aiSumEdges g.nodes g.edges nd.firstEdge 8 0
+  return acc
+
+def aiBumpEdges (nodes : Array ANode) (edges : Array AEdge) (q : Nat) : Nat → Array ANode
+  | 0 => nodes
+  | fuel + 1 =>
+    let e := edges.getD q default
+    let nodes := nodes.modify e.dst fun r => { r with label := r.label + 1 }
+    if e.next == 0 then nodes else aiBumpEdges nodes edges e.next fuel
+
+def bumpAI2 (g₀ : AGraph) (ns : Array Nat) : AGraph := Id.run do
+  let mut nodes := g₀.nodes
+  let edges := g₀.edges
+  for p in ns do
+    let q := (nodes.getD p default).firstEdge
+    if q == 0 then pure () else nodes := aiBumpEdges nodes edges q 8
+  return ⟨nodes, edges⟩
+
 end Example

@@ -12,13 +12,16 @@ and freed, and is measured faster than it is. The first run of a process pays fo
 memory; later runs reuse it.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
-`hashmap`, `arrayidx`, `hand`, `model`, `direct`. `slotmap` is the store written against its
-generic API and `gen` the one `slot_schema` emits, which is the same store reached through typed
-accessors; `own` and `own-gen` are their owning counterparts, where the edge list is owned and
-walked through a proof the caller already holds, with no liveness check. `hand`, `hashmap`,
-`arrayidx` and `direct` are the baselines: `arrayidx` is what a user writes without this library,
-records in an `Array` under `Nat` indices with no freeing and no liveness, and `direct` is the same
-traversal over plain arrays, with no store at all.
+`hashmap`, `arrayidx`, `arrayidx2`, `hand`, `model`, `direct`. `slotmap` is the store written
+against its generic API and `gen` the one `slot_schema` emits, which is the same store reached
+through typed accessors; `own` and `own-gen` are their owning counterparts, where the edge list is
+owned and walked through a proof the caller already holds, with no liveness check. `hand`,
+`hashmap`, `arrayidx` and `direct` are the baselines: `arrayidx` is what a user writes without
+this library, records in an `Array` under `Nat` indices with no freeing and no liveness, and
+`direct` is the same traversal over plain arrays, with no store at all. `arrayidx2` is that same
+baseline with its two reading phases written as tail recursions instead of nested `for`s, which is
+the shape every store variant has; it is the one to compare a phase against, because `arrayidx`'s
+own loops box their accumulator once per step and that cost is the baseline's and not the store's.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
@@ -77,6 +80,9 @@ readings around the call. -/
     IO Macro.OwnGraph.Store := pure (bumpOwnGen s ns)
 @[noinline] def runSumOwnGen (s : @& Macro.OwnGraph.Store)
     (ns : @& Array (Ptr Macro.OwnGraph.Kind.node)) : IO UInt64 := pure (sumOwnGen s ns)
+
+@[noinline] def runBumpAI2 (g : AGraph) (ns : Array Nat) : IO AGraph := pure (bumpAI2 g ns)
+@[noinline] def runSumAI2 (g : @& AGraph) (ns : @& Array Nat) : IO UInt64 := pure (sumAI2 g ns)
 
 @[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
 
@@ -146,6 +152,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let g ← runBumpAI g ns
     let t2 ← IO.monoNanosNow
     let r ← runSumAI g ns
+    let t3 ← IO.monoNanosNow
+    release g ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "arrayidx2" =>
+    let (ns, g) ← runBuildAI n
+    let t1 ← IO.monoNanosNow
+    let g ← runBumpAI2 g ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumAI2 g ns
     let t3 ← IO.monoNanosNow
     release g ns
     let t4 ← IO.monoNanosNow
