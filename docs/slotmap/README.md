@@ -445,25 +445,33 @@ it would not if a `get` left a second reference around for the next write to cop
 
 The benchmark builds a ring of 10⁶ nodes with two edges each (`build`), walks every edge list
 updating the labels it reaches (`bump`), then reads every node and its neighbours (`sum`), once
-with FlatStore, once with each object a record in an `Array` under a `Nat` index, and once with
+with FlatStore, twice with each object a record in an `Array` under a `Nat` index, and once with
 `Std.HashMap`. Time is measured on one core of a Ryzen 7 3700X, each run in its own process, the
 minimum of fifteen runs; instructions are counted with `valgrind --tool=callgrind`, which gives the
 same count on any machine.
 
-| ms | FlatStore | `Array` + index | `Std.HashMap` |
-|---|---|---|---|
-| total | 211 | **186** | 352 |
-| build | 128 | 51 | 158 |
-| bump | 48 | 48 | 57 |
-| sum | **35** | 86 | 134 |
-| instructions ×10⁹ | 3.15 | 1.87 | 3.49 |
+| ms | FlatStore | `Array` + index | `Array`, same loops | `Std.HashMap` |
+|---|---|---|---|---|
+| total | 220 | 178 | **118** | 356 |
+| build | 128 | 50 | 52 | 166 |
+| bump | 52 | 43 | **29** | 55 |
+| sum | 37 | 82 | 37 | 134 |
+| instructions ×10⁹ | 2.84 | 1.87 | 1.16 | 3.49 |
 
-**Reading is 2.4× faster than records in an `Array` and 3.8× faster than the hash map**, because an
-object's fields are consecutive words at an address FlatStore computes rather than a pointer to
-follow. **Allocating is 2.5× slower than a push**, which is what buys freeing and a handle that
-stays dead. Over the whole ring that is 14% more time than the `Array`, and 40% less than the hash
-map. An `Array` under an index cannot free an object and cannot tell a stale index from a live one;
-every variant and how to reproduce the numbers: [`benchmarks.md`](benchmarks.md).
+The third column is the same `Array` code with its two reading loops written as tail recursions,
+which is the shape FlatStore's are. The shape matters: a `for` carries its state through `forIn`, a
+generic position, so its accumulator and cursor box once per step, and that is the baseline's cost
+and not FlatStore's. Compare a phase against the third column, and the whole ring against the
+second, which is the code a user would write.
+
+**Reading takes the time records in an `Array` take, and 3.6× less than the hash map** — and it
+gets there on 3.4× the array's instructions, 0.44 against 0.13·10⁹ for `sum`. An object's fields are
+consecutive words at an address FlatStore computes rather than a pointer to follow, so the loads
+stream where the array's stall: same cycles, 3.4× the work retired. **Allocating is 2.5× slower
+than a push**, which is what buys freeing and a handle that stays dead. Over the whole ring that is
+24% more time than the `Array` and 38% less than the hash map. An `Array` under an index cannot
+free an object and cannot tell a stale index from a live one; every variant and how to reproduce
+the numbers: [`benchmarks.md`](benchmarks.md).
 
 ## More
 
