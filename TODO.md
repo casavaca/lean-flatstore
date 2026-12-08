@@ -23,10 +23,19 @@
     holding it does not count as releasing it, and `FloatLetIn` sinks that `fset` below the
     `reset` because a single-constructor structure's `cases` has one branch. A reproducer is a
     structure in an array, taken out, one field changed, put back.
-  - **Flatten `Store` into four `Vector`s**, so there is no `Table` constructor to allocate and
-    nothing to trick. It also takes the 2·10⁵ allocations the edge loop still does, where `claim`'s
-    two branches share a join point and `ResetReuse` cannot follow the `jmp`. Costs the `tab_*`,
-    `alloc_eq` and `Wf` proofs in `Spec.lean`.
+  - **Keep the store one field wide.** Flattening it into four `Vector`s was measured and is
+    worse: `gen` goes from 3407.07e6 to 3670.51e6 instructions (+7.7%), `churn-slotmap` +8.4%, and
+    a ring's `lean_alloc_ctor` goes from 200,014 to 800,013. A single-field structure is erased, so
+    `Store = ⟨Vector Table 32⟩` compiles to a bare `Array Table` and a store is not an object at
+    all; four fields make it one, and its constructor lands in the join point after `Mem.write`'s
+    two paths, where `ResetReuse` cannot reach it, so every operation allocates and frees a store.
+    Making `Mem.write` `@[noinline]` removes that join point and the 800k allocations with it, and
+    `gen` is still +4.6%, so the ceiling for that layout is −2% to −3.5%, not the −20% this entry
+    used to estimate. The branch is `flattab`.
+    What this leaves is **a store that is still one field**: `Vector Mem (3 * numCls)`, with `next`
+    and `freeHead` in a two-word memory of their own, so no operation builds a constructor at all.
+    Counting the allocations and the reference-count traffic it would remove puts it around −11% of
+    a ring; it has not been measured, and it moves the free list's head into the memory layer.
 
 - **Fields per kind.** `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by case
   analysis on pairs of fields, so a kind of about 100 fields exceeds the default `maxHeartbeats`.
