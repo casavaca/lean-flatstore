@@ -597,6 +597,22 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (he : $getId s p = Ptr?.nil := by own_tactic) :
             _root_.FlatStore.Alloced $tgtPtrId $storeId :=
           s.allocIntoW p $ownPat $wrStx $pfStx hp he))
+      -- A head insertion, when the kind the field holds has exactly one own field that holds its
+      -- own kind — which is what makes the field the head of a list. The new object goes in the
+      -- field and the old head goes under it, in one pass: `take`, `newInto` and `put` write three
+      -- words twice each, and this writes each once. The field being empty is not a condition, so
+      -- the only one left is that the object pushed onto is alive.
+      let links := tgtSpec.owns.filter (·.target == o.target)
+      if links.size == 1 then
+        let link := links[0]!
+        let linkPat := mkIdent (ownTypeName schema o.target ++ link.name)
+        elabCommand (← `(command|
+          @[own_facts, inline]
+          def $(mkIdent (ns ++ Name.mkSimple ("push" ++ o.name.getString!.capitalize)))
+              (s : $storeId) (p : $ptrId) $tgtBinders*
+              (hp : $aliveId s p := by own_tactic) :
+              _root_.FlatStore.Alloced $tgtPtrId $storeId :=
+            s.pushOwnW p $ownPat $linkPat rfl $wrStx $pfStx hp))
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a

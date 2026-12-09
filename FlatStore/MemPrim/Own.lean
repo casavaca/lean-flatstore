@@ -71,9 +71,65 @@ instance : Inhabited (OwnStore K) := ⟨empty⟩
 /-- What a back-pointer holds for the own field `o` of `x`: the field's address and its class. -/
 @[inline] def ownerCode {k : K} (x : Ptr k) (o : Own k) : Nat := oaddr x o * 32 + (cls k).val
 
+/-- `ownerCode` with the address guarded once, which is what `put` writes.
+
+The address of an own field is a shift, a multiplication and an addition, and `ownerCode` is two
+operations more. In the `Nat` they are operations on boxed values, one call and one `dec` each; for
+a pointer that is a machine word — every pointer a memory can hand out — the address is three
+register operations instead, and only the code itself stays a `Nat`. `ownerCodeG_eq` is the bridge,
+and `put_eq` is where it is spent, so no law below is stated about either path. -/
+@[inline] def ownerCodeG {k : K} (x : Ptr k) (o : Own k) : Nat :=
+  let u := x.raw.toUSize
+  if _h : u.toNat = x.raw then
+    (baseOfU (slotWidth k) u + (oindex o).toUSize).toNat * 32 + (cls k).val
+  else ownerCode x o
+
+theorem ownerCodeG_eq {k : K} (x : Ptr k) (o : Own k) : ownerCodeG x o = ownerCode x o := by
+  simp only [ownerCodeG, ownerCode, oaddr]
+  split
+  · rename_i h
+    rw [baseOfU_add_toNat (slotWidth_lt k) (oindex_lt' o) h]
+  · rfl
+
+/-- Read the own word of the field `o` of the slot of the raw pointer `r`, guarding the address
+once. The read side of `writeOwnG`, for `writeOwnG`'s reason. -/
+@[inline] def readOwnG (m : @& Mem) (r : Nat) {k : K} (o : Own k) : Nat :=
+  let u := r.toUSize
+  if _h : u.toNat = r then m.readAt (baseOfU (slotWidth k) u + (oindex o).toUSize)
+  else m.read (slotBase (slotWidth k) r + oindex o)
+
+theorem readOwnG_eq (m : Mem) (r : Nat) {k : K} (o : Own k) :
+    readOwnG m r o = m.read (slotBase (slotWidth k) r + oindex o) := by
+  simp only [readOwnG]
+  split
+  · rename_i h
+    rw [Mem.readAt_eq, baseOfU_add_toNat (slotWidth_lt k) (oindex_lt' o) h]
+  · rfl
+
 /-- The word in the own field `o` of `x`: the raw pointer of what it holds, `0` when empty. -/
 @[inline] def ownW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : Nat :=
+  readOwnG (u.s.tab (cls k)).fld x.raw o
+
+/-- `ownW` is the read at the own field's address; the guard above is not in any law. -/
+theorem ownW_eq (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) :
+    u.ownW x o = (u.s.tab (cls k)).fld.read (oaddr x o) := by
+  unfold ownW oaddr
+  rw [readOwnG_eq]
+
+/-- The same word, with the address left a `Nat`: this is what `childA` reads, and `childA` is the
+read a walk down a chain of own fields goes through.
+
+⚠️ The two are the same word and not the same code. `ownW`'s guard is a branch, and a branch
+inlined at every unchecked read moves the join point the table's `reset` sits at — the hazard
+`Store.getA`'s comment names. Measured on `own-gen` at n = 10⁶: with the walk's reads going through
+the guard, `build` is 40.0·10⁶ instructions cheaper and `bump` and `sum` are 92.5·10⁶ dearer
+together. So the walk reads here, and `take` — which reads once per push, on the write path —
+reads through `ownW`. -/
+@[inline] def ownWN (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : Nat :=
   (u.s.tab (cls k)).fld.read (oaddr x o)
+
+theorem ownWN_eq (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : u.ownWN x o = u.ownW x o :=
+  (ownW_eq u x o).symm
 
 /-- The back-pointer of `p`. -/
 @[inline] def parW (u : OwnStore K) {k : K} (p : Ptr k) : Nat :=
@@ -88,12 +144,35 @@ instance : Inhabited (OwnStore K) := ⟨empty⟩
 
 /-- `child` for a pointer known to be alive: it does not test liveness. -/
 @[inline] def childA (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (_h : u.s.alive x) :
-    Ptr? (target o) := ⟨u.ownW x o⟩
+    Ptr? (target o) := ⟨u.ownWN x o⟩
 
 /-! ## Writing an own word
 
 An own field is a word of its object's slot, written the way a data field's word is.
 -/
+
+/-- Write the own word of the field `o` of the slot of the raw pointer `r`, guarding the address
+once.
+
+This is `writeFieldG`'s shape, and it is here for `writeFieldG`'s reason. A pointer that is a
+machine word has the slot's address, the word's address and the bounds compare inside the write all
+in registers; one that is not — at or above `2 ^ 64`, which no memory can hand out — takes the
+`Nat` path, where each of those is a `Nat` operation on a boxed value. The guard sits here, below
+the table constructor `setOwnW` builds, because that constructor has to stay in the caller's
+straight line for `ResetReuse` to find the table's cell: the same position `Mem.write`'s own branch
+sits in. `writeOwnG_eq` is the bridge, so no law below is stated about either path. -/
+@[inline] def writeOwnG (m : Mem) (r : Nat) {k : K} (o : Own k) (v : Nat) : Mem :=
+  let u := r.toUSize
+  if _h : u.toNat = r then m.writeAt (baseOfU (slotWidth k) u + (oindex o).toUSize) v
+  else m.write (slotBase (slotWidth k) r + oindex o) v
+
+theorem writeOwnG_eq (m : Mem) (r : Nat) {k : K} (o : Own k) (v : Nat) :
+    writeOwnG m r o v = m.write (slotBase (slotWidth k) r + oindex o) v := by
+  simp only [writeOwnG]
+  split
+  · rename_i h
+    rw [Mem.writeAt_eq, baseOfU_add_toNat (slotWidth_lt k) (oindex_lt' o) h]
+  · rfl
 
 /-- Write `v` into the own field `o` of `x`. -/
 @[inline] def setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) : OwnStore K :=
@@ -102,7 +181,7 @@ An own field is a word of its object's slot, written the way a data field's word
     ⟨s.modifyTab (cls k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
-        ⟨hdr, fld.write (slotBase (slotWidth k) x.raw + oindex o) v, next, head⟩,
+        ⟨hdr, writeOwnG fld x.raw o v, next, head⟩,
       pars⟩
 
 /-- Empty the own fields `os` of the slot that starts at `base`. -/
@@ -120,9 +199,23 @@ An own field is a word of its object's slot, written the way a data field's word
         ⟨hdr, clearOwnsAt fld (slotBase (slotWidth k) x.raw) (owns k), next, head⟩,
       pars⟩
 
+/-- Write the back-pointer of the slot of the raw pointer `r`, guarding the address once:
+`writeOwnG`'s shape on the back-pointer memory, where the address is the slot number alone.
+`writeParG_eq` is the bridge. -/
+@[inline] def writeParG (m : Mem) (r v : Nat) : Mem :=
+  let u := r.toUSize
+  if _h : u.toNat = r then m.writeAt (slotOfU u) v else m.write (slotOf r) v
+
+theorem writeParG_eq (m : Mem) (r v : Nat) : writeParG m r v = m.write (slotOf r) v := by
+  simp only [writeParG]
+  split
+  · rename_i h
+    rw [Mem.writeAt_eq, slotOfU_toNat h]
+  · rfl
+
 /-- Set the back-pointer of the object whose raw pointer is `w`, of kind `k'`. -/
 @[inline] def setPar (u : OwnStore K) (k' : K) (w v : Nat) : OwnStore K :=
-  u.modifyPar (cls k') fun m => m.write (slotOf w) v
+  u.modifyPar (cls k') fun m => writeParG m w v
 
 /-! ## The operations -/
 
@@ -153,7 +246,7 @@ field. It writes without testing anything; `owf_put` is what asks for the four c
 which the write keeps the invariant. -/
 @[inline] def put (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
     OwnStore K :=
-  (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o)
+  (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCodeG n o)
 
 /-- Whether `put n o c` keeps the invariant: `n` and `c` alive, `c` unowned, the field empty. -/
 @[inline] def putOk (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
@@ -168,6 +261,38 @@ nothing to hand back and no back-pointer to clear. -/
   let w := u.ownW n o
   if w == 0 then (.nil, u)
   else (⟨w⟩, (u.setOwnW n o 0).setPar (target o) w 0)
+
+/-- A new object whose data words `wr` writes and whose own field `o` holds `v`: the own fields
+are emptied and `o` filled by the same run of writes that writes the data fields, while the table
+is out of the vector for the allocation. `allocLinkW_eq` says this is `allocW` and a write to the
+field afterwards, and `allocLinkW_zero` says that linking nothing is `allocW` itself. -/
+@[inline] def allocLinkW (u : OwnStore K) (k : K) (o : Own k) (v : Nat) (wr : Mem → Nat → Mem) :
+    Ptr k × OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.allocW k fun m base =>
+        (clearOwnsAt (wr m base) base (owns k)).write (base + oindex o) v with
+    | (p, s') => (p, ⟨s', pars⟩)
+
+/-- Push a new object onto the head of the own list that the field `o` of `n` starts: the object
+`wr` writes takes the old head over in its own field `o'`, and `o` of `n` takes the new object.
+
+One pass: the old head is read once; the field of `n` is written once, where the three steps empty
+it and then fill it; the old head's back-pointer is written once, where they clear it and then set
+it; and the link is written inside the allocation's own run of writes, where they take the table
+out a second time for it. `pushOwnW_eq` is what says it is those three steps.
+
+An empty field is a case, and the `put` is written inside both of its branches rather than once
+after them. The difference is the compiler's: after the branch the store the `put` takes apart is
+a join point's parameter — measured at 4 instructions per push on `b-own-gen-1e`, which is small,
+and the shape costs nothing to write. -/
+@[inline] def pushOwnW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (wr : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
+  let w := u.ownW n o
+  match u.allocLinkW (target o) o' w wr with
+  | (p, u1) =>
+    (p, if w == 0 then u1.put n o p
+        else (u1.setPar (target o') w (ownerCodeG p o')).put n o p)
 
 /-- Clear the back-pointers of what the own fields `os` of `x` hold. -/
 @[specialize] def clearPars (u : OwnStore K) {k : K} (x : Ptr k) : List (Own k) → OwnStore K
@@ -296,7 +421,7 @@ theorem fld_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
     show ((s.modifyTab (cls k) _).tab (cls k)).fld = _
     rw [tab_modifyTab_self s (cls k) _]
     cases s.tab (cls k)
-    rfl
+    exact writeOwnG_eq _ _ o v
 
 theorem tab_setOwnW_other (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat)
     (c : Fin numCls) (hc : c ≠ cls k) : (u.setOwnW x o v).s.tab c = u.s.tab c := by
@@ -332,12 +457,14 @@ theorem modifyPar_eq (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem) :
 theorem par_setPar_self (u : OwnStore K) (k' : K) (w v : Nat) :
     (u.setPar k' w v).par (cls k') = (u.par (cls k')).write (slotOf w) v := by
   unfold setPar
+  simp only [writeParG_eq]
   rw [modifyPar_eq]
   exact Vector.getElem_set_self (cls k').isLt
 
 theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Fin numCls)
     (hc : c ≠ cls k') : (u.setPar k' w v).par c = u.par c := by
   unfold setPar
+  simp only [writeParG_eq]
   rw [modifyPar_eq]
   exact Vector.getElem_set_ne (cls k').isLt c.isLt (fun e => hc (Fin.ext e.symm))
 
@@ -355,7 +482,7 @@ theorem alive_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : N
 
 @[simp] theorem ownW_setPar (u : OwnStore K) {k : K} (k'' : K) (w v : Nat) (x : Ptr k)
     (o : Own k) : (u.setPar k'' w v).ownW x o = u.ownW x o := by
-  unfold ownW
+  simp only [ownW_eq]
   rw [s_setPar]
 
 @[simp] theorem parW_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
@@ -365,14 +492,14 @@ theorem alive_setOwnW (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : N
 
 theorem ownW_setOwnW_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
     (u.setOwnW x o v).ownW x o = v := by
-  unfold ownW
+  simp only [ownW_eq]
   rw [fld_setOwnW u x o v, Mem.read_write_self]
 
 theorem ownW_setOwnW_other (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (v : Nat)
     (y : Ptr k') (o' : Own k')
     (hne : cls k' ≠ cls k ∨ oaddr y o' ≠ oaddr x o) :
     (u.setOwnW x o v).ownW y o' = u.ownW y o' := by
-  unfold ownW
+  simp only [ownW_eq]
   by_cases hc : cls k' = cls k
   case neg => rw [tab_setOwnW_other u x o v (cls k') hc]
   case pos =>
@@ -397,6 +524,71 @@ theorem parW_setPar_other (u : OwnStore K) (k' k'' : K) (w v : Nat) (q : Ptr k''
     · rw [hc, par_setPar_self u k' w v, Mem.read_write_of_ne _ _ hs]
     · rw [par_setPar_other u k' w v (cls k'') hc]
 
+/-! ### Writes against writes
+
+A run of writes to a store can be sorted and collapsed, because each write is one word of one
+memory: two writes to one word leave the second, two writes to different words commute, and an own
+word and a back-pointer are in two different fields of the record, so those two never meet at all.
+What it buys is `pushOwnW_eq`: an operation that writes each word once is the composition of
+operations that write three of them twice.
+-/
+
+/-- Writing an own field twice is writing it once, with the second word. -/
+theorem setOwnW_setOwnW_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (a b : Nat) :
+    (u.setOwnW x o a).setOwnW x o b = u.setOwnW x o b := by
+  cases u with
+  | mk s pars =>
+    show (⟨(s.modifyTab (cls k) _).modifyTab (cls k) _, pars⟩ : OwnStore K) = ⟨_, _⟩
+    rw [modifyTab_modifyTab_self]
+    exact congrArg (fun g => (⟨s.modifyTab (cls k) g, pars⟩ : OwnStore K))
+      (funext fun t => by cases t; simp only [writeOwnG_eq, Mem.write_write_self])
+
+/-- An own word and a back-pointer are different fields of the record, so the two writes commute
+whatever they are. -/
+theorem setOwnW_setPar_comm (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (a : Nat)
+    (k' : K) (w v : Nat) :
+    (u.setPar k' w v).setOwnW x o a = (u.setOwnW x o a).setPar k' w v := by
+  cases u with
+  | mk s pars => rfl
+
+/-- Writing a back-pointer twice is writing it once, with the second word. -/
+theorem setPar_setPar_self (u : OwnStore K) (k' : K) (w a b : Nat) :
+    (u.setPar k' w a).setPar k' w b = u.setPar k' w b := by
+  unfold OwnStore.setPar
+  rw [modifyPar_eq, modifyPar_eq, modifyPar_eq]
+  show (⟨_, _⟩ : OwnStore K) = ⟨_, _⟩
+  congr 1
+  rw [show (⟨u.s, u.pars.set (cls k').val (writeParG u.pars[(cls k').val] w a) (cls k').isLt⟩
+        : OwnStore K).pars
+      = u.pars.set (cls k').val (writeParG u.pars[(cls k').val] w a) (cls k').isLt from rfl,
+    Vector.getElem_set_self (cls k').isLt, Vector.set_set]
+  simp only [writeParG_eq, Mem.write_write_self]
+
+/-- Writes to two own fields that are not the same word commute. -/
+theorem setOwnW_setOwnW_comm (u : OwnStore K) {k k' : K} (x : Ptr k) (o : Own k) (a : Nat)
+    (y : Ptr k') (o' : Own k') (b : Nat)
+    (hne : cls k' ≠ cls k ∨ oaddr y o' ≠ oaddr x o) :
+    (u.setOwnW x o a).setOwnW y o' b = (u.setOwnW y o' b).setOwnW x o a := by
+  cases u with
+  | mk s pars =>
+    by_cases hc : cls k' = cls k
+    case neg =>
+      show (⟨(s.modifyTab (cls k) _).modifyTab (cls k') _, pars⟩ : OwnStore K) = ⟨_, _⟩
+      exact congrArg (fun t => (⟨t, pars⟩ : OwnStore K))
+        (modifyTab_modifyTab_comm s (cls k) (cls k') (fun e => hc e.symm) _ _)
+    case pos =>
+      have ha : oaddr y o' ≠ oaddr x o := by
+        rcases hne with h | h
+        · exact absurd hc h
+        · exact h
+      show (⟨(s.modifyTab (cls k) _).modifyTab (cls k') _, pars⟩ : OwnStore K) = ⟨_, _⟩
+      rw [hc, modifyTab_modifyTab_self, modifyTab_modifyTab_self]
+      exact congrArg (fun g => (⟨s.modifyTab (cls k) g, pars⟩ : OwnStore K))
+        (funext fun t => by
+          cases t
+          simp only [writeOwnG_eq]
+          rw [Mem.write_comm _ (fun e => ha (by unfold oaddr; omega))])
+
 /-! ### A data write touches no own word and no back-pointer -/
 
 @[simp] theorem s_set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
@@ -413,7 +605,7 @@ theorem parW_setPar_other (u : OwnStore K) (k' k'' : K) (w v : Nat) (q : Ptr k''
 theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (x : Ptr k')
     (o : Own k') (hx : u.s.alive x = true) :
     (u.set p f v).ownW x o = u.ownW x o := by
-  unfold ownW
+  simp only [ownW_eq]
   by_cases hp : u.s.alive p = true
   case neg =>
     -- A write through a dead pointer changes nothing.
@@ -563,7 +755,9 @@ theorem putOk_iff {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (tar
   simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
 
 theorem put_eq {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (target o)} :
-    u.put n o c = (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o) := rfl
+    u.put n o c = (u.setOwnW n o c.raw).setPar (target o) c.raw (ownerCode n o) := by
+  unfold put
+  rw [ownerCodeG_eq]
 
 theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
     (c : Ptr (target o)) (hn : u.s.alive n = true) (hc : u.s.alive c = true)
@@ -592,7 +786,7 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
         · show (st.modifyTab (cls k) _).tab (cls k) = _
           rw [tab_modifyTab_self st (cls k) _]
           cases st.tab (cls k)
-          rfl
+          simp only [writeOwnG_eq, oaddr]
       · rw [tab_setOwnW_other ⟨st, pars⟩ n o c.raw cc hcc]
         exact hw.store.tabs cc
   · rw [halive] at hx
@@ -685,7 +879,7 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
         · show (st.modifyTab (cls k) _).tab (cls k) = _
           rw [tab_modifyTab_self st (cls k) _]
           cases st.tab (cls k)
-          rfl
+          simp only [writeOwnG_eq, oaddr]
       · rw [tab_setOwnW_other ⟨st, pars⟩ n o 0 cc hcc]
         exact hw.store.tabs cc
   · rw [halive] at hx
@@ -823,7 +1017,7 @@ theorem alive_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') :
 
 theorem ownW_clearOwns_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) :
     (u.clearOwns x).ownW x o = 0 := by
-  unfold ownW
+  simp only [ownW_eq]
   cases u with
   | mk st pars =>
     show ((st.modifyTab (cls k) _).tab (cls k)).fld.read (oaddr x o) = 0
@@ -836,7 +1030,7 @@ theorem ownW_clearOwns_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) :
 theorem ownW_clearOwns_other (u : OwnStore K) {k k' : K} (x : Ptr k) (y : Ptr k') (o' : Own k')
     (hne : cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf x.raw) :
     (u.clearOwns x).ownW y o' = u.ownW y o' := by
-  unfold ownW
+  simp only [ownW_eq]
   refine read_fld_clearOwns u x (cls k') (oaddr y o') ?_
   rcases hne with hc | hs
   · exact Or.inl hc
@@ -962,6 +1156,7 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
       have hownW : (((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0)).ownW x o' =
           u.ownW x o' := by
         rw [ownW_setPar, ownW_clearOwns_other ⟨st', u.pars⟩ p x o' hne]
+        simp only [ownW_eq]
         show (st'.tab (cls k')).fld.read (oaddr x o') = _
         rw [← show (u.s.alloc k init).2 = st' from by rw [halloc]]
         exact read_fld_alloc hw.store k init (cls k') (oaddr x o') (by
@@ -1008,6 +1203,7 @@ theorem allocW_clear (st : Store K) (pars : Vector Mem numCls) (k : K) (wr : Mem
 theorem setPar_zero_of_read (u : OwnStore K) (k' : K) (w : Nat)
     (h : (u.par (cls k')).read (slotOf w) = 0) : u.setPar k' w 0 = u := by
   unfold setPar
+  simp only [writeParG_eq]
   rw [modifyPar_eq]
   cases u with
   | mk s pars =>
@@ -1056,6 +1252,102 @@ theorem owf_allocW {u : OwnStore K} (hw : OWf u) (k : K) (wr : Mem → Nat → M
   rw [allocW_eq u k init wr hi hw]
   exact owf_alloc hw k init
 
+/-! ### `allocLinkW` and `pushOwnW`
+
+A one-pass head insertion. The three steps a user writes — take the old head out, allocate the new
+object into the field, hang the old head under it — write three words twice each: the own field of
+the object pushed onto (emptied, then filled), the old head's back-pointer (cleared, then set), and
+the new object's own field (emptied by the allocation, then filled). `pushOwnW` writes each once,
+and the two theorems below say it is those three steps.
+
+The argument is that the three steps, with the allocation moved to the front, make six writes in an
+order that sorts: an own word against a back-pointer always commutes, and the two writes of each of
+the three words come together and collapse. The allocation has to be first for the sorting to stay
+inside this file's lemmas — a write cannot be carried across it, because what the allocation writes
+depends on where the claim put the new object.
+-/
+
+/-- Linking nothing is allocating: the word the field is written is the `0` the clearing left. -/
+theorem allocLinkW_zero (u : OwnStore K) (k : K) (o : Own k) (wr : Mem → Nat → Mem) :
+    u.allocLinkW k o 0 wr = u.allocW k wr := by
+  have he : (fun (m : Mem) (base : Nat) =>
+      (clearOwnsAt (wr m base) base (owns k)).write (base + oindex o) 0)
+      = fun m base => clearOwnsAt (wr m base) base (owns k) :=
+    funext fun m => funext fun base =>
+      Mem.write_eq_self _ (read_fld_clearOwns_self base (owns k) (mem_owns o) _)
+  cases u with
+  | mk s pars =>
+    show (match s.allocW k (fun m base =>
+        (clearOwnsAt (wr m base) base (owns k)).write (base + oindex o) 0) with
+      | (p, s') => (p, (⟨s', pars⟩ : OwnStore K))) = _
+    rw [he]
+    rfl
+
+/-- Writing the own word inside the allocation's run of writes leaves what writing it afterwards
+leaves. -/
+theorem allocLinkW_eq (u : OwnStore K) (hw : Wf u.s) (k : K) (o : Own k) (v : Nat)
+    (wr : Mem → Nat → Mem) :
+    u.allocLinkW k o v wr =
+      ((u.allocW k wr).1, (u.allocW k wr).2.setOwnW (u.allocW k wr).1 o v) := by
+  cases u with
+  | mk s pars =>
+    show (match s.allocW k (fun m base =>
+        (clearOwnsAt (wr m base) base (owns k)).write (base + oindex o) v) with
+      | (p, s') => (p, (⟨s', pars⟩ : OwnStore K))) = _
+    rw [allocW_post s hw k (fun m base => clearOwnsAt (wr m base) base (owns k)) (oindex o) v]
+    show ((s.allocW k _).1, (⟨_, pars⟩ : OwnStore K)) = _
+    rw [Prod.mk.injEq]
+    refine ⟨rfl, ?_⟩
+    show (⟨_, pars⟩ : OwnStore K) = setOwnW ⟨_, pars⟩ _ o v
+    unfold setOwnW
+    exact congrArg (fun g => (⟨Store.modifyTab _ (cls k) g, pars⟩ : OwnStore K))
+      (funext fun t => by cases t; simp only [writeOwnG_eq]; rfl)
+
+/-- The six writes of the three steps, sorted and collapsed into four: the own word of `n` is
+written once, the old head's back-pointer once, and the new object's own word once. -/
+theorem push_chain (A : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (p : Ptr (target o))
+    (o' : Own (target o)) (kc : K) (w c2 r : Nat)
+    (hne : cls (target o) ≠ cls k ∨ oaddr p o' ≠ oaddr n o) :
+    ((((A.setOwnW n o 0).setPar kc w 0).setOwnW p o' w).setPar kc w c2).setOwnW n o r
+      = ((A.setOwnW p o' w).setPar kc w c2).setOwnW n o r := by
+  rw [← setOwnW_setPar_comm A n o 0 kc w 0,
+    setOwnW_setOwnW_comm (A.setPar kc w 0) n o 0 p o' w hne,
+    ← setOwnW_setPar_comm ((A.setPar kc w 0).setOwnW p o' w) n o 0 kc w c2,
+    setOwnW_setOwnW_self (((A.setPar kc w 0).setOwnW p o' w).setPar kc w c2) n o 0 r,
+    setOwnW_setPar_comm A p o' w kc w 0,
+    setPar_setPar_self (A.setOwnW p o' w) kc w 0 c2]
+
+/-- The one pass is the three steps: allocate the new object, take the old head out of the field,
+link it under the new object, and put the new object in the field.
+
+The two facts the caller brings are what the invariant gives at the layer above: the allocation
+leaves the field it is about to be put in alone, and the new object's own word is not the own word
+the push empties. -/
+theorem pushOwnW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hframe : (u.allocW (target o) wr).2.ownW n o = u.ownW n o)
+    (hne : cls (target o) ≠ cls k ∨ oaddr (u.allocW (target o) wr).1 o' ≠ oaddr n o) :
+    u.pushOwnW n o o' wr =
+      ((u.allocW (target o) wr).1,
+        (if u.ownW n o == 0 then ((u.allocW (target o) wr).2.take n o).2
+         else (((u.allocW (target o) wr).2.take n o).2).put (u.allocW (target o) wr).1 o'
+                ⟨u.ownW n o⟩).put n o (u.allocW (target o) wr).1) := by
+  simp only [pushOwnW]
+  by_cases hz : u.ownW n o = 0
+  · rw [hz]
+    simp only [beq_self_eq_true, ite_true]
+    rw [allocLinkW_zero, take_eq_self (hframe.trans hz)]
+  · rw [allocLinkW_eq u hw (target o) o' (u.ownW n o) wr]
+    simp only [beq_iff_eq, hz, ite_false]
+    rw [take_eq (by rw [hframe]; exact hz)]
+    simp only [hframe, put_eq, ownerCodeG_eq]
+    rw [htgt]
+    exact Prod.ext rfl
+      (congrArg (fun U => U.setPar (target o) (u.allocW (target o) wr).1.raw (ownerCode n o))
+        (push_chain (u.allocW (target o) wr).2 n o (u.allocW (target o) wr).1 o' (target o)
+          (u.ownW n o) (ownerCode (u.allocW (target o) wr).1 o')
+          (u.allocW (target o) wr).1.raw hne).symm)
+
 /-! ### `free`
 
 The back-pointers of what the freed object held are cleared, and then its slot is freed. Every
@@ -1076,7 +1368,7 @@ would agree and the owners would be the same object.
 
 theorem ownW_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k)) (y : Ptr k')
     (o' : Own k') : (clearPars u x os).ownW y o' = u.ownW y o' := by
-  unfold ownW
+  simp only [ownW_eq]
   rw [s_clearPars]
 
 theorem alive_clearPars (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List (Own k)) (q : Ptr k') :
@@ -1119,7 +1411,7 @@ theorem parW_clearPars_other (u : OwnStore K) {k k' : K} (x : Ptr k) (os : List 
 
 theorem ownW_freeSlot (u : OwnStore K) {k k' : K} (p : Ptr k) (x : Ptr k') (o' : Own k') :
     (u.freeSlot p).ownW x o' = u.ownW x o' := by
-  unfold ownW
+  simp only [ownW_eq]
   rw [s_freeSlot, fld_free u.s p (cls k')]
 
 theorem free_eq {u : OwnStore K} {k : K} {p : Ptr k} (h : u.s.alive p = true) :
@@ -1603,6 +1895,7 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     simp only
     rw [ownW_setPar, ownW_clearOwns_other ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 x o'
       hother]
+    simp only [ownW_eq]
     show (((u.s.alloc k init).2).tab (cls k')).fld.read (oaddr x o') = _
     exact read_fld_alloc hw.store k init (cls k') (oaddr x o') haddr
   unfold child
@@ -2021,7 +2314,7 @@ theorem owned_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f)
 @[own_facts] theorem childA_eq_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k)
     (h : u.alive x) : u.childA x o h = u.child x o := by
   unfold childA child OwnStore.childA OwnStore.child
-  rw [ite_eq_left (show u.store.s.alive x = true from h)]
+  rw [ite_eq_left (show u.store.s.alive x = true from h), OwnStore.ownWN_eq]
 
 /-- What a non-empty own field of a live object holds is alive. -/
 theorem alive_child (u : OwnMap K) {k : K} (x : Ptr k) (o : Own k) {c : Ptr (target o)}
@@ -2334,6 +2627,13 @@ theorem owned_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (hn) 
 /-- An empty field has nothing to take: the store is the one that went in. -/
 theorem mk_eq {a b : OwnStore K} (ha : OWf a) (hb : OWf b) (h : a = b) :
     (⟨a, ha⟩ : OwnMap K) = ⟨b, hb⟩ := by subst h; rfl
+
+/-- Two allocations that handed out the same pointer and left the same store are equal. -/
+theorem alloced_eq {α : Type} (p : α) {a b : OwnMap K} (h : a.store = b.store) :
+    (⟨p, a⟩ : Alloced α (OwnMap K)) = ⟨p, b⟩ := by
+  obtain ⟨sa, ha⟩ := a
+  obtain ⟨sb, hb⟩ := b
+  exact congrArg _ (mk_eq ha hb h)
 
 theorem take_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn)
     (hz : u.store.ownW n o = 0) : (u.take n o hn).store = u := by
@@ -2960,6 +3260,300 @@ theorem allocOwningW_store (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (targ
       (Or.inl (of_eq_true (distinct_allocW u k wr hw x hx)))]
   exact child_allocW u k wr hw x o' hx
 
+/-! ## `pushOwnW`: a head insertion in one pass
+
+The three operations a user writes to push an object onto the head of an own list — take the old
+head out of the field, allocate the new object into the field, hang the old head under it — write
+three words twice each. `pushOwnW` writes each once, in one allocation and three writes, and
+`pushOwnW_eq` says it is those three operations with the allocation moved to the front.
+
+`pushRefW` is that composition, written out, with its conditions discharged: it is what the
+equality is against, and it is where the invariant of the one-pass operation comes from.
+-/
+
+/-- A pointer read at a kind the schema says is that kind reads the same. The own field a push
+links the old head into is a field of the kind that is pushed, and that it targets the same kind
+is what makes the list a list — but it is a fact about the schema, so the two types have to be
+brought together by hand. -/
+theorem alive_kind_eq {k k' : K} (h : k = k') (u : OwnMap K) (p : Ptr k) :
+    u.alive (⟨p.raw⟩ : Ptr k') = u.alive p := by subst h; rfl
+
+theorem owned_kind_eq {k k' : K} (h : k = k') (u : OwnMap K) (p : Ptr k) :
+    u.owned (⟨p.raw⟩ : Ptr k') = u.owned p := by subst h; rfl
+
+/-- An allocation leaves the field alone, so what a `take` after it hands back is what the field
+held before it. -/
+theorem taken_allocW_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn : u.alive n) (hn') :
+    ((u.allocW (target o) wr hw).store.take n o hn').taken = u.child n o := by
+  rw [taken_take _ n o hn', child_allocW u (target o) wr hw n o hn]
+
+/-- What the field held is not what the allocation handed out: it was alive before it. -/
+theorem distinct_allocW_child (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (wr : Mem → Nat → Mem) (hw : WritesFields (target o) wr) (hn : u.alive n)
+    {c : Ptr (target o)} (hq : (u.child n o).toOption = some c) :
+    Distinct (u.allocW (target o) wr hw).ptr c :=
+  of_eq_true (distinct_allocW' u (target o) wr hw c (alive_child u n o hn hq))
+
+/-- Nothing owns what the allocation handed out, after the `take` as before it. -/
+theorem owned_allocW_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn : u.alive n) (hn') :
+    ((u.allocW (target o) wr hw).store.take n o hn').store.owned
+        (u.allocW (target o) wr hw).ptr = false := by
+  refine (owned_take_other_live _ n o hn' _ (alive_allocW_self u (target o) wr hw) ?_).trans
+    (owned_allocW_self u (target o) wr hw)
+  intro c hc
+  exact distinct_allocW_child u n o wr hw hn
+    (by rw [← taken_allocW_take u n o wr hw hn hn']; exact hc)
+
+/-- The three steps a one-pass push stands for: allocate the new object, take the old head out of
+the field, link it under the new object, and put the new object in the field. -/
+def pushRefW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr : Mem → Nat → Mem) (hw : WritesFields (target o) wr)
+    (hn : u.alive n := by own_tactic) : Alloced (Ptr (target o)) (OwnMap K) :=
+  let r := u.allocW (target o) wr hw
+  let t := r.store.take n o
+  ⟨r.ptr,
+    match hq : (u.child n o).toOption with
+    | none =>
+      t.store.put n o r.ptr (by own_tactic) (by own_tactic)
+        (owned_allocW_take u n o wr hw hn _) (by own_tactic)
+    | some c =>
+      (t.store.put r.ptr o' (⟨c.raw⟩ : Ptr (target o'))
+        (by own_tactic)
+        (by rw [alive_kind_eq htgt.symm]
+            exact alive_taken r.store n o _
+              (by rw [taken_allocW_take u n o wr hw hn]; exact hq))
+        (by rw [owned_kind_eq htgt.symm]
+            exact owned_taken r.store n o _
+              (by rw [taken_allocW_take u n o wr hw hn]; exact hq))
+        (by own_tactic)).put n o r.ptr (by own_tactic) (by own_tactic)
+        ((owned_put_other t.store r.ptr o' (⟨c.raw⟩ : Ptr (target o')) _ _ _ _ r.ptr
+            (by own_tactic)
+            (Or.inr (by
+              rcases distinct_allocW_child u n o wr hw hn hq with h | h
+              · exact absurd rfl h
+              · exact h))).trans (owned_allocW_take u n o wr hw hn _))
+        (by own_tactic)⟩
+
+/-- An allocation leaves every other own word alone. -/
+theorem ownW_allocW (u : OwnMap K) (kc : K) (wr : Mem → Nat → Mem) (hw : WritesFields kc wr)
+    {k' : K} (x : Ptr k') (o'' : Own k') (hx : u.alive x) :
+    (u.store.allocW kc wr).2.ownW x o'' = u.store.ownW x o'' := by
+  have h := child_allocW u kc wr hw x o'' hx
+  have hx' : (u.allocW kc wr hw).store.alive x = true := alive_allocW u kc wr hw x hx
+  unfold child OwnStore.child at h
+  rw [ite_eq_left (show (u.allocW kc wr hw).store.store.s.alive x = true from hx'),
+    ite_eq_left (show u.store.s.alive x = true from hx)] at h
+  exact congrArg Ptr?.raw h
+
+/-- The new object's own word is not the own word the push empties: the one is in the slot the
+claim took, the other in a slot that is in use. -/
+theorem own_ne_allocW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (wr : Mem → Nat → Mem) (hw : WritesFields (target o) wr) (hn : u.alive n) :
+    cls (target o) ≠ cls k ∨
+      OwnStore.oaddr (u.store.allocW (target o) wr).1 o' ≠ OwnStore.oaddr n o :=
+  OwnStore.own_ne (u.allocW (target o) wr hw).store.store
+    (show (u.allocW (target o) wr hw).store.store.s.alive n = true from
+      alive_allocW u (target o) wr hw n hn)
+    (show (u.allocW (target o) wr hw).store.store.s.alive
+        (u.allocW (target o) wr hw).ptr = true from
+      alive_allocW_self u (target o) wr hw)
+    (by
+      rcases of_eq_true (distinct_allocW' u (target o) wr hw n hn) with h | h
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h))
+
+/-- The store the one pass leaves is the store the three steps leave. -/
+theorem pushOwnW_store_eq (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr : Mem → Nat → Mem) (hw : WritesFields (target o) wr)
+    (hn : u.alive n) :
+    (u.store.pushOwnW n o o' wr).2 = (u.pushRefW n o o' htgt wr hw hn).store.store := by
+  rw [OwnStore.pushOwnW_eq u.wf.store n o o' htgt wr
+    (ownW_allocW u (target o) wr hw n o hn) (own_ne_allocW u n o o' wr hw hn)]
+  have hch : u.child n o = (⟨u.store.ownW n o⟩ : Ptr? (target o)) := by
+    unfold child OwnStore.child
+    rw [ite_eq_left (show u.store.s.alive n = true from hn)]
+  have hch2 : (u.child n o).toOption
+      = (if u.store.ownW n o = 0 then none else some (⟨u.store.ownW n o⟩ : Ptr (target o))) := by
+    rw [hch]; unfold Ptr?.toOption; simp
+  unfold pushRefW
+  by_cases hz : u.store.ownW n o = 0
+  · simp only [hz, beq_self_eq_true, ite_true]
+    split
+    · rfl
+    · rename_i c hq
+      rw [hch2] at hq
+      simp only [hz, ite_true] at hq
+      exact absurd hq (by simp)
+  · simp only [beq_iff_eq, hz, ite_false]
+    split
+    · rename_i hq
+      rw [hch2] at hq
+      simp only [hz, ite_false] at hq
+      exact absurd hq (by simp)
+    · rename_i c hq
+      rw [hch2] at hq
+      simp only [hz, ite_false, Option.some.injEq] at hq
+      subst hq
+      rfl
+
+/-- Push a new object onto the head of the own list the field `o` of `n` starts: the object `wr`
+writes goes in the field and takes the old head over in its own field `o'`, which targets the same
+kind. The one condition is that `n` is alive; what the old head needs is the invariant's. -/
+@[inline] def pushOwnW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr : Mem → Nat → Mem) (hw : WritesFields (target o) wr)
+    (hn : u.alive n := by own_tactic) : Alloced (Ptr (target o)) (OwnMap K) :=
+  let r := u.store.pushOwnW n o o' wr
+  ⟨r.1, ⟨r.2, by
+    rw [pushOwnW_store_eq u n o o' htgt wr hw hn]
+    exact (u.pushRefW n o o' htgt wr hw hn).store.wf⟩⟩
+
+/-- The one pass is the three steps. Every law of a push is a law of `pushRefW`, which is a law of
+the allocation, the `take` and the two `put`s it is made of. -/
+theorem pushOwnW_eq (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr : Mem → Nat → Mem) (hw : WritesFields (target o) wr)
+    (hn : u.alive n) :
+    u.pushOwnW n o o' htgt wr hw hn = u.pushRefW n o o' htgt wr hw hn :=
+  alloced_eq _ (pushOwnW_store_eq u n o o' htgt wr hw hn)
+
+/-! ### The laws of a push
+
+Each one is the law of `pushRefW`, which is the law of the allocation, the `take` and the `put`s
+the three steps are; the two branches of the old head being there or not are where they split.
+-/
+
+@[own_facts] theorem alive_pushOwnW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) {k' : K} (q : Ptr k') (hq : u.alive q) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.alive q = true := by
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split <;>
+    simp only [alive_put, alive_take, alive_allocW u (target o) wr hw q hq]
+
+@[own_facts high] theorem alive_pushOwnW_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.alive
+      (u.pushOwnW n o o' htgt wr hw hn).ptr = true := by
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split <;>
+    simp only [alive_put, alive_take, alive_allocW_self u (target o) wr hw]
+
+/-- What a push allocates is not an object that was alive. -/
+@[own_facts high] theorem distinct_pushOwnW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) {k' : K} (q : Ptr k') (hq : u.alive q) :
+    Distinct q (u.pushOwnW n o o' htgt wr hw hn).ptr = True :=
+  distinct_allocW u (target o) wr hw q hq
+
+@[own_facts high] theorem distinct_pushOwnW' (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) {k' : K} (q : Ptr k') (hq : u.alive q) :
+    Distinct (u.pushOwnW n o o' htgt wr hw hn).ptr q = True :=
+  distinct_allocW' u (target o) wr hw q hq
+
+/-- The field holds what the push allocated. -/
+@[own_facts high] theorem child_pushOwnW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.child n o =
+      Ptr?.of (u.pushOwnW n o o' htgt wr hw hn).ptr := by
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split <;> simp only [child_put]
+
+/-- What a push allocates is owned by the object it was pushed onto. -/
+@[own_facts high] theorem owned_pushOwnW_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.owned
+      (u.pushOwnW n o o' htgt wr hw hn).ptr = true := by
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split <;> simp only [owned_put]
+
+/-- The own field of what a push allocated holds the old head. -/
+@[own_facts high] theorem child_pushOwnW_link (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.child (u.pushOwnW n o o' htgt wr hw hn).ptr o' =
+      ⟨(u.child n o).raw⟩ := by
+  have hne : OwnNe (u.allocW (target o) wr hw).ptr o' n o :=
+    Or.inl (of_eq_true (distinct_allocW' u (target o) wr hw n hn))
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split
+  · rename_i hq
+    rw [child_put_other _ n o _ _ _ _ _ _ o'
+        (alive_take _ n o _ _ |>.trans (alive_allocW_self u (target o) wr hw)) hne,
+      child_take_other _ n o _ _ o' (alive_allocW_self u (target o) wr hw) hne,
+      child_allocW_self u (target o) wr hw o']
+    unfold Ptr?.toOption at hq
+    split at hq
+    · rename_i h; rw [show (u.child n o).raw = 0 from by simpa using h]; rfl
+    · exact absurd hq (by simp)
+  · rename_i c hq
+    rw [child_put_other _ n o _ _ _ _ _ _ o'
+        (by own_tactic) hne, child_put]
+    unfold Ptr?.toOption at hq
+    split at hq
+    · exact absurd hq (by simp)
+    · rename_i h
+      rw [show c = ⟨(u.child n o).raw⟩ from by simpa using hq.symm]
+      rfl
+
+/-- Every object that was alive keeps its own fields, except the one the push filled. -/
+@[own_facts] theorem child_pushOwnW_other (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) {k' : K} (x : Ptr k') (o'' : Own k') (hx : u.alive x)
+    (hne : OwnNe x o'' n o) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.child x o'' = u.child x o'' := by
+  have hxa : (u.allocW (target o) wr hw).store.alive x = true := alive_allocW u (target o) wr hw x hx
+  have hne' : OwnNe x o'' (u.allocW (target o) wr hw).ptr o' :=
+    Or.inl (of_eq_true (distinct_allocW u (target o) wr hw x hx))
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split
+  · rw [child_put_other _ n o _ _ _ _ _ x o'' (by rw [alive_take]; exact hxa) hne,
+      child_take_other _ n o _ x o'' hxa hne, child_allocW u (target o) wr hw x o'' hx]
+  · rw [child_put_other _ n o _ _ _ _ _ x o'' (by own_tactic) hne,
+      child_put_other _ _ o' _ _ _ _ _ x o'' (by rw [alive_take]; exact hxa) hne',
+      child_take_other _ n o _ x o'' hxa hne, child_allocW u (target o) wr hw x o'' hx]
+
+/-- Every object that was alive, and that is neither what the push allocated nor the old head,
+keeps whether it has an owner. The old head is left out because it keeps its owner but not the
+field that is its owner, which is `child_pushOwnW_link`. -/
+@[own_facts] theorem owned_pushOwnW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hn) {k' : K} (q : Ptr k') (hq : u.alive q)
+    (hqne : Distinct q (u.pushOwnW n o o' htgt wr hw hn).ptr)
+    (hqo : ∀ c : Ptr (target o), (u.child n o).toOption = some c → Distinct q c) :
+    (u.pushOwnW n o o' htgt wr hw hn).store.owned q = u.owned q := by
+  have hqa : (u.allocW (target o) wr hw).store.alive q = true :=
+    alive_allocW u (target o) wr hw q hq
+  have hqne' : Distinct q (u.allocW (target o) wr hw).ptr := hqne
+  have htake : ∀ c : Ptr (target o),
+      ((u.allocW (target o) wr hw).store.take n o
+        (alive_allocW u (target o) wr hw n hn)).taken.toOption = some c → Distinct q c := by
+    intro c hc
+    exact hqo c (by rw [← taken_allocW_take u n o wr hw hn]; exact hc)
+  rw [pushOwnW_eq]
+  unfold pushRefW
+  split
+  · dsimp only
+    rw [owned_put_other _ n o _ _ _ _ _ q (by rw [alive_take]; exact hqa) hqne',
+      owned_take_other_live _ n o _ q hqa htake, owned_allocW u (target o) wr hw q hq]
+  · rename_i c hc
+    dsimp only
+    rw [owned_put_other _ n o _ _ _ _ _ q (by own_tactic) hqne',
+      owned_put_other _ _ o' _ _ _ _ _ q (by rw [alive_take]; exact hqa)
+        (by rcases hqo c hc with h | h
+            · exact Or.inl (by rw [htgt]; exact h)
+            · exact Or.inr h),
+      owned_take_other_live _ n o _ q hqa htake, owned_allocW u (target o) wr hw q hq]
 
 /-! ## The laws of the slot map, on the owning store -/
 

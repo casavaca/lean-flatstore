@@ -589,10 +589,19 @@ carried along and moved across each write by the generated `alive_set_*` lemma.
 -/
 
 open Macro in
-/-- Push an edge from `a` to `b` on the head of `a`'s edge list: the old head comes out, the new
-edge is allocated straight into the field, and the old head becomes the new edge's `next`. The
-one liveness check is the caller's; nothing else is tested, and no proof is written. -/
+/-- Push an edge from `a` to `b` on the head of `a`'s edge list, in one pass: the generated
+`pushFirstEdge`. The one liveness check is the caller's; nothing else is tested, and no proof is
+written. -/
 @[inline] def ownGenPush (s : OwnGraph.Store) (a b : Ptr OwnGraph.Kind.node)
+    (h : OwnGraph.node.alive s a) : OwnGraph.Store :=
+  (OwnGraph.node.pushFirstEdge s a a b h).store
+
+open Macro in
+/-- The same push written as the three steps it is: the old head comes out, the new edge is
+allocated straight into the field, and the old head becomes the new edge's `next`. This is what
+`pushFirstEdge` is proved equal to, and what the `*-gen3` variants measure, so that the two
+writings are priced against each other. -/
+@[inline] def ownGenPush3 (s : OwnGraph.Store) (a b : Ptr OwnGraph.Kind.node)
     (h : OwnGraph.node.alive s a) : OwnGraph.Store :=
   let t := OwnGraph.node.takeFirstEdge s a
   let r := OwnGraph.node.newIntoFirstEdge t.store a a b
@@ -614,6 +623,21 @@ def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := 
     -- conditions as proofs, and `own_tactic` gets each of them from this one.
     if h : OwnGraph.node.alive s a then s := ownGenPush s a ns[(i + 1) % n]! h
     if h : OwnGraph.node.alive s a then s := ownGenPush s a ns[(i + n / 2) % n]! h
+  return (ns, s)
+
+open Macro in
+/-- `buildOwnGen` with the push written as its three steps. -/
+def buildOwnGen3 (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.empty
+  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:n] do
+    let a := ns[i]!
+    if h : OwnGraph.node.alive s a then s := ownGenPush3 s a ns[(i + 1) % n]! h
+    if h : OwnGraph.node.alive s a then s := ownGenPush3 s a ns[(i + n / 2) % n]! h
   return (ns, s)
 
 open Macro in
@@ -704,5 +728,75 @@ def bumpAI2 (g₀ : AGraph) (ns : Array Nat) : AGraph := Id.run do
     let q := (nodes.getD p default).firstEdge
     if q == 0 then pure () else nodes := aiBumpEdges nodes edges q 8
   return ⟨nodes, edges⟩
+
+/-! ## Ablations of `build`
+
+Three rings that differ only in how many edges hang on a node: none, one, two. The two-edge one is
+`buildGen` / `buildOwnGen` above. With one edge per node every push finds the own field empty, so
+`take` hands nothing back and no old head is relinked; with none, only the allocation loop runs.
+The differences price the allocation loop and the relink separately, in the owning store and in the
+plain one. They are measured through the `b-*` variants of the driver, which run `build` and
+nothing else.
+-/
+
+open Macro in
+def buildGen0e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
+  let mut s := Graph.Store.empty
+  let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := Graph.node.new s i.toUInt32 .nil
+    s := r.store
+    ns := ns.push r.ptr
+  return (ns, s)
+
+open Macro in
+def buildOwnGen0e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.empty
+  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  return (ns, s)
+
+open Macro in
+def buildGen1e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
+  let mut s := Graph.Store.empty
+  let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := Graph.node.new s i.toUInt32 .nil
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:n] do
+    s := genPushEdge s ns[i]! ns[(i + 1) % n]!
+  return (ns, s)
+
+open Macro in
+def buildOwnGen1e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.empty
+  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:n] do
+    let a := ns[i]!
+    if h : OwnGraph.node.alive s a then s := ownGenPush s a ns[(i + 1) % n]! h
+  return (ns, s)
+
+open Macro in
+/-- `buildOwnGen1e` with the push written as its three steps: every push finds the field empty, so
+the difference against `buildOwnGen3` is the relink alone. -/
+def buildOwnGen3_1e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.empty
+  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:n] do
+    let a := ns[i]!
+    if h : OwnGraph.node.alive s a then s := ownGenPush3 s a ns[(i + 1) % n]! h
+  return (ns, s)
 
 end Example

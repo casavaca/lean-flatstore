@@ -233,6 +233,81 @@ def addEdge (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
   | some o => OwnGraph.edge.putNext r.store r.ptr o      -- the old head is the new edge's now
   | none => r.store
 
+/-- The same, in one operation: `pushFirstEdge`, which the command generates because the kind the
+field holds has an own field that holds its own kind. The old head is not asked for and the field
+is not asked to be empty. -/
+def addEdge1 (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
+    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
+  (OwnGraph.node.pushFirstEdge s a a b).store
+
+/-! ### The one pass is the three steps
+
+The theorem is `pushOwnW_eq`, and it holds of every schema; below it is read at this one, and then
+the two writings are run against each other on a ring of three nodes, field by field. -/
+
+example (s : OwnGraph.Store) (a : OwnGraph.NodePtr) (ha : OwnGraph.node.alive s a)
+    (wr : FlatStore.Mem → Nat → FlatStore.Mem)
+    (hw : FlatStore.MemPrim.WritesFields OwnGraph.Kind.edge wr) :
+    s.pushOwnW a OwnGraph.NodeOwn.firstEdge OwnGraph.EdgeOwn.next rfl wr hw ha =
+      s.pushRefW a OwnGraph.NodeOwn.firstEdge OwnGraph.EdgeOwn.next rfl wr hw ha :=
+  FlatStore.MemPrim.OwnMap.pushOwnW_eq s a OwnGraph.NodeOwn.firstEdge OwnGraph.EdgeOwn.next rfl
+    wr hw ha
+
+/-- A ring of three nodes with two edges hung on each, built both ways. -/
+def ringBothWays (push : (s : OwnGraph.Store) → (a b : OwnGraph.NodePtr) →
+    OwnGraph.node.alive s a → OwnGraph.Store) : OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.empty
+  let mut ns : Array OwnGraph.NodePtr := #[]
+  for i in [:3] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:3] do
+    let a := ns[i]!
+    if h : OwnGraph.node.alive s a then s := push s a ns[(i + 1) % 3]! h
+    if h : OwnGraph.node.alive s a then s := push s a ns[(i + 2) % 3]! h
+  return s
+
+/-- Every word a user can read, off both rings: liveness, ownership, the labels, and the two edges
+of each list with their `src`, `dst` and `next`. -/
+def ringWords (s : OwnGraph.Store) : Array Nat := Id.run do
+  let mut acc : Array Nat := #[]
+  for i in [:3] do
+    let p : OwnGraph.NodePtr := ⟨(i + 1) * 2 ^ 19 + 1⟩
+    acc := acc.push (if OwnGraph.node.alive s p then 1 else 0)
+    acc := acc.push (if OwnGraph.node.owned s p then 1 else 0)
+    acc := acc.push (OwnGraph.node.label s p).toNat
+    acc := acc.push (OwnGraph.node.firstEdge s p).raw
+  for j in [:6] do
+    let e : OwnGraph.EdgePtr := ⟨(j + 1) * 2 ^ 19 + 1⟩
+    acc := acc.push (if OwnGraph.edge.alive s e then 1 else 0)
+    acc := acc.push (if OwnGraph.edge.owned s e then 1 else 0)
+    acc := acc.push (OwnGraph.edge.src s e).raw
+    acc := acc.push (OwnGraph.edge.dst s e).raw
+    acc := acc.push (OwnGraph.edge.next s e).raw
+  return acc
+
+/-- The one pass and the three steps leave the same ring, word for word. -/
+example : ringWords (ringBothWays (fun s a b h => (OwnGraph.node.pushFirstEdge s a a b h).store))
+    = ringWords (ringBothWays (fun s a b h =>
+        let t := OwnGraph.node.takeFirstEdge s a h
+        let r := OwnGraph.node.newIntoFirstEdge t.store a a b
+        match hq : t.taken.toOption with
+        | some o => OwnGraph.edge.putNext r.store r.ptr o
+        | none => r.store)) := by
+  native_decide
+
+/-- And it is not a ring of zeros: the first node's list holds two edges, the second of which is
+the one pushed last. -/
+example :
+    (let s := ringBothWays (fun s a b h => (OwnGraph.node.pushFirstEdge s a a b h).store)
+     let a : OwnGraph.NodePtr := ⟨2 ^ 19 + 1⟩
+     let e : OwnGraph.EdgePtr := ⟨(OwnGraph.node.firstEdge s a).raw⟩
+     ((OwnGraph.node.label s (OwnGraph.edge.dst s e)).toNat,
+       (OwnGraph.node.label s (OwnGraph.edge.dst s ⟨(OwnGraph.edge.next s e).raw⟩)).toNat))
+      = (2, 1) := by
+  native_decide
+
 /-- Walking an owned edge list: `dstU` and `nextU` read without a check, `label` through a weak
 pointer reads with one. -/
 def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.EdgePtr)

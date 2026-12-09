@@ -197,6 +197,32 @@ theorem tab_modifyTab_other (st : Store K) (c c' : Fin numCls) (hne : c ≠ c') 
   rw [modifyTab_eq]
   exact Vector.getElem_set_ne c.isLt c'.isLt (fun e => hne (Fin.ext e))
 
+/-- Two writes to one class's table are one write: the vector is `set` twice at one index. -/
+theorem modifyTab_modifyTab_self (st : Store K) (c : Fin numCls) (g g' : Table → Table) :
+    (st.modifyTab c g).modifyTab c g' = st.modifyTab c (fun t => g' (g t)) := by
+  rw [modifyTab_eq, modifyTab_eq, modifyTab_eq]
+  show (⟨_⟩ : Store K) = ⟨_⟩
+  congr 1
+  rw [show (⟨st.tabs.set c.val (g st.tabs[c.val]) c.isLt⟩ : Store K).tabs
+        = st.tabs.set c.val (g st.tabs[c.val]) c.isLt from rfl,
+    Vector.getElem_set_self c.isLt, Vector.set_set]
+
+/-- Writes to two classes' tables commute. -/
+theorem modifyTab_modifyTab_comm (st : Store K) (c c' : Fin numCls) (hne : c ≠ c')
+    (g g' : Table → Table) :
+    (st.modifyTab c g).modifyTab c' g' = (st.modifyTab c' g').modifyTab c g := by
+  rw [modifyTab_eq, modifyTab_eq, modifyTab_eq, modifyTab_eq]
+  show (⟨_⟩ : Store K) = ⟨_⟩
+  congr 1
+  have h1 : (⟨st.tabs.set c.val (g st.tabs[c.val]) c.isLt⟩ : Store K).tabs
+      = st.tabs.set c.val (g st.tabs[c.val]) c.isLt := rfl
+  have h2 : (⟨st.tabs.set c'.val (g' st.tabs[c'.val]) c'.isLt⟩ : Store K).tabs
+      = st.tabs.set c'.val (g' st.tabs[c'.val]) c'.isLt := rfl
+  rw [h1, h2, Vector.getElem_set_ne c.isLt c'.isLt (fun e => hne (Fin.ext e)),
+    Vector.getElem_set_ne c'.isLt c.isLt (fun e => hne (Fin.ext e.symm)),
+    Vector.set_comm]
+  exact fun e => hne (Fin.ext e)
+
 /-! ## Reading and writing a field
 
 `alive` is one read and one comparison, so a write that leaves the header alone leaves liveness
@@ -883,6 +909,54 @@ theorem alloc_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
 theorem fst_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
     ((st.alloc k init).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 := by
   rw [alloc_eq]
+
+/-- The table `allocW` leaves for the class it allocated in: `allocTab` with the run of writes
+written out rather than read off the field list. -/
+def allocTabW (t : Table) (k : K) (wr : Mem → Nat → Mem) : Table :=
+  match claim t (kindIdx k) with
+  | (_, s, ⟨hdr, fld, next, head⟩) => ⟨hdr, wr fld (baseOf (slotWidth k) s), next, head⟩
+
+/-- `alloc_eq` for a run of writes: the claim, and the writes on the table the claim left. -/
+theorem allocW_eq' (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
+    st.allocW k wr =
+      (⟨(claim (st.tab (cls k)) (kindIdx k)).1⟩,
+        ⟨st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (cls k).isLt⟩) := by
+  cases st with
+  | mk tabs => simp only [Store.allocW, Store.tab, allocTabW, clearTab_eq, Vector.set_set]
+
+theorem allocTabW_post (t : Table) (ht : TabWf t) (k : K) (wr : Mem → Nat → Mem) (j v : Nat) :
+    allocTabW t k (fun m base => (wr m base).write (base + j) v) =
+      (match allocTabW t k wr with
+       | ⟨hdr, fld, next, head⟩ =>
+         ⟨hdr, fld.write (slotBase (slotWidth k) (claim t (kindIdx k)).1 + j) v, next, head⟩) := by
+  unfold allocTabW
+  rw [claim_eq ht (kindIdx k)]
+  simp only
+  rw [baseOf_claimSlot ht (slotWidth k)]
+
+/-- One more write at the end of an allocation's run of writes is that write on the table the
+allocation left: the address the run is handed is the address of the new object's slot, which is
+`baseOf_claimSlot`. This is what lets a word of a new object be written in the one pass that
+writes its fields rather than by taking its table out again. -/
+theorem allocW_post (st : Store K) (hw : Wf st) (k : K) (wr : Mem → Nat → Mem) (j v : Nat) :
+    st.allocW k (fun m base => (wr m base).write (base + j) v) =
+      ((st.allocW k wr).1,
+        (st.allocW k wr).2.modifyTab (cls k) fun t =>
+          match t with
+          | ⟨hdr, fld, next, head⟩ =>
+            ⟨hdr, fld.write (slotBase (slotWidth k) (st.allocW k wr).1.raw + j) v, next,
+              head⟩) := by
+  rw [allocW_eq' st k (fun m base => (wr m base).write (base + j) v), allocW_eq' st k wr]
+  simp only
+  rw [Prod.mk.injEq]
+  refine ⟨rfl, ?_⟩
+  rw [modifyTab_eq]
+  congr 1
+  rw [show (⟨st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (cls k).isLt⟩
+        : Store K).tabs = st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (cls k).isLt
+      from rfl, Vector.getElem_set_self (cls k).isLt, Vector.set_set]
+  exact congrArg (fun T => st.tabs.set (cls k).val T (cls k).isLt)
+    (allocTabW_post (st.tab (cls k)) (hw.tabs (cls k)) k wr j v)
 
 theorem tab_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) (c : Fin numCls) :
     (st.alloc k init).2.tab c =

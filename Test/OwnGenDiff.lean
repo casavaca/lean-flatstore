@@ -75,7 +75,7 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
     let ur : Nat := uraws[pick]?.getD 0
     let ur2 : Nat := uraws[pick2]?.getD 0
     let w := rnd / 3
-    match (rnd / 1024).toNat % 10 with
+    match (rnd / 1024).toNat % 11 with
     | 0 =>
       let rs := OwnGraph.node.new s w.toUInt32
       let (q, u') := u.alloc OwnGraph.Kind.node fun | OwnGraph.NodeField.label => w.toUInt32
@@ -117,6 +117,22 @@ def run (seed : UInt64) (steps : Nat) : Array UInt64 × Array UInt64 := Id.run d
       ts := ts.push (if rs.taken.raw = 0 then 1 else 2)
       tm := tm.push (if q'.raw = 0 then 1 else 2)
     | 8 =>
+      -- A head insertion in one pass, against the model's three steps. The only condition is
+      -- that the node is alive, and both sides do nothing when it is not, so the two pointer
+      -- lists stay in step.
+      if h : OwnGraph.node.alive s ⟨r⟩ then
+        let rs := OwnGraph.node.pushFirstEdge s ⟨r⟩ ⟨r⟩ ⟨r2⟩ h
+        s := rs.store
+        let (q, u1) := u.take (⟨ur⟩ : OwnGraph.NodePtr) OwnGraph.NodeOwn.firstEdge
+        let (e, u2) := u1.alloc OwnGraph.Kind.edge fun
+          | OwnGraph.EdgeField.src => ⟨ur⟩ | OwnGraph.EdgeField.dst => ⟨ur2⟩
+        let u3 := u2.put (⟨ur⟩ : OwnGraph.NodePtr) OwnGraph.NodeOwn.firstEdge e
+        u := match q.toOption with
+          | some c => u3.put e OwnGraph.EdgeOwn.next c
+          | none => u3
+        raws := raws.push rs.ptr.raw
+        uraws := uraws.push e.raw
+    | 9 =>
       if (rnd / (2 ^ 16 : Nat).toUInt64).toNat % 2 == 0 then
         s := (OwnGraph.node.free? s ⟨r⟩).getD s; u := u.free (⟨ur⟩ : OwnGraph.NodePtr)
       else

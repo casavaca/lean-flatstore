@@ -38,6 +38,15 @@ them. `gen` itself walks an edge list by a hand-written tail recursion with `get
   a second liveness test; the write is `label` and `setLabel`.
 - `gen-proofmod`: `gen-proof` with `modifyLabel` for the write.
 
+`own-gen` builds its ring with the generated `pushFirstEdge`, which puts a new edge at the head of
+an owned list in one pass. `own-gen3` is `own-gen` with the push written as the three steps it
+equals, `takeFirstEdge`, `newIntoFirstEdge` and `putNext`.
+
+Variants that run `build` alone and report a checksum of 0, for pricing what a push costs by
+difference: `b-gen` and `b-own-gen` build the whole ring; `-1e` hangs one edge per node, so every
+push finds the list empty; `-0e` only allocates the nodes. `b-own-gen3` and `b-own-gen3-1e` are the
+same for the three-step push.
+
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
@@ -126,6 +135,21 @@ readings around the call. -/
 
 @[noinline] def runBumpAI2 (g : AGraph) (ns : Array Nat) : IO AGraph := pure (bumpAI2 g ns)
 @[noinline] def runSumAI2 (g : @& AGraph) (ns : @& Array Nat) : IO UInt64 := pure (sumAI2 g ns)
+
+/-! The `build`-only runners the `b-*` variants use. -/
+@[noinline] def runBuildGen0e (n : Nat) :
+    IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen0e n)
+@[noinline] def runBuildGen1e (n : Nat) :
+    IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen1e n)
+@[noinline] def runBuildOwnGen0e (n : Nat) :
+    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen0e n)
+@[noinline] def runBuildOwnGen1e (n : Nat) :
+    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen1e n)
+@[noinline] def runBuildOwnGen3 (n : Nat) :
+    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen3 n)
+@[noinline] def runBuildOwnGen3_1e (n : Nat) :
+    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) :=
+  pure (buildOwnGen3_1e n)
 
 @[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
 
@@ -249,6 +273,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     release s ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t2, t3, t4], r)
+  | "own-gen3" =>
+    let (ns, s) ← runBuildOwnGen3 n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpOwnGen s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumOwnGen s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
   | "own" =>
     let (ns, u) ← runBuildOwn n
     let t1 ← IO.monoNanosNow
@@ -309,6 +343,54 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     release s ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t2, t3, t4], r)
+  | "b-gen" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-gen-1e" =>
+    let (ns, s) ← runBuildGen1e n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-gen-0e" =>
+    let (ns, s) ← runBuildGen0e n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-own-gen" =>
+    let (ns, s) ← runBuildOwnGen n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-own-gen-1e" =>
+    let (ns, s) ← runBuildOwnGen1e n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-own-gen-0e" =>
+    let (ns, s) ← runBuildOwnGen0e n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-own-gen3" =>
+    let (ns, s) ← runBuildOwnGen3 n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-own-gen3-1e" =>
+    let (ns, s) ← runBuildOwnGen3_1e n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
   | _ => return none
 
 def single (variant : String) : Option (Nat → UInt64) :=

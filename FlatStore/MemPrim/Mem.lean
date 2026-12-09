@@ -260,6 +260,28 @@ theorem ext {m n : Mem} (h : ∀ i, m.read i = n.read i) : m = n := by
     induction n using Mem.ind with
     | _ b => exact Quotient.sound h
 
+/-! ## Writes against writes
+
+A memory is taken up to what it reads, so two runs of writes that read alike everywhere are the
+same memory and `ext` is the whole proof of each of the three below. They are what lets a sequence
+of writes to a store be sorted and collapsed: the words two operations both write are written once.
+-/
+
+/-- Writing an address twice is writing it once, with the second value. -/
+theorem write_write_self (m : Mem) (i a b : Nat) : (m.write i a).write i b = m.write i b :=
+  ext fun j => by rw [read_write, read_write, read_write]; split <;> rfl
+
+/-- Writes at two addresses commute. -/
+theorem write_comm (m : Mem) {i j : Nat} (h : i ≠ j) (a b : Nat) :
+    (m.write i a).write j b = (m.write j b).write i a :=
+  ext fun l => by
+    rw [read_write, read_write, read_write, read_write]
+    by_cases h1 : l = j <;> by_cases h2 : l = i <;> simp_all
+
+/-- Writing the value an address already holds changes nothing. -/
+theorem write_eq_self (m : Mem) {i v : Nat} (h : m.read i = v) : m.write i v = m :=
+  ext fun j => by rw [read_write]; split <;> simp_all
+
 end Mem
 
 end FlatStore
