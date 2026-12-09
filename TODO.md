@@ -65,12 +65,14 @@
   disjointness once from that makes the per-schema obligation linear.
 - **What is left of building an owned list.** An owning allocation is one pass now
   (`OwnStore.allocW`, with `allocW_eq`), and so is a push onto the head of a list (`pushOwnW`, with
-  `pushOwnW_eq`). At n = 10⁶ `own-gen` still executes 563 instructions a node more than
-  `gen-proof`. Measured parts of that, in `docs/slotmap/benchmarks.md`: a push onto an empty list
-  executes 34 instructions more than the three steps, all of them inline; `clearOwnsAt` walks the kind's list of own fields at run time, 56 instructions
-  an allocation, where a straight line of writes at literal offsets would do; and `OwnStore` is a
-  record of two fields that is allocated again after a back-pointer write, which a back-pointer
-  kept in the object's own slot would remove.
+  `pushOwnW_eq`), and a generated allocation empties its own fields in a straight line
+  (`allocCW`, with `ClearsOwns`). At n = 10⁶ `own-gen`'s `build` still executes 587 instructions
+  a node more than `gen-proof`'s. Two parts of that are measured, in
+  `docs/slotmap/benchmarks.md`, both on a push onto an empty list. The push's own inline code is
+  153 instructions more than the plain store's, and what in it is the extra has not been taken
+  apart. And `OwnStore` is a record of two fields that a push allocates again and frees, about 78
+  instructions, which a back-pointer kept in the object's own slot would remove: the owning store
+  would be one field, as the plain store is, and the compiler would erase it.
 - **Field decoding from a word.** A field's decoder is a function, so keeping the slot address in a
   register would make the compiler allocate a closure that captures the table, and the next write
   would copy it. Decoding from a word rather than through a function would allow it; worth about

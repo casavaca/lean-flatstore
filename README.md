@@ -18,12 +18,12 @@ On this memory FlatStore implements:
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
   benchmark at n = 10⁶, each library written the way its user would write it, FlatStore takes
   **122% to 130% of the cycles** of records in an `Array` under an index, which can neither free an
-  object nor tell a stale index from a live one, and **67% to 70% of the cycles** of
+  object nor tell a stale index from a live one, and **67% to 71% of the cycles** of
   `Std.HashMap`. Seen from the other side, the `Array` code takes 77% to 82% of FlatStore's cycles
-  and the hash map 143% to 149%. Each is a range because three rounds of measurement, with
-  FlatStore's code and its instruction count unchanged between them, gave three figures. A schema
-  with a field that owns what it points at takes 95% of the hash map's cycles in the latest round,
-  and the hash map 105% of its. The table, what each row is and how it was measured are in
+  and the hash map 140% to 149%. Each is a range because four rounds of measurement, with
+  FlatStore's code and its instruction count unchanged between them, gave four figures. A schema
+  with a field that owns what it points at takes 86% of the hash map's cycles in the latest round,
+  and the hash map 116% of its. The table, what each row is and how it was measured are in
   [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it

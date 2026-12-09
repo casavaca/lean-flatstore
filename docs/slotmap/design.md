@@ -373,7 +373,8 @@ def addEdge1 (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
 ```
 
 `pushFirstEdge` is `OwnMap.pushOwnW n o o'`, where `o` is the field pushed into and `o'` the own
-field of the new object that takes what `o` held. Its one condition is that `n` is alive; the
+field of the new object that takes what `o` held (the macro calls it through `pushOwnCW`, which
+equals it; see the invariant below). Its one condition is that `n` is alive; the
 field need not be empty. At run time it is one pass: it reads the old head, allocates the new
 object with a run of writes that ends by putting the old head in `o'` (`OwnStore.allocLinkW`),
 points the old head's back-pointer at `o'` if there was an old head, and `put`s the new object in
@@ -456,6 +457,20 @@ back-pointer. `OwnStore.allocW`, which is what runs, empties the own fields in t
 writes that writes the data fields and writes no back-pointer; `allocW_eq` says the two leave the
 same store when `OWf` holds, and `OwnMap.alloc_def` restates `alloc` in the three steps for the
 proofs that want them. So an owning allocation is one pass at run time, as the plain store's is.
+
+In a generated store the emptying is a straight line of writes as well. `allocW` empties the own
+fields with `clearOwnsAt`, a recursion over the kind's list of own fields. `slot_schema` writes
+those writes out, one per own field at a literal offset, and passes them to `allocCW`, which is
+`allocW` taking the emptying as a second function beside the writer. `ClearsOwns k cl` says the
+function passed is `clearOwnsAt` over `owns k`, the way `WritesFields` says a writer writes what
+`initFields` writes, and the macro's proof of it is `rfl`. `allocIntoCW`, `allocOwningCW` and
+`pushOwnCW` are the same for `newInto`, `newOwning` and `push`. **None of them has a law of its
+own.** Each has a bridge to the form without the second function (`allocCW_ptr`, `allocCW_store`
+and their like), the bridge's left side mentions both functions and so is a `simp` rule, and it
+is in `own_facts` at high priority: `own_tactic` rewrites a `CW` form back before any law runs,
+and every law about `allocW`, `allocIntoW`, `allocOwningW` and `pushOwnW` applies as it stands. A
+store written by hand calls `allocW` and keeps `clearOwnsAt`, which is specialized on its list
+(`@[specialize os]`).
 
 The addresses of an own word and of a back-pointer are computed in a machine word under the guard
 the plain store's field addresses have, with the `Nat` formula as the fallback and a theorem per
