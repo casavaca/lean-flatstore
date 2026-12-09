@@ -128,17 +128,24 @@ under the guard the plain store's field addresses have, 3.987 with the push. The
 words does not show in cycles: over five runs of `build` alone it measured 1.8% fewer, with the
 ranges overlapping.
 
-What is left between `own-gen` and `gen-proof` is 635 instructions per node, 3.987 against
+The table's round was taken at 3.987·10⁹ instructions. A change after it, below, brought
+`own-gen` to 3.915·10⁹, and its cycles have not been measured again.
+
+What is left between `own-gen` and `gen-proof` is 563 instructions per node, 3.915 against
 3.352·10⁹, all of it in `build` and more than all of it: `own-gen`'s `bump` and `sum` execute 11%
 and 14% fewer instructions than `gen-proof`'s (callgrind, n = 2·10⁵). What has been measured of
-the 635:
+the 563:
 
-- **One heap allocation per push that the three steps did not make**, about 122 instructions a
+- **A push onto an empty list, 34 instructions more than the three steps.** When the push first
+  became one pass it made a heap allocation the three steps did not, about 122 instructions a
   push: `b-own-gen-1e`, a `build` with one push per node, went from 1.595 to 1.717·10⁹
-  instructions when the push became one pass. The number of writes did not change, so it is an
-  object allocated and freed, and which object has not been found. The one pass still comes out
-  ahead over the ring, because the second push onto a list, the one with an old head to move, got
-  284 instructions cheaper.
+  instructions. The object was the `OwnStore` record itself. With the `put` written inside the
+  two arms of the test for an empty list, the compiler lifted the record's constructor above the
+  point where the old record dies and could not reuse its cell; the three steps kept the
+  constructor below it. The `put` now comes before the test, the cell is reused, and
+  `b-own-gen-1e` is at 1.629·10⁹. The 34 that remain are inline instructions and not a call:
+  allocations, frees, writes and table round trips are equal on the two sides in callgrind. In
+  time the one-pass `build` is already the cheaper on an empty list, about 115 ms against 122.
 - **`clearOwnsAt`, 56 instructions an allocation**, three allocations a node. It walks the kind's
   list of own fields at run time, on `Nat` addresses, where the plain store's `new` writes its
   fields in a straight line at literal offsets.

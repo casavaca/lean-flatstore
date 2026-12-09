@@ -640,9 +640,7 @@ in building the lists:
   that allocates it, and writes the node's field once. Written as the three steps it equals, a
   `take`, an allocation into the field and a `put`, the same benchmark takes 1.750·10⁹ cycles
   against 1.627, so the one pass takes 93% of the three steps' cycles.
-- What is left over is the implementation's, and it is measured in instructions. A push makes one
-  heap allocation more than the three steps did, about 122 instructions a push, and which object
-  that is has not been found. Emptying a new object's own fields walks the kind's list of own
+- What is left over is the implementation's, and it is measured in instructions. Emptying a new object's own fields walks the kind's list of own
   fields at run time, 56 instructions an allocation, where the plain store writes its fields in a
   straight line. And the owning store is a record of two parts, the plain store and the
   back-pointer memories, which is built again when a back-pointer is written, where the plain

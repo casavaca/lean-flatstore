@@ -600,7 +600,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       -- A head insertion, when the kind the field holds has exactly one own field that holds its
       -- own kind — which is what makes the field the head of a list. The new object goes in the
       -- field and the old head goes under it, in one pass: `take`, `newInto` and `put` write three
-      -- words twice each, and this writes each once. The field being empty is not a condition, so
+      -- words twice each, and this writes two of them once: the field and the old head's
+      -- back-pointer. The new object's link is still cleared by the allocation and then written,
+      -- unless the list was empty. The field being empty is not a condition, so
       -- the only one left is that the object pushed onto is alive.
       let links := tgtSpec.owns.filter (·.target == o.target)
       if links.size == 1 then

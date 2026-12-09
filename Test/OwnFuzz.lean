@@ -161,4 +161,4 @@ def main (args : List String) : IO UInt32 := do
       let idx := (a.reverse.zip b.reverse).findIdx? (fun (x, y) => x != y)
       IO.println s!"seed {sd}: MISMATCH at step {idx}"
   IO.println s!"done, {bad} mismatching seeds of {seeds}"
-  return 0
+  return if bad == 0 then 0 else 1

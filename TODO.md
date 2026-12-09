@@ -65,10 +65,9 @@
   disjointness once from that makes the per-schema obligation linear.
 - **What is left of building an owned list.** An owning allocation is one pass now
   (`OwnStore.allocW`, with `allocW_eq`), and so is a push onto the head of a list (`pushOwnW`, with
-  `pushOwnW_eq`). At n = 10⁶ `own-gen` still executes 635 instructions a node more than
-  `gen-proof`. Measured parts of that, in `docs/slotmap/benchmarks.md`: the one-pass push makes a
-  heap allocation the three steps did not, about 122 instructions a push, and the object has not
-  been identified; `clearOwnsAt` walks the kind's list of own fields at run time, 56 instructions
+  `pushOwnW_eq`). At n = 10⁶ `own-gen` still executes 563 instructions a node more than
+  `gen-proof`. Measured parts of that, in `docs/slotmap/benchmarks.md`: a push onto an empty list
+  executes 34 instructions more than the three steps, all of them inline; `clearOwnsAt` walks the kind's list of own fields at run time, 56 instructions
   an allocation, where a straight line of writes at literal offsets would do; and `OwnStore` is a
   record of two fields that is allocated again after a back-pointer write, which a back-pointer
   kept in the object's own slot would remove.
