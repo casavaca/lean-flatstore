@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# CI does not run this script. The CI gate (.github/workflows/ci.yml, scripts/ci/compare_ir.py)
+# counts `gen` and seven other variants under Cachegrind against Bench/baseline-ir.json and fails
+# above +1%, which also catches the reuse lost in one place only (+5.5% and +10.8% below), which
+# this ceiling does not. This script stays for a local check with `perf`, whose counts are not
+# Cachegrind's and are not comparable with the baseline.
+#
 # A write to a store reuses the table's cell instead of allocating a new one. That it does depends
 # on where the compiler puts the `reset` of the table (see `clearTab` in
 # FlatStore/MemPrim/Store.lean), which no test can observe and no proof constrains: if a later Lean

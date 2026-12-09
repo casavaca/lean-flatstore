@@ -65,6 +65,8 @@ lake build
 ./.lake/build/bin/lincheck 100000 3  # the ring at n and 2n: a silent copy would show as n^2
 ./.lake/build/bin/widebench 1000000  # a one-word kind and a sixteen-word kind: peak memory
 ./.lake/build/bin/bench gen 100000 6 # one variant, six runs, timed per phase
+python3 scripts/ci/bench_ir.py --variants "gen-proof arrayidx" --ns "125000 1000000" --out ir.json
+                                     # instruction counts under Cachegrind, as the CI gate takes them
 ```
 
 ## Documentation

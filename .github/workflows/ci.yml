@@ -1,0 +1,131 @@
+# Build, test, and gate on instruction counts.
+#
+# The gate counts instructions with Cachegrind, because GitHub-hosted runners expose no hardware
+# performance counters and because a count is exact: the same commit gives the same number on
+# every run. It compares the counts with Bench/baseline-ir.json and fails on a regression of more
+# than one percent, on a changed checksum, or on a benchmark process that times out. See
+# scripts/ci/compare_ir.py for the rules and scripts/ci/update_baseline.sh for accepting a change.
+name: CI
+
+# TRIAL TRIGGERS. workflow_dispatch only works for a workflow file on the default branch, so on
+# the ci-trial branch the workflow runs on a push to that branch. Before merging into main,
+# replace this block with:
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main]
+#     workflow_dispatch:
+on:
+  push:
+    branches: [ci-trial]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The five published rows, plus `gen` (the variant scripts/check-reuse.sh watches for lost
+  # reset/reuse), `own` and `slotmap` (the generic APIs, which no published row covers).
+  # `arrayidx` and `hashmap` do not use the library: when they move, the environment moved.
+  GATE_VARIANTS: arrayidx arrayidx2 gen-proof own-gen hashmap gen own slotmap
+  # 8x apart, at the same phase of an Array's doubling, as in scripts/bench-cycles.sh.
+  GATE_NS: 125000 1000000
+
+jobs:
+  build-test-gate:
+    # Pinned rather than ubuntu-latest: the counts include glibc's code and Valgrind's way of
+    # counting, so the image is part of the instrument. Move it on purpose, with a new baseline.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The machine
+        run: |
+          grep -m1 '^model name' /proc/cpuinfo
+          nproc
+          echo "ImageOS=${ImageOS:-} ImageVersion=${ImageVersion:-}"
+
+      - name: Install Valgrind
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind
+          valgrind --version
+
+      # Installs elan and the toolchain in lean-toolchain. Building and caching are done below,
+      # so that the cache leaves out the executables and is written from main only.
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+
+      # .lake is about 1.6 GB, of which 1.5 GB are the eleven linked executables; relinking
+      # them is cheaper than moving them through the cache. Saved from main only, so a pull
+      # request restores main's latest build and does not evict it.
+      - name: Restore the build
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            .lake
+            !.lake/build/bin
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - name: Build
+        id: build
+        run: timeout 45m lake build
+
+      # TRIAL: also saved from ci-trial, so that a cached build can be measured there. Before
+      # merging into main, drop the ci-trial alternative.
+      - name: Save the build
+        if: >-
+          github.event_name == 'push'
+          && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-trial')
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .lake
+            !.lake/build/bin
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+
+      - name: Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: timeout 30m scripts/ci/run_tests.sh
+
+      # Runs even when a test failed: the counts say whether the failure costs anything.
+      - name: Count instructions
+        id: ir
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: >-
+          timeout 25m python3 scripts/ci/bench_ir.py
+          --variants "$GATE_VARIANTS" --ns "$GATE_NS"
+          --jobs "$(nproc)" --timeout 600 --out bench-ir.json
+
+      - name: Compare with the baseline
+        if: ${{ !cancelled() && steps.ir.outcome != 'skipped' }}
+        run: >-
+          timeout 2m python3 scripts/ci/compare_ir.py
+          --baseline Bench/baseline-ir.json --current bench-ir.json
+          --fail-above 1.0 --notice-at 0.1 --bmf-out bench-ir-bmf.json
+
+      - name: Keep the counts
+        if: ${{ !cancelled() && steps.ir.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-ir
+          path: |
+            bench-ir.json
+            bench-ir-bmf.json
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # Stage 2 (the ir-history job, which pushes a chart to gh-pages) is left out of the trial
+  # branch; it is in the design draft.
