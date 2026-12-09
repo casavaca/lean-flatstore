@@ -119,6 +119,24 @@ theorem getAt_eq_getD (arr : Array Nat) (a : USize) : getAt arr a = arr.getD a.t
     simp [Array.getD_eq_getD_getElem?, lt_size_of_lt_usize h]
   · rfl
 
+/-- `arr` with `v` at the machine-word address `a`, grown with zeros to reach it if it does not.
+
+The same shape as `getAt`: the address inside the array — which is nearly every write — is a
+machine compare against the array's size and a store in place, with no `Nat` anywhere, and an
+address the compare rejects falls back on `put`. The fallback is what makes `putAt_eq_put` an
+equality of arrays for every array, so nothing below this is reproved and no law gains a bound. -/
+@[inline] def putAt (arr : Array Nat) (a : USize) (v : Nat) : Array Nat :=
+  if h : a < arr.usize then arr.uset a v (lt_size_of_lt_usize h) else put arr a.toNat v
+
+theorem putAt_eq_put (arr : Array Nat) (a : USize) (v : Nat) :
+    putAt arr a v = put arr a.toNat v := by
+  unfold putAt put
+  split
+  · rename_i h
+    rw [Array.uset_eq_set]
+    simp [lt_size_of_lt_usize h]
+  · rfl
+
 end Mem
 
 /-- An unbounded memory: `Nat` addresses, `Nat` values, zero everywhere it has not been written. -/
@@ -166,6 +184,19 @@ def readAt (m : @& Mem) (a : USize) : Nat :=
 /-- The value at the machine-word address `a`, as a word. -/
 def readAtU64 (m : @& Mem) (a : USize) : UInt64 := (m.readAt a).toUInt64
 
+/-- The memory with `v` at the address `a`, which is a machine word.
+
+The same write as `write`, with the address a machine word rather than a `Nat`, so that an address
+computed above this one stays in a register and the bounds compare inside the write stays in
+registers too: `writeAt_eq` is the bridge, and no law is stated about `writeAt` itself. -/
+@[inline] def writeAt (m : Mem) (a : USize) (v : Nat) : Mem :=
+  Quotient.lift (fun arr => Quotient.mk _ (putAt arr a v))
+    (fun _ _ h => Quotient.sound fun j => by
+      rw [putAt_eq_put, putAt_eq_put, getD_put, getD_put, getD_of_equiv h j]) m
+
+/-- The memory with the word `w` at the machine-word address `a`. -/
+@[inline] def writeAtU64 (m : Mem) (a : USize) (w : UInt64) : Mem := m.writeAt a w.toNat
+
 /-! ## The laws of a memory -/
 
 @[simp] theorem read_empty (i : Nat) : empty.read i = 0 := by
@@ -192,6 +223,15 @@ theorem read_write_of_ne (m : Mem) {i j : Nat} (v : Nat) (h : j ≠ i) :
 
 @[simp] theorem readAtU64_eq (m : Mem) (a : USize) : m.readAtU64 a = m.readU64 a.toNat := by
   simp [readAtU64, readU64]
+
+/-- A write at a machine-word address is the write at the `Nat` it is. -/
+@[simp] theorem writeAt_eq (m : Mem) (a : USize) (v : Nat) : m.writeAt a v = m.write a.toNat v := by
+  induction m using Mem.ind with
+  | _ arr => exact congrArg _ (putAt_eq_put arr a v)
+
+@[simp] theorem writeAtU64_eq (m : Mem) (a : USize) (w : UInt64) :
+    m.writeAtU64 a w = m.writeU64 a.toNat w := by
+  simp [writeAtU64, writeU64]
 
 @[simp] theorem read_writeU64 (m : Mem) (i : Nat) (w : UInt64) (j : Nat) :
     (m.writeU64 i w).read j = if j = i then w.toNat else m.read j := by

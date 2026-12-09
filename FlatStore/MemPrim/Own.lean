@@ -402,7 +402,7 @@ theorem ownW_set (u : OwnStore K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f
   by_cases hp : u.s.alive p = true
   case neg =>
     -- A write through a dead pointer changes nothing.
-    have hst : u.s.set p f v = u.s := by unfold Store.set; rw [ite_eq_right hp]
+    have hst : u.s.set p f v = u.s := by rw [Store.set_eq, ite_eq_right hp]
     rw [s_set, hst]
   case pos =>
   rw [s_set]

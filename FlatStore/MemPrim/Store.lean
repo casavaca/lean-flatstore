@@ -399,18 +399,149 @@ single write, with no loop and no closure. -/
     else writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
   else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
 
+/-! ### The same writes to a machine-word address
+
+`writeOneAt`, `writeRangeAt` and `writeFieldAt` are `writeOne`, `writeRange` and `writeField` with
+the slot address a machine word. Each one's `_eq` says it is the `Nat` version at the address the
+word is, so nothing below is reproved and no law gains a hypothesis.
+
+`writeRangeAt` keeps the field's index out of the base rather than folded into it, the way
+`readFAt` does, so that every address it forms is the base plus an offset below a slot width and
+`baseOfU_add_toNat` applies to each one. -/
+
+@[inline] def writeOneAt (m : Mem) (a : USize) (v : Nat) (wide : Bool) : Mem :=
+  if wide then m.writeAt a v else m.writeAtU64 a v.toUInt64
+
+theorem writeOneAt_eq (m : Mem) (a : USize) (v : Nat) (wide : Bool) :
+    writeOneAt m a v wide = writeOne m a.toNat v wide := by
+  unfold writeOneAt writeOne
+  split <;> simp
+
+@[specialize] def writeRangeAt (m : Mem) (base : USize) (idx : Nat) (w : Nat → Nat)
+    (wide : Bool) : (cnt : Nat) → Mem
+  | 0 => m
+  | cnt + 1 =>
+    writeRangeAt (writeOneAt m (base + (idx + cnt).toUSize) (w cnt) wide) base idx w wide cnt
+
+/-- A field's index is an offset inside a slot, so it is below a slot width. -/
+theorem index_lt_bound {k : K} (f : Field k) : index f < 2 ^ 16 := by
+  have h1 := index_fit f
+  have h2 := slotWidth_lt (K := K) k
+  omega
+
+theorem writeRangeAt_eq {w : Nat} {u : USize} {r : Nat} (hw : w < 2 ^ 16) (h : u.toNat = r)
+    (idx : Nat) (wf : Nat → Nat) (wide : Bool) :
+    ∀ (cnt : Nat) (m : Mem), idx + cnt < 2 ^ 16 →
+      writeRangeAt m (baseOfU w u) idx wf wide cnt
+        = writeRange m (slotBase w r + idx) wf wide cnt := by
+  intro cnt
+  induction cnt with
+  | zero => intro m _; rfl
+  | succ n ih =>
+    intro m hb
+    show writeRangeAt (writeOneAt m _ _ _) _ _ _ _ n = writeRange (writeOne m _ _ _) _ _ _ n
+    rw [writeOneAt_eq, baseOfU_add_toNat hw (show idx + n < 2 ^ 16 by omega) h, Nat.add_assoc]
+    exact ih _ (by omega)
+
+/-- Write the words of field `f` from the slot at the machine-word address `base` on. -/
+@[inline, specialize] def writeFieldAt (m : Mem) (base : USize) {k : K} (f : Field k)
+    (v : Ty f) : Mem :=
+  if hw : (codec f).words = 1 then
+    if _hd : (codec f).wide = false then
+      m.writeAtU64 (base + (index f).toUSize) ((codec f).encW v ⟨0, by omega⟩)
+    else writeOneAt m (base + (index f).toUSize) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
+  else writeRangeAt m base (index f) (wordsOf f v) (codec f).wide (codec f).words
+
+theorem writeFieldAt_eq (m : Mem) {k : K} (f : Field k) (v : Ty f) {u : USize} {r : Nat}
+    (h : u.toNat = r) :
+    writeFieldAt m (baseOfU (slotWidth k) u) f v
+      = writeField m (slotBase (slotWidth k) r + index f) f v := by
+  have hb : (baseOfU (slotWidth k) u + (index f).toUSize).toNat
+      = slotBase (slotWidth k) r + index f :=
+    baseOfU_add_toNat (slotWidth_lt k) (index_lt_bound f) h
+  have hfit : index f + (codec f).words < 2 ^ 16 := by
+    have h1 := index_fit f
+    have h2 := slotWidth_lt (K := K) k
+    omega
+  unfold writeFieldAt writeField
+  split
+  · split
+    · rw [Mem.writeAtU64_eq, hb, Nat.add_zero]
+    · rw [writeOneAt_eq, hb, Nat.add_zero]
+  · exact writeRangeAt_eq (slotWidth_lt k) h _ _ _ _ _ hfit
+
+/-- Write the field `f` of the slot of the raw pointer `r`, guarding the address once.
+
+The guard sits here rather than above a caller's table constructor on purpose. A pointer that is a
+machine word takes `writeFieldAt`, where the slot address, the field addresses and the bounds
+compare inside each write are all registers; one that is not — at or above `2 ^ 64`, which no
+memory can hand out — takes the `Nat` path. Putting the branch below the constructor leaves the
+constructor in the caller's straight line, which is where `ResetReuse` has to find it for the
+table's cell to be reused: the same position `Mem.write`'s own branch sits in. -/
+@[inline] def writeFieldG (m : Mem) (r : Nat) {k : K} (f : Field k) (v : Ty f) : Mem :=
+  let u := r.toUSize
+  if _h : u.toNat = r then writeFieldAt m (baseOfU (slotWidth k) u) f v
+  else writeField m (slotBase (slotWidth k) r + index f) f v
+
+theorem writeFieldG_eq (m : Mem) (r : Nat) {k : K} (f : Field k) (v : Ty f) :
+    writeFieldG m r f v = writeField m (slotBase (slotWidth k) r + index f) f v := by
+  simp only [writeFieldG]
+  split
+  · rename_i h; exact writeFieldAt_eq m f v h
+  · rfl
+
 /-- The address of the word after the slot of `r` in a table of slot width `w`: the window a
 write to any of that slot's fields stays inside. -/
 @[inline] def slotEnd (w r : Nat) : Nat := slotBase w r + w
 
-/-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing. -/
+/-- Write the field `f` of the object `p` off a pointer already known to be a machine word: the
+slot number, the header address and the field's addresses are computed in registers, and the
+bounds compare inside each write is a machine-word compare. -/
+@[inline] def Store.setFast (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (u : USize) (_h : u.toNat = p.raw) : Store K :=
+  if aliveRawU (st.tab (cls k)) (kindIdx k) u p.raw then
+    st.modifyTab (cls k) fun t =>
+      match t with
+      | ⟨hdr, fld, next, head⟩ =>
+        ⟨hdr, writeFieldAt fld (baseOfU (slotWidth k) u) f v, next, head⟩
+  else st
+
+/-- Write the field `f` of the object `p`. Writing through a dead pointer changes nothing.
+
+The address is guarded once: a pointer that is a machine word goes down `setFast`, where no
+address is ever a `Nat`, and one that is not — at or above `2 ^ 64`, which no memory can hand out
+— takes the `Nat` path below. `set_eq` is the bridge, so no law below is stated about either
+path. -/
 @[inline] def Store.set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) : Store K :=
-  if st.alive p then
+  let u := p.raw.toUSize
+  if h : u.toNat = p.raw then st.setFast p f v u h
+  else if st.alive p then
     st.modifyTab (cls k) fun t =>
       match t with
       | ⟨hdr, fld, next, head⟩ =>
         ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
   else st
+
+/-- `set` on either path is the write at the `Nat` address: the shape every law below is proved
+against. -/
+theorem Store.set_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    st.set p f v =
+      if st.alive p then
+        st.modifyTab (cls k) (fun t =>
+          match t with
+          | ⟨hdr, fld, next, head⟩ =>
+            ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩)
+      else st := by
+  simp only [Store.set, Store.setFast, Store.alive]
+  split
+  · rename_i h
+    have hw : ∀ (m : Mem) (f' : Field k) (v' : Ty f'),
+        writeFieldAt m (baseOfU (slotWidth k) p.raw.toUSize) f' v'
+          = writeField m (slotBase (slotWidth k) p.raw + index f') f' v' :=
+      fun m f' v' => writeFieldAt_eq m f' v' h
+    simp only [aliveRawU_eq _ _ h, hw]
+    rfl
+  · rfl
 
 /-- `set` for a pointer known to be alive: it does not test liveness. The liveness a caller
 already holds then covers a read and a write of the same object rather than only the read, which
@@ -419,21 +550,34 @@ is what `setA_eq` lets it do. -/
     (_h : st.alive p) : Store K :=
   st.modifyTab (cls k) fun t =>
     match t with
-    | ⟨hdr, fld, next, head⟩ =>
-      ⟨hdr, writeField fld (slotBase (slotWidth k) p.raw + index f) f v, next, head⟩
+    | ⟨hdr, fld, next, head⟩ => ⟨hdr, writeFieldG fld p.raw f v, next, head⟩
 
 theorem Store.setA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (h : st.alive p) : st.setA p f v h = st.set p f v := by
-  unfold Store.setA Store.set
-  simp [h]
+  rw [Store.set_eq]
+  unfold Store.setA
+  simp [h, writeFieldG_eq]
 
 /-- Change one field of an object, reading it and writing it back with one liveness check.
 
 `get` then `set` checks liveness twice, and each check is a read of the header memory. `modify_eq`
 says this is that `set` of that `get`, so a dead pointer still changes nothing. -/
+@[inline] def Store.modifyFast (st : Store K) {k : K} (p : Ptr k) (f : Field k)
+    (g : Ty f → Ty f) (u : USize) (_h : u.toNat = p.raw) : Store K :=
+  let t := st.tab (cls k)
+  if aliveRawU t (kindIdx k) u p.raw then
+    let b := baseOfU (slotWidth k) u
+    let v := g (valAtU t b f)
+    st.modifyTab (cls k) fun t =>
+      match t with
+      | ⟨hdr, fld, next, head⟩ => ⟨hdr, writeFieldAt fld b f v, next, head⟩
+  else st
+
 @[inline] def Store.modify (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (g : Ty f → Ty f) : Store K :=
-  if h : st.alive p then
+  let u := p.raw.toUSize
+  if h : u.toNat = p.raw then st.modifyFast p f g u h
+  else if h : st.alive p then
     let v := g (st.getA p f h)
     st.modifyTab (cls k) fun t =>
       match t with
@@ -443,10 +587,17 @@ says this is that `set` of that `get`, so a dead pointer still changes nothing. 
 
 theorem Store.modify_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
     st.modify p f g = st.set p f (g (st.get p f)) := by
-  unfold Store.modify Store.set
+  rw [Store.set_eq]
+  simp only [Store.modify, Store.modifyFast]
   split
-  case isTrue h => rw [Store.getA_eq_get']
-  case isFalse h => rfl
+  · rename_i h
+    simp only [Store.alive] at *
+    rw [aliveRawU_eq _ _ h]
+    split <;>
+      simp_all [writeFieldAt_eq _ _ _ h, valAtU_eq _ _ h, valAt_eq, Store.get_eq, Store.alive]
+  · split
+    case isTrue h => rw [Store.getA_eq_get']
+    case isFalse h => rfl
 
 /-! ## Allocating and freeing -/
 

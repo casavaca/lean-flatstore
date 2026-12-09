@@ -223,7 +223,7 @@ theorem eq_of_alive_same_slot {st : Store K} {k k' : K} {p : Ptr k} {q : Ptr k'}
 /-- Writing a field does not change which objects are alive: the header is a memory of its own. -/
 theorem alive_set (st : Store K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (st.set p f v).alive q = st.alive q := by
-  unfold Store.set
+  simp only [Store.set_eq]
   by_cases hp : st.alive p
   case neg => rw [ite_eq_right (by simpa using hp)]
   case pos =>
@@ -255,7 +255,7 @@ theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
   have hfit := index_fit (K := K) f
   have htab : ((st.set p f v).tab (cls k)).fld =
       writeField (st.tab (cls k)).fld (slotBase (slotWidth k) p.raw + index f) f v := by
-    unfold Store.set
+    simp only [Store.set_eq]
     rw [ite_eq_left h, tab_modifyTab_self st (cls k) _]
   -- A field's words sit at the field's address and on from it.
   have hoff : ∀ i : Nat, slotBase (slotWidth k) p.raw + (index f + i) =
@@ -280,7 +280,7 @@ theorem read_fld_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (hj : c ≠ cls k ∨ ¬ (off (slotWidth k) p.raw (index f) ≤ j ∧
       j < off (slotWidth k) p.raw (index f) + (codec f).words)) :
     ((st.set p f v).tab c).fld.read j = (st.tab c).fld.read j := by
-  unfold Store.set
+  simp only [Store.set_eq]
   by_cases hp : st.alive p = true
   case neg => rw [ite_eq_right hp]
   case pos =>
@@ -323,14 +323,14 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
     by_cases hp : st.alive p = true
     case neg =>
       have hst : st.set p f v = st := by
-        unfold Store.set
+        simp only [Store.set_eq]
         rw [ite_eq_right hp]
       rw [hst]
     case pos =>
     by_cases hc : cls k' = cls k
     case neg =>
       have hst : (st.set p f v).tab (cls k') = st.tab (cls k') := by
-        unfold Store.set
+        simp only [Store.set_eq]
         rw [ite_eq_left hp]
         exact tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _
       rw [hst]
@@ -338,7 +338,7 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
     have htab : ((st.set p f v).tab (cls k')).fld =
         writeField (st.tab (cls k)).fld
           (slotBase (slotWidth k) p.raw + index f) f v := by
-      unfold Store.set
+      simp only [Store.set_eq]
       rw [ite_eq_left hp, hc, tab_modifyTab_self st (cls k) _]
     have hfld : (st.tab (cls k')).fld = (st.tab (cls k)).fld := by rw [hc]
     funext i
@@ -1267,7 +1267,7 @@ theorem freed_free_self {st : Store K} {k : K} (p : Ptr k) (h : st.alive p) :
 theorem freed_set {st : Store K} {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field k') (v : Ty f)
     (h : Freed st p) : Freed (st.set q f v) p := by
   have hhdr : ((st.set q f v).tab (cls k)).hdr = (st.tab (cls k)).hdr := by
-    unfold Store.set
+    simp only [Store.set_eq]
     by_cases hq : st.alive q = true
     · rw [ite_eq_left hq]
       by_cases hc : cls k = cls k'
@@ -1386,7 +1386,7 @@ theorem raw_ne_zero {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (ha : st.aliv
 /-- Writing a field leaves the headers, `next` and the free list alone. -/
 theorem wf_set {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     Wf (st.set p f v) := by
-  unfold Store.set
+  simp only [Store.set_eq]
   by_cases hp : st.alive p = true
   case neg => rw [ite_eq_right hp]; exact h
   case pos =>
