@@ -157,7 +157,7 @@ To free a chain, walk it: read the child, free the parent, carry on with the chi
 A field written `Ptr cell` or `Ptr? cell` is a **weak** handle, and it is what every reference that
 does not decide a lifetime should be. Many weak pointers may name one object; none of them keeps it
 alive; and reading through one is checked — `Stack.cell.alive` first, or the getter's default
-answer on a dead handle. In the graph above, `firstEdge` and `next` own, which is what makes the
+answer on a dead handle. In the owning version of the graph above, `firstEdge` and `next` own, which is what makes the
 edge list a thing with a lifetime, while `src` and `dst` stay weak, which is what lets two edges
 arrive at one node.
 
@@ -467,9 +467,10 @@ second, which is the code a user would write.
 **Reading takes the time records in an `Array` take, and 3.6× less than the hash map** — and it
 gets there on 3.4× the array's instructions, 0.44 against 0.13·10⁹ for `sum`. An object's fields are
 consecutive words at an address FlatStore computes rather than a pointer to follow, so the loads
-stream where the array's stall: same cycles, 3.4× the work retired. **Writing a field in place is
-level with the `Array`'s**, 45 ms against 43, because a write's address is a machine word under one
-guard and its bounds compare is a register compare. **Allocating is 2.6× slower than a push**,
+stream where the array's stall: same cycles, 3.4× the work retired. **Writing a field in place takes
+1.55× the `Array`'s time**, 45 ms against 29, on 0.65 against 0.39·10⁹ instructions: for each edge
+FlatStore checks two handles, makes five bounds-checked reads and takes a table out of its vector
+and puts it back, where the array reads one record and replaces another. **Allocating is 2.6× slower than a push**,
 which is what buys freeing and a handle that stays dead. Over the whole ring that is 22% more time
 than the `Array` and 40% less than the hash map. An `Array` under an index cannot
 free an object and cannot tell a stale index from a live one; every variant and how to reproduce

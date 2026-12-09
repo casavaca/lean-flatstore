@@ -64,7 +64,7 @@
   Stating `index` as a prefix sum of the field widths in declaration order and proving
   disjointness once from that makes the per-schema obligation linear.
 - **Allocation in the owning store.** `OwnStore.alloc` goes through `allocW`, `clearOwns` and
-  `setPar`, which take the class's table out and put it back three times. One write of the header,
+  `setPar`: the class's table is taken out and put back twice and the back-pointer memory once. One write of the header,
   the fields, the own words and the back-pointer would do; the `ownW_clearOwns_self` family of
   lemmas in `Own.lean` would be proved again for it.
 - **Field decoding from a word.** A field's decoder is a function, so keeping the slot address in a

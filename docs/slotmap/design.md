@@ -161,8 +161,8 @@ live object always hold a live object.
 
 A `Schema` is a type `K` of kinds, for each kind its fields, and for each field its type, a codec
 and the first word of the slot it takes. Each kind also names a **size class** and that class's slot
-width: kinds of one class share a table, and the widths are 1, 2, 3, 4, 6, 8, 12, 16, …, each at
-most half again as wide as the one before, so a slot is less than half again as wide as the kind's
+width: kinds of one class share a table, and the widths are 1, 2, 3, 4, 6, 8, 12, 16, …, each from
+3 on at most half again as wide as the one before, so a slot is less than half again as wide as the kind's
 fields and a kind pays for its own fields rather than for the widest kind's.
 
 `Schema` also asks for a number per kind, written into every object's header, and the proof that
@@ -239,8 +239,9 @@ two kinds with different kind numbers never share a slot, so there is nothing to
 pointer. Together they take the ring benchmark's header reads from 3.6 to 2.7 million per hundred
 thousand nodes.
 
-A `MemMap K` is a `Store K` together with the invariant `Wf`, which says that a live slot's header
-holds its kind. Every operation returns one, carrying the proof, so a user threads no invariant
+A `MemMap K` is a `Store K` together with the invariant `Wf`, which says of each table that its free
+list threads dead slots with none on it twice, that a slot never used holds a zero header, that a
+live slot's generation is at least one, and that slot 0 is retired. Every operation returns one, carrying the proof, so a user threads no invariant
 through anything.
 
 Underneath, a `Store K` is a `Vector Table 32`, one table per size class, and a `Table` is two
@@ -392,7 +393,8 @@ store it was handed (a local `Inhabited ⟨u⟩`, as `Array.swapAt!` does), and 
 that is just the test.
 
 On the data fields an `OwnMap` is a `MemMap`: `alive`, `get`, `getA`, `get2`, `set`, `setA` and
-`modify` are all there, with the same signatures and the same laws under the same names, so the
+`modify` are all there, with the same signatures — `getA` and `setA` find the proof they take with
+`own_tactic` when it is not given — and the same laws under the same names, so the
 list above is what ownership *adds* rather than what the store has.
 
 `freeAt n o` takes the object out of the field and frees it, with the `free`'s condition proved
@@ -455,7 +457,8 @@ store by hand: writing in a loop is
 
 and `own_tactic` carries the next edge's liveness across the write with `alive_set`.
 
-**What the tactic is.** One `simp` with the `own_facts` set and `assumption`. The set holds the
+**What the tactic is.** A `simp` with the `own_facts` set and the hypotheses, closed by `rfl`,
+`assumption` or `decide`, and a `simp_all` with the same set where that fails. The set holds the
 laws above — the ones that move a fact from the store an operation produced to the store it was
 given — and a `simp` hypothesis is discharged with the same set, so a chain of operations peels
 off one law at a time until the fact the caller holds is reached. It runs with `zetaDelta`, so a
@@ -475,7 +478,7 @@ is a fact about `OWf` and not about the operations the store was built by. Nor d
 through a store bound by a pattern, which leaves no equation saying where the store came
 from. Where it stops, `put?` and
 `free!` are the answer, or the proof passed by hand — the `autoParam` is a default, not a wall.
-`Test/OwnGraph.lean`'s `oDropFirstEdge` has one of each.
+`Test/OwnGraph.lean`'s `oDropFirstEdge` has a `put?` for that reason.
 
 ## Limits
 
@@ -502,10 +505,11 @@ per-schema obligation is linear.
 - **A field is a fixed number of words.** A type whose values do not fit in a fixed number of
   words has to live in a side table. `Char` has no codec yet: it needs a proof about valid code
   points.
-- **An address is a `Nat`**, so computing one is a tagged multiply and add with a small-integer
-  check (see the benchmarks). The lever that would remove it is a memory whose addresses are
-  `UInt64`, which puts a capacity bound back into the memory rather than arithmetic the kernel
-  checks; it has not been taken.
+- **An address is still a `Nat` when allocating and in `getA`**, so computing one there is a
+  tagged multiply and add with a small-integer check. `get`, `get2`, `set`, `setA` and `modify`
+  compute theirs in a machine word under one guard, with no capacity bound and no law changed (see
+  the benchmarks). Allocation stays on `Nat` because every write a new slot makes is past the end
+  of its array, where the word path falls back and boxes; `getA` because moving it measured +5.9%.
 - **A `UInt64` field whose values have the top bit set costs 5.3× the instructions** of one below
   `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it.
   Nothing else in the store reaches `2^63`: a header word, a pointer and every address stay below

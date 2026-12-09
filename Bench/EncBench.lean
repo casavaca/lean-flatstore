@@ -5,11 +5,11 @@ import FlatStore
 
 A field memory is an `Array Nat`. A word below `2^63` is a tagged scalar in it; a word at or above
 `2^63` is a heap-allocated big number, so every write boxes and every read unboxes. This times the
-same run of allocations of a kind with one `UInt64` field, with the field below `2^63` and at it:
+same run of allocations of a kind with two `UInt64` fields, with the fields below `2^63` and at it:
 
 ```
-.lake/build/bin/encbench          -- the field is `i`
-.lake/build/bin/encbench big      -- the field is `2^63 + i`
+.lake/build/bin/encbench          -- the fields are `i`
+.lake/build/bin/encbench big      -- the fields are `2^63 + i`
 ```
 -/
 

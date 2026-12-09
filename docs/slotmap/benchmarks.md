@@ -12,8 +12,8 @@ work — and is 3.6× faster than `Std.HashMap`. The store pays for it when it a
 
 `bench VARIANT N REPS` runs one variant in its own process: `gen` (the generated store), `own-gen`
 (the generated owning store, walked with the unchecked reads), `slotmap` and `own` (the same two
-through the generic API), `direct` (the same traversal as `own` with the liveness checks, so that
-the two differ only in the checks), `arrayidx`, `arrayidx2` and `hand` (the alternatives, below),
+through the generic API), `direct` (the generic store of `slotmap`, walked by the tail recursion
+`own` uses and with the liveness checks), `arrayidx`, `arrayidx2` and `hand` (the alternatives, below),
 `hashmap` (`Std.HashMap` records with an id counter), `model`, and `hot-slotmap`, `hot-hand`,
 `hot-hashmap`, `churn-slotmap` (batched free and reuse), `words`. Run each variant in a separate
 process: one that runs after another in the same process reuses memory the first one mapped
@@ -25,7 +25,7 @@ cannot free an object and an index that outlives its object reads whatever is th
 about it is proved. It is the honest comparison — what the store's guarantees cost against the
 thing they replace.
 
-**`arrayidx2` is that baseline with its reading loops in the shape every store variant has.**
+**`arrayidx2` is that baseline with its reading loops in the shape `gen`'s have.**
 `arrayidx`'s `bump` and `sum` walk the edge list with nested `for`s where the store walks it by
 tail recursion, and the difference is not cosmetic: a `for` carries its state through `forIn`, a
 generic position, so its `UInt64` accumulator and `Nat` cursor box once per step. That costs
@@ -71,7 +71,7 @@ callgrind_annotate --inclusive=yes callgrind.out.<pid> | grep -E 'build|bump|sum
 
 Only variants with the same loop shape can be compared phase by phase, and the reason is that the
 shape itself costs: `gen`, `own-gen`, `own`, `direct` and `arrayidx2` walk the edge list as a tail
-recursion, `slotmap` builds the list of neighbours first, and `arrayidx` and `hand` use nested
+recursion, and `slotmap`, `arrayidx` and `hand` use nested
 `for` loops, whose state goes through `forIn` and is boxed once per step. Against `arrayidx` or
 `hand` a phase number flatters the store by that boxing; `arrayidx2` is `arrayidx` without it.
 
@@ -130,10 +130,16 @@ at n = 10⁶:
 - **Allocating is where it pays out.** `build` at n = 10⁶: 132 ms against `arrayidx`'s 50. An
   allocation writes a header word and takes a slot off a free list, which is what buys freeing and a
   dead handle staying dead; `arrayidx` pushes a record and can do neither.
-- **Writing in place is level with an `Array`'s.** `bump` at n = 10⁶: 45 ms for the store against
-  `arrayidx`'s 43, where it was 52 before a write's address became a machine word. That phase reads
-  a field and writes it back at an address already inside the array, which is the one case the word
-  plane pays for: `bump` lost 3.9% of its instructions and 13.5% of its time.
+- **Writing in place takes 1.55× an `Array`'s time, and it is the instructions.** `bump` at
+  n = 10⁶: 45 ms for the store against `arrayidx2`'s 29, on 0.65 against 0.39·10⁹ instructions, so
+  unlike `sum` the layout gives nothing back here. Per edge walked (2·10⁶ of them, callgrind): the
+  store's loop is 290 instructions, of which 79 are five out-of-line bounds-checked reads — a
+  header and two fields of the edge, a header and the label of the node — 26 are `clearTab` taking
+  the table out of the vector, and 185 are inline: the guard, two liveness compares, the address
+  arithmetic, decoding tagged words, the write, and putting the table back. The array's loop is
+  176, of which 71 are allocating a new node record and freeing the old one, once per edge. It was
+  52 ms before a write's address became a machine word, which took 3.9% of `bump`'s instructions
+  and 13.5% of its time. (Against `arrayidx`, whose `for` boxes its state, it is 45 against 43.)
 - **Against `Std.HashMap` the store wins every phase**, 215 ms against 357 overall. It also does
   19% fewer instructions, so this is not only cache behaviour.
 - **Against records in an `Array` the store costs 1.22× the time** (215 against `arrayidx`'s 176)
@@ -193,17 +199,15 @@ at n = 10⁶:
   join points the compiler needs for cell reuse and measured +5.9% on the whole process. Saving a
   compare now costs more than it saves. Ownership is worth it for what it proves — an own field of
   a live object holds a live object — and not for speed.
-- **`own`'s `bump` costs more than `direct`'s, and the reason is a second field, not a check.**
-  The two are meant to differ only in the liveness checks, so `own` should be the cheaper of the
-  pair; at n = 10⁶ its `bump` is 0.88 against `direct`'s 0.79·10⁹, and it grew by 6.7% when a
-  write's address became a machine word while `direct`'s fell by 3.5%. The guard that makes the
-  address a word is a branch inside `Store.set`, and `OwnStore` is `⟨s, pars⟩` — two runtime fields,
-  because the back-pointers are a memory of their own — so the record the caller rebuilds after the
-  write now sits past a join point, where `ResetReuse` cannot reach it, and every write allocates
-  one. `MemMap` is a subtype over a single field and is erased, which is why `slotmap` and `direct`
-  gain where `own` loses. It is the shape the `flattab` branch measured at +7.7%, and what fixes it
-  is moving the back-pointer into the object's own slot so that `OwnStore` is one field again — not
-  moving the guard, which was measured and is worse everywhere else.
+- **`own`'s `bump` costs more than `direct`'s, and the cause is not located.** Both walk the same
+  tail recursion, `own` without the liveness checks, so its `bump` should be the cheaper of the
+  pair; at n = 10⁶ it is 0.88 against `direct`'s 0.79·10⁹, and it grew by 6.7% when a write's
+  address became a machine word while `direct`'s fell by 3.5%. All of the growth is allocator
+  traffic: 86·10⁶ more instructions allocating and freeing against 32·10⁶ saved in the reads, so
+  some record stopped being reused. It is not `OwnStore`'s own `⟨s, pars⟩`, which this file used to
+  say: the generated C resets that before the guard and reuses it in both branches, and writing the
+  constructor into each branch by hand changed no instruction. Moving the guard below the table's
+  constructor removes the traffic and was measured worse for every other variant.
 - **Size classes are what the memory win is.** `widebench`, a schema with a one-word kind and a
   sixteen-word kind, 10⁶ and 1.25·10⁵ objects: **149–152 MB** peak resident memory over six runs,
   the spread being the allocator's. The small kind's slot is 2 words rather than the widest kind's

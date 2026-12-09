@@ -28,6 +28,9 @@ Mem.readU64  : Mem → Nat → UInt64
 Mem.writeU64 : Mem → Nat → UInt64 → Mem
 ```
 
+and the same four at an address that is a machine word, each proved equal to the one above at
+`a.toNat` (`Mem.readAt`, `Mem.writeAt`, `Mem.readAtU64`, `Mem.writeAtU64 : Mem → USize → …`).
+
 ```lean
 empty.read i = 0
 (m.write i v).read j = if j = i then v else m.read j
@@ -39,7 +42,7 @@ Trusted as for any Lean program: the kernel, the compiler, the runtime. The laws
 **Values and addresses.** A `Nat` below `2^63` is stored in the array as a tagged scalar, eight
 bytes, with no allocation; one at or above it is a Lean big number, which is allocated. So no
 value is out of range, and `writeU64` of a word at or above `2^63` costs an allocation instead of
-being a word: `encbench`, 2·10⁶ allocations of a kind with one `UInt64` field, takes 5.3× the
+being a word: `encbench`, 2·10⁶ allocations of a kind with two `UInt64` fields, takes 5.3× the
 instructions with the field at `2^63` as below it, which is the price of the limit being gone
 rather than an abort. A header word,
 a pointer and every address stay below `2^63`, so nothing else pays it. An address is bounded by
@@ -68,7 +71,8 @@ changes which reference the caller holds across a write, which is what can turn 
 variant's bump into a copy of the array on every write and make it quadratic in `n`; `lincheck` is
 the test that notices, and at this layout the inlined read keeps every ratio near 2 (the `own`
 variant's is 1.77 at n = 10⁵ and 2.12 at n = 4·10⁵). `put`,
-`write` and `writeU64` are inlined, `read` and `readU64` are not.
+`write` and `writeU64` are inlined, `read` and `readU64` are not, and the four at a word address
+follow them: `writeAt` and `writeAtU64` inlined, `readAt` and `readAtU64` not.
 
 Inlining the write side saved 2.5% of the instructions of `gen` when it was measured, for 4%
 more object code: a write that lands inside the array becomes a bounds compare and a store at the
@@ -144,7 +148,7 @@ FlatStore/Schema/Class.lean   Schema, OwnSchema, Ptr and Ptr?
 FlatStore/Tactic.lean         own_tactic and the own_facts set it proves a condition with
 FlatStore/Schema/Macro.lean   a field's width, and how a slot is laid out
 FlatStore/Schema/Syntax.lean  the slot_schema command: the schema, the store, the accessors
-FlatStore/MemPrim/Mem.lean    the memory: five primitives and their laws
+FlatStore/MemPrim/Mem.lean    the memory: its primitives and their laws
 FlatStore/MemPrim/Bits.lean   the header word and how a pointer is packed
 FlatStore/MemPrim/Store.lean  the slot map: every operation, written once
 FlatStore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
@@ -158,6 +162,9 @@ Test/OwnGraph.lean            the same graph with the edge list owned, and a pas
 Test/DiffTest.lean            the differential test
 Test/OwnDiff.lean             the differential test for the ownership operations
 Test/OwnFuzz.lean             the ownership operations on arbitrary pointers
+Test/Seq.lean                 the operation sequences difftest runs
+Test/OwnSeq.lean              the operation sequences owndiff runs
+Test/Stack.lean               the README's ownership examples, compiled
 Test/Shapes.lean              kinds of different sizes, with one-, two- and four-word fields
 Test/GenDiff.lean             the generated store against the model
 Test/OwnGenDiff.lean          the generated owning store against the ownership model
@@ -171,4 +178,4 @@ Bench/Wide.lean               widebench: a one-word kind and a sixteen-word kind
 Bench/EncBench.lean           encbench: what a UInt64 field costs once its value reaches 2^63
 ```
 
-`Store.lean` is 323 lines: the whole slot map. `Spec.lean` and `Own.lean` are its proofs.
+`Store.lean` is the whole slot map. `Spec.lean` and `Own.lean` are its proofs.

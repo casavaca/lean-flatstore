@@ -18,9 +18,9 @@ through typed accessors; `own` and `own-gen` are their owning counterparts, wher
 owned and walked through a proof the caller already holds, with no liveness check. `hand`,
 `hashmap`, `arrayidx` and `direct` are the baselines: `arrayidx` is what a user writes without
 this library, records in an `Array` under `Nat` indices with no freeing and no liveness, and
-`direct` is the same traversal over plain arrays, with no store at all. `arrayidx2` is that same
+`direct` is the generic store walked by the tail recursion `own` uses, with the liveness checks. `arrayidx2` is that same
 baseline with its two reading phases written as tail recursions instead of nested `for`s, which is
-the shape every store variant has; it is the one to compare a phase against, because `arrayidx`'s
+the shape every store variant but `slotmap` has; it is the one to compare a phase against, because `arrayidx`'s
 own loops box their accumulator once per step and that cost is the baseline's and not the store's.
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.

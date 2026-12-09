@@ -39,8 +39,8 @@ structure Hand where
 
 /-- Push a new edge from `a` to `b` on the head of `a`'s edge list. The build loop names a node's
 two neighbours and calls this twice, rather than iterating a `[x, y]` literal: that literal is two
-cons cells allocated and freed per node, which the C version this is compared against does not
-pay. -/
+cons cells allocated and freed per node, which the workload did not ask
+for. -/
 @[inline] def Hand.pushEdge (h : Hand) (a b : UInt64) : Hand :=
   let old := h.rd a 1
   let (e, h') := h.claim 1

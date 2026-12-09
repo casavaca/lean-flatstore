@@ -320,7 +320,7 @@ def workloadModel (n : Nat) : UInt64 :=
 
 /-! ## The ring traversal written as a direct recursion
 
-`sumAllSM` and `bumpAllSM` above walk an edge list by building the `List` of neighbours first.
+`sumAllSM` and `bumpAllSM` above walk an edge list with a nested `for`.
 These two walk it as a tail recursion instead, which is the shape `Test/OwnGraph.lean` uses for the
 owning store. Comparing those two isolates what the liveness checks cost: the loops are then the
 same and only the checks differ.

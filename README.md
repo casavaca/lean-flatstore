@@ -17,8 +17,9 @@ On this memory FlatStore implements:
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
   benchmark it reads a field 3.6× faster than `Std.HashMap`, and as fast as records in an `Array`
   while running 3.4× the instructions, since its loads stream where the array's stall; writing one
-  in place is level with the `Array` too. Over the whole benchmark it takes 22% more time than that
-  `Array`, which can neither free an object nor tell a stale index from a live one.
+  in place takes 1.55× the array's time and allocating one 2.6×. Over the whole benchmark it takes
+  22% more time than the `Array` code a user would write, which can neither free an object nor tell
+  a stale index from a live one.
 
 ## Using it
 
@@ -52,7 +53,7 @@ underneath is built from a plain `Array Nat` is in [`docs/design.md`](docs/desig
 lake build
 ./.lake/build/bin/difftest 20000     # the store and the model on one operation sequence
 ./.lake/build/bin/owndiff 20000      # the same for the ownership operations
-./.lake/build/bin/ownfuzz 20 3000    # the ownership operations on arbitrary pointers
+./.lake/build/bin/ownfuzz 3000 20    # the ownership operations on arbitrary pointers
 ./.lake/build/bin/shapetest 20 5000  # kinds of different sizes, fields of one, two and four words
 ./.lake/build/bin/gendiff 20 5000    # a generated store against the model
 ./.lake/build/bin/owngendiff 20 3000 # a generated owning store against the ownership model

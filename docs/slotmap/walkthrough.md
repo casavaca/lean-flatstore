@@ -198,9 +198,7 @@ around `2^43` slots. The two packed words have a guarded fast form for that rang
 formula to fall back on, with a theorem that the two agree (`mkRawFast_eq`, `writeHdr_eq`).
 
 `UInt64` cells would not do. A `UInt64` fills all 64 bits, so it carries no tag and an element of an
-`Array UInt64` is a heap object: every read unboxes, every write boxes — the `hand` benchmark walks
-one, and that is why its `sum` phase takes 77 ms against the store's 35
-([`benchmarks.md`](benchmarks.md)). `ByteArray` does not box but is addressed per byte, and the
+`Array UInt64` is a heap object: every read unboxes, every write boxes. `ByteArray` does not box but is addressed per byte, and the
 remaining route is `unsafeCast`, which is the trust this library is written to do without. What
 `Nat` cells cost is a field whose own value reaches `2^63`: writing a `UInt64` field with its top
 bit set allocates a big number, 5.3× the instructions in `encbench`
