@@ -201,7 +201,7 @@ formula to fall back on, with a theorem that the two agree (`mkRawFast_eq`, `wri
 `Array UInt64` is a heap object: every read unboxes, every write boxes. `ByteArray` does not box but is addressed per byte, and the
 remaining route is `unsafeCast`, which is the trust this library is written to do without. What
 `Nat` cells cost is a field whose own value reaches `2^63`: writing a `UInt64` field with its top
-bit set allocates a big number, 5.3× the instructions in `encbench`
+bit set takes the bignum path and allocates a big number, 5.3× the instructions in `encbench`
 ([`../design.md`](../design.md)).
 
 ## Next

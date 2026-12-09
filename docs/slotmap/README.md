@@ -517,11 +517,11 @@ every other library gets one.
 
 | n = 10⁶, whole ring | cycles, `Array` `for` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ |
 |---|---|---|---|---|
-| `Array` + index, loops optimized by hand | 70% | 157.2 | 0.662 | 1.549 |
-| `Array` + index, `for` loops | 100% | 225.4 | 0.948 | 2.257 |
-| **FlatStore** | **122%** | 274.6 | 1.153 | 3.352 |
-| `Std.HashMap`, `for` loops | 176% | 396.8 | 1.670 | 4.098 |
-| **FlatStore, schema with an own field** | **219%** | 491.3 | 2.074 | 4.884 |
+| `Array` + index, loops optimized by hand | 72% | 154.1 | 0.649 | 1.549 |
+| `Array` + index, `for` loops | 100% | 215.6 | 0.906 | 2.257 |
+| **FlatStore** | **125%** | 269.1 | 1.134 | 3.352 |
+| `Std.HashMap`, `for` loops | 186% | 400.1 | 1.686 | 4.098 |
+| **FlatStore, schema with an own field** | **189%** | 408.2 | 1.717 | 4.364 |
 
 The rows are in order of cost, cheapest first, and the first column is each row's cycles as a share
 of the `Array` `for` row's.
@@ -541,31 +541,51 @@ of the `Array` `for` row's.
 How it was measured: one core of a Ryzen 7 3700X, each run in its own process, 40 runs per row,
 the median. A cycle is one tick of the core's clock and an instruction is one machine instruction
 executed, both counted by `perf stat` over the whole process, kernel included; ms is `task-clock`,
-the time the process spent on the core, from the same runs. The core ran at 4.20 GHz, so the ms
-column is the cycles column over 4.20.
+the time the process spent on the core, from the same runs. The core ran at 4.2 GHz, so the ms
+column is the cycles column over 4.2. The same `Array` `for` code measured 0.948·10⁹ cycles in a
+round taken earlier the same day and 0.906 in this one, 4% apart, so the last digit of a
+percentage here is not to be leaned on.
 
-**FlatStore takes 122% of the cycles of the `Array` `for` code, and that code takes 82% of
-FlatStore's. FlatStore takes 69% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 145% of
-FlatStore's.** It executes 149% of the `Array` code's instructions for those 122% of its cycles:
+**FlatStore takes 125% of the cycles of the `Array` `for` code, and that code takes 80% of
+FlatStore's. FlatStore takes 67% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 149% of
+FlatStore's.** It executes 149% of the `Array` code's instructions for those 125% of its cycles:
 an object's fields are consecutive words at an address FlatStore computes rather than a pointer to
-follow, so more instructions finish per cycle — 2.91 against 2.38.
+follow, so more instructions finish per cycle — 2.96 against 2.49.
 
-**A schema with an own field takes 124% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 81% of
-its; it takes 219% of the `Array` `for` code's, which takes 46% of its.** What it pays for is not
-the walk, which tests nothing on the way down an owned list. It is allocation: a new object in an
-owning store is made in three passes — the allocation itself, emptying its own fields, and
-writing its back-pointer, the word that says who owns it (`OwnStore.allocW` in
-`FlatStore/MemPrim/Own.lean`). And the cost is the schema's, not the kind's: one own field
-anywhere makes the store an `OwnMap`, and then every kind's allocation makes the three passes,
-whether or not that kind has an own field. What that buys is `put` and `take`, and a `free` that
-cannot leave an own field holding a dead object.
+**A schema with an own field takes 102% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 98% of
+its; it takes 189% of the `Array` `for` code's, which takes 53% of its.** It is level with the
+hash map, and it takes 151% of plain FlatStore's cycles, which takes 66% of its. The extra is not
+in the walk, which tests nothing on the way down an owned list. It is in building the lists. A
+new object in an owning store is made in one pass, as in the plain store: the run of writes that
+writes its data fields empties its own fields as well, and its back-pointer, the word that says
+who owns it, is left alone, because the store's invariant says the back-pointer of a slot not in
+use is `0` already (`OwnStore.allocW` in `FlatStore/MemPrim/Own.lean`). What costs is hanging the
+object on a list: where the plain store's push reads the head, allocates the edge and writes the
+head, the owning push is a `take`, an allocation into the field and a `put`
+(`ownGenPush` in `Bench/Workload.lean`), and each of those three writes an own word and a
+back-pointer, taking a table or a back-pointer memory out of its vector and putting it back for
+each write. The store is an `OwnMap` for every kind of the schema once one kind has an own field,
+and a kind with none pays nothing for it at allocation beyond a walk of an empty list of own
+fields. What ownership buys is `put` and `take`, and a `free` that cannot leave an own field
+holding a dead object.
+
+How the two FlatStore rows move with `n`, as the share of the other row's cycles:
+
+| cycles | n = 125000 | n = 10⁶ | n = 2·10⁶ |
+|---|---|---|---|
+| FlatStore, of `Array` `for` | 120% | 125% | 125% |
+| FlatStore, of `Std.HashMap` | 89% | 67% | 65% |
+| FlatStore with an own field, of `Array` `for` | 157% | 189% | 195% |
+| FlatStore with an own field, of `Std.HashMap` | 116% | 102% | 101% |
+
+Against the `Array`, plain FlatStore stays about where it is; against the hash map both rows get
+relatively cheaper as `n` grows.
 
 Where FlatStore's distance from the `Array` is: mostly in building the ring. An allocation writes
 a header word and takes a slot off a free list, which is what buys freeing and a handle that stays
 dead, where the array pushes a record. Per-phase figures, the variants these rows were chosen
 from, the same code with its loops written other ways, and how to reproduce all of it:
-[`benchmarks.md`](benchmarks.md). These figures are at one `n`; a ratio moves with `n`, because the
-libraries' working sets leave the cache at different sizes.
+[`benchmarks.md`](benchmarks.md).
 
 ## More
 

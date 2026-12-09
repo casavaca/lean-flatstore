@@ -6,7 +6,8 @@ Lean, so that every operation comes with a theorem about the code that actually 
 
 The memory is a growable array of machine words, written and read by address, with the laws of
 reading and writing proved. A word holds a value below `2^63` directly; a larger value still works,
-as a Lean big number that is allocated, which is slower. Code that holds the only reference to a
+as a Lean big number that is allocated, which is slower — the **bignum path**, which a program
+does not reach unless a field's own value has its top bit set. Code that holds the only reference to a
 memory changes it in place rather than copying it.
 
 ## Structures
@@ -16,11 +17,11 @@ On this memory FlatStore implements:
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
   benchmark at n = 10⁶, each library written the way its user would write it, FlatStore takes
-  **122% of the cycles** of records in an `Array` under an index, which can neither free an object
-  nor tell a stale index from a live one, and **69% of the cycles** of `Std.HashMap`. Seen from the
-  other side, the `Array` code takes 82% of FlatStore's cycles and the hash map 145%. A schema with
-  a field that owns what it points at costs more than the hash map, 124% of its cycles, and what
-  it pays for is allocation. The table, what each row is and how it was measured are in
+  **125% of the cycles** of records in an `Array` under an index, which can neither free an object
+  nor tell a stale index from a live one, and **67% of the cycles** of `Std.HashMap`. Seen from the
+  other side, the `Array` code takes 80% of FlatStore's cycles and the hash map 149%. A schema with
+  a field that owns what it points at is level with the hash map, at 102% of its cycles. The
+  table, what each row is and how it was measured are in
   [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it

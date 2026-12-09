@@ -58,7 +58,8 @@ holds. There is nothing to seal.
 
 **What the quotient costs.** `Array.getD` of an address inside the array is a bounds check and a
 load. A write inside the array is a bounds check and a store in place; at the end of the array it
-is a `push`; further out it pushes zeros first (`Mem.putSlow`). The array is not unboxed: a value
+is a `push`; further out it pushes zeros first. Those two are the **growth path**, `Mem.putGrow`:
+every word of a slot that has not been used before takes it. The array is not unboxed: a value
 is a tagged word, and replacing one is a test of the old value for a reference count, which is
 nothing for a scalar.
 
@@ -76,7 +77,7 @@ follow them: `writeAt` and `writeAtU64` inlined, `readAt` and `readAtU64` not.
 
 Inlining the write side saved 2.5% of the instructions of `gen` when it was measured, for 4%
 more object code: a write that lands inside the array becomes a bounds compare and a store at the
-call site, and `putSlow`, which is `@[noinline]`, stays one call away. A write takes its memory
+call site, and `putGrow`, which is `@[noinline]`, stays one call away. A write takes its memory
 owned, so inlining it hands the caller no reference it did not already have, and every `lincheck`
 ratio stays at 2.0.
 

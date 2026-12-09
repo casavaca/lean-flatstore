@@ -205,7 +205,7 @@ alive nor on the free list stays one case and not two.
 **The top field is unbounded in the logic, and that is what makes every law unconditional.**
 Nothing in the laws says a store holds fewer than so many slots: a link grows as a `Nat` and the
 arithmetic stays exact. At run time a store that had handed out `2^43` slots would push a header
-word to `2^63`, where it stops being a tagged scalar in the array and is stored as a big number —
+word to `2^63`, where it stops being a tagged scalar in the array and takes the bignum path, stored as a big number —
 `64 TiB` of headers away.
 
 The generation is in the **same bits as a pointer's**, so one formula, `h % 2^19`, reads it out of
@@ -412,9 +412,17 @@ its owner, so forgetting to move it out leaks it rather than leaving a dangling 
 pointer is an ordinary field of type `Ptr` or `Ptr?`: many may point at one object, and reading
 through one is checked.
 
-The invariant `OWf` says that every own field of a live object is empty or holds a live object of
-the field's target kind whose back-pointer names that field. `alive_childA` is what it buys: what
-an own field of a live object holds is alive, so a walk down an owned chain needs no check.
+The invariant `OWf` has three parts: the plain store's invariant `Wf`; that every own field of a
+live object is empty or holds a live object of the field's target kind whose back-pointer names
+that field; and that the back-pointer of a slot not in use — never used, or freed — is `0`.
+`alive_childA` is what the second buys: what an own field of a live object holds is alive, so a
+walk down an owned chain needs no check. The third is what lets an allocation leave the
+back-pointer memory alone. `OwnStore.alloc`, the definition the laws are proved about, allocates,
+then takes the table out again to empty the new object's own fields, then writes `0` to its
+back-pointer. `OwnStore.allocW`, which is what runs, empties the own fields in the same run of
+writes that writes the data fields and writes no back-pointer; `allocW_eq` says the two leave the
+same store when `OWf` holds, and `OwnMap.alloc_def` restates `alloc` in the three steps for the
+proofs that want them. So an owning allocation is one pass at run time, as the plain store's is.
 
 | law | what it says (ownership) |
 |---|---|
@@ -501,8 +509,8 @@ building; run-time limits never give a wrong answer, at most a slower one.
 | Words of one object | `49152` (class 30) | `classOf` searches up to class 30 and `slotWidth_lt` asks for less than `2^16`; a wider kind gets a width its fields do not fit, and `index_fit` fails when the schema is built. |
 | Kind numbers | below `2^31` | `kindIdx_lt`. |
 | Reuses of one slot | `maxGen = 2^19 - 1` generations | The slot is retired rather than freed, so a freed pointer stays dead; its words are not reused. |
-| Slots of one class | none in the logic | A pointer is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and becomes a Lean big number in a field: correct, slower. |
-| Field values | none in the logic | A word at or above `2^63` is a big number in the array. `encbench` measures allocating a kind whose `UInt64` field has its top bit set at 5.3× the instructions of one below `2^63`. |
+| Slots of one class | none in the logic | A pointer is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and takes the **bignum path**, a Lean big number in a field: correct, slower. |
+| Field values | none in the logic | A word at or above `2^63` takes the bignum path: it is a big number in the array. `encbench` measures allocating a kind whose `UInt64` field has its top bit set at 5.3× the instructions of one below `2^63`. |
 | Memory | the machine's | As for any Lean `Array`. |
 
 The fields-per-kind limit is the one a user meets. Its fix is to state `index` as a prefix sum of
@@ -520,6 +528,6 @@ per-schema obligation is linear.
   the benchmarks). Allocation stays on `Nat` because every write a new slot makes is past the end
   of its array, where the word path falls back and boxes; `getA` because moving it measured +5.9%.
 - **A `UInt64` field whose values have the top bit set costs 5.3× the instructions** of one below
-  `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it.
+  `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it (the bignum path).
   Nothing else in the store reaches `2^63`: a header word, a pointer and every address stay below
   it.

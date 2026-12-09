@@ -47,13 +47,13 @@
 - **Making room ahead of a memory does not pay.** A memory can be given room for addresses it has
   not been written to for free in the logic - appending zeros reads the same everywhere, so
   `Mem.reserve n = m` is an equality by `Quotient.sound` and leaves no trace in any law - and it
-  does take the growing writes of a block of slots out of `Mem.putSlow`, which is 10.5% of the
+  does take the growing writes of a block of slots out of `Mem.putGrow`, which is 10.5% of the
   instructions of `gen`. It still does not pay: the zeros cost a `lean_array_push` each, which is
-  most of what `putSlow` was spending, and `Array.push` is the only way core has to make an
+  most of what `putGrow` was spending, and `Array.push` is the only way core has to make an
   `Array` longer. `Array.append` is a `foldl` of pushes, so `++ Array.replicate k 0` pushes a word
   at a time as well; `Array.replicate` is the one bulk fill (`lean_mk_array`) and it builds an
   array rather than extending one, and there is no bulk copy to put the old contents back. What is
-  left over is `putSlow`'s call and its repeated bounds compare, and a ring spends that again at
+  left over is `putGrow`'s call and its repeated bounds compare, and a ring spends that again at
   once, because it writes every new word immediately after taking the slot, so a zero written
   ahead is a second write of the same word. Measured at +0.11% of `gen`, +0.23% of `own-gen`,
   +0.13% of `churn-slotmap`. A bulk fill in core would change the arithmetic, and so would a

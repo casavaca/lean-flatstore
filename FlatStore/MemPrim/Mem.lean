@@ -14,7 +14,7 @@ array with zeros to reach the address and sets it, in place when the array is no
 **Nothing in this file is trusted.** There is no `unsafeCast`, no `@[implemented_by]`, no
 `@[extern]` and no axiom beyond Lean's own: the compiled program runs the same definitions the
 laws below are proved about. A small value is stored in the array as a tagged scalar, and one at or
-above `2^63` as a Lean big number, so no value is out of range; an address is limited by the memory
+above `2^63` as a Lean big number (the **bignum path**), so no value is out of range; an address is limited by the memory
 of the machine and nothing else.
 -/
 
@@ -43,18 +43,20 @@ theorem getD_grow (a : Array Nat) (n j : Nat) : (grow a n).getD j 0 = a.getD j 0
     · simp [Array.getD_eq_getD_getElem?, Array.getElem?_push]
       split <;> simp_all
 
-/-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. -/
-@[noinline] def putSlow (a : Array Nat) (i v : Nat) : Array Nat :=
+/-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. This is the **growth
+path**: every word of a slot that has not been used before is written here, so a store that only
+allocates takes it for all of its allocation; a write to a slot that is being reused does not. -/
+@[noinline] def putGrow (a : Array Nat) (i v : Nat) : Array Nat :=
   if i = a.size then a.push v else (grow a (i + 1 - a.size)).setIfInBounds i v
 
 /-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. The address that is
 already in the array, which is nearly every write, is a bounds check and a store in place. -/
 @[inline] def put (a : Array Nat) (i v : Nat) : Array Nat :=
-  if h : i < a.size then a.set i v h else putSlow a i v
+  if h : i < a.size then a.set i v h else putGrow a i v
 
-theorem getD_putSlow (a : Array Nat) (i v j : Nat) :
-    (putSlow a i v).getD j 0 = if j = i then v else a.getD j 0 := by
-  unfold putSlow
+theorem getD_putGrow (a : Array Nat) (i v j : Nat) :
+    (putGrow a i v).getD j 0 = if j = i then v else a.getD j 0 := by
+  unfold putGrow
   split
   · rename_i hi
     subst hi
@@ -73,13 +75,13 @@ theorem getD_put (a : Array Nat) (i v j : Nat) :
   unfold put
   split
   · rename_i h
-    have := getD_putSlow a i v j
-    have e : putSlow a i v = a.set i v h := by
+    have := getD_putGrow a i v j
+    have e : putGrow a i v = a.set i v h := by
       have hne : i ≠ a.size := by omega
-      simp [putSlow, hne, Nat.sub_eq_zero_of_le (by omega : i + 1 ≤ a.size), grow,
+      simp [putGrow, hne, Nat.sub_eq_zero_of_le (by omega : i + 1 ≤ a.size), grow,
         Array.setIfInBounds, h]
     rw [← e]; exact this
-  · exact getD_putSlow a i v j
+  · exact getD_putGrow a i v j
 
 /-- Two arrays are the same memory when every address reads the same. -/
 instance setoid : Setoid (Array Nat) where
@@ -159,7 +161,7 @@ def read (m : @& Mem) (i : Nat) : Nat :=
 
 /-- The memory with `v` at address `i`. Inlined: the address that is already in the array, which
 is nearly every write, becomes a bounds compare and a store where the write is made, and the
-growing case stays one call to `putSlow`. -/
+growth path stays one call to `putGrow`. -/
 @[inline] def write (m : Mem) (i v : Nat) : Mem :=
   Quotient.lift (fun a => Quotient.mk _ (put a i v))
     (fun _ _ h => Quotient.sound fun j => by
