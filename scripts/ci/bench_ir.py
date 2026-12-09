@@ -6,12 +6,13 @@ Each (variant, n) cell is one process, `bench VARIANT N 1`, run under
 `Ir`: the instructions the process executes in user space, from the loader to exit. That is the
 quantity the regression gate compares, for three reasons:
 
-- It repeats. The same binary in the same environment gives the same count to within a few
-  10^-5; it does not depend on load or on where ASLR put the code (the bimodality in
-  docs/slotmap/benchmarks.md moves cycles, not instructions). What is left moves by a few
-  thousand to a few tens of thousands of instructions from process to process: Lean's runtime
-  seeds `IO.stdGenRef` from 8 random bytes at startup (a seed of 2^63 or more is a bignum, and
-  GMP runs), and the benchmark does arithmetic on the times it measures.
+- It repeats, nearly. The same binary in the same environment gives nearly the same count; it
+  does not depend on load or on where ASLR put the code (the bimodality in
+  docs/slotmap/benchmarks.md moves cycles, not instructions). Two things move it from process
+  to process. mimalloc purges freed memory on a timer, which costs tens of thousands of
+  instructions that depend on the host's speed; MIMALLOC_PURGE_DELAY=-1 below turns that off.
+  And Lean's runtime seeds `IO.stdGenRef` from 8 random bytes at startup: a seed of 2^63 or
+  more is a bignum, and GMP runs, a few thousand instructions in about half the processes.
 - It needs no hardware counters. GitHub-hosted runners expose no PMU, so `perf stat -e
   instructions:u` cannot count there; Cachegrind counts by instrumenting the code.
 - It does not depend on which host CPU the runner landed on. On any host with AVX2, Valgrind
@@ -88,8 +89,12 @@ def run_cell(bench, variant, n, timeout, tmpdir):
     # A fixed, minimal environment: the loader and libc read the environment and argv, and the
     # runner's differs from run to run (GITHUB_REF, GITHUB_RUN_ID, ...). Only a few hundred
     # instructions, but there is no reason to count them.
+    # MIMALLOC_PURGE_DELAY=-1: Lean's allocator (mimalloc) returns freed memory to the OS after
+    # a delay in milliseconds, so how often it purges, and re-zeroes what it purged, depends on
+    # how fast the host runs under Valgrind: tens of thousands of instructions that differ from
+    # process to process and with the CPU model. Never purging takes the clock out of the count.
     cmd = ["timeout", "-k", "10", str(timeout),
-           "env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C",
+           "env", "-i", "PATH=/usr/bin:/bin", "LC_ALL=C", "MIMALLOC_PURGE_DELAY=-1",
            "valgrind", "--tool=cachegrind", "--cache-sim=no", "--branch-sim=no",
            f"--cachegrind-out-file={out}", bench, variant, str(n), "1"]
     p = subprocess.run(cmd, capture_output=True, text=True)

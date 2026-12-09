@@ -1,10 +1,9 @@
 # Build, test, and gate on instruction counts.
 #
 # The gate counts instructions with Cachegrind, because GitHub-hosted runners expose no hardware
-# performance counters and because a count repeats: the same commit gives the same number on
-# every run, on every host CPU, to within a few 10^-5 (Lean's runtime seeds its random generator
-# from 8 random bytes at startup, and a seed of 2^63 or more takes the bignum path; the benchmark
-# also does arithmetic on the times it measures). It compares the counts with Bench/baseline-ir.json and fails on a regression of more
+# performance counters and because a count repeats: the same commit gives nearly the same
+# number on every run and every host CPU (scripts/ci/bench_ir.py says how nearly, and why not
+# exactly). It compares the counts with Bench/baseline-ir.json and fails on a regression of more
 # than one percent, on a changed checksum, or on a benchmark process that times out. See
 # scripts/ci/compare_ir.py for the rules and scripts/ci/update_baseline.sh for accepting a change.
 name: CI
