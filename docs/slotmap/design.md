@@ -79,6 +79,15 @@ let s := Graph.node.modifyLabel s d (· + 1)
 `Graph.edge.get2_eq` and `Graph.node.modifyLabel_eq` are `MemMap.get2_eq` and `MemMap.modify_eq`,
 so neither needs a law of its own.
 
+For a field that holds a handle to its own kind — `next : Ptr? edge` in an `edge` — the macro
+emits three walks along the list the field threads, named after the field:
+`Graph.edge.walkNext`, which a `for` ranges over to read and which hands the body each object
+with the proof that it is alive; `Graph.edge.foldNext`, which takes a body from the store, the
+object and that proof to the changed store; and `Graph.edge.walkNextM`, which a `for` ranges
+over in a monad whose state is the store. They are the loops of `FlatStore/Schema/Walk.lean`
+handed this field's getters, and how to use them is in
+[`README.md`](README.md#walking-a-list). No law is generated for them yet.
+
 Reading has two forms, as `Std.HashMap` has: the generated getter returns `dflt f` for a dead
 pointer — what the field's codec reads out of all-zero words, which is `0`, `false` or the null
 pointer for the library's codecs — and the `U` form takes a proof that the pointer is alive and skips

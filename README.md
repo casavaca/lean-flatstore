@@ -15,12 +15,13 @@ On this memory FlatStore implements:
 
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
-  benchmark at n = 10⁶ it runs the whole ring in **1.18× the cycles** of the `Array` code a user
-  would write and **1.53× fewer** than `Std.HashMap`, which can neither free an object nor tell a
-  stale index from a live one. Against the same `Array` code with the loop boxing taken out it is
-  1.67× the cycles on 1.97× the instructions: its loads stream where the array's stall, so it
-  retires more work per cycle (IPC 2.76 against 2.35) and gives back in cycles much of what the
-  wrappers cost. It pays when it allocates.
+  benchmark at n = 10⁶, each library written the way its user would write it, FlatStore takes
+  **122% of the cycles** of records in an `Array` under an index, which can neither free an object
+  nor tell a stale index from a live one, and **69% of the cycles** of `Std.HashMap`. Seen from the
+  other side, the `Array` code takes 82% of FlatStore's cycles and the hash map 145%. A schema with
+  a field that owns what it points at costs more than the hash map, 124% of its cycles, and what
+  it pays for is allocation. The table, what each row is and how it was measured are in
+  [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it
 

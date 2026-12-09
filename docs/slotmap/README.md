@@ -56,6 +56,73 @@ example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive
 The example is `Test/Macro.lean` in the repository. The full list of theorems and how a store is
 laid out are in [`design.md`](design.md).
 
+## Walking a list
+
+An edge's `next` holds a handle to another edge, so the edges of a node are a linked list in the
+store. For every field that holds a handle to its own kind, `slot_schema` generates three ways to
+walk the list, named after the field — for `next` they are `Graph.edge.walkNext`,
+`Graph.edge.foldNext` and `Graph.edge.walkNextM`.
+
+**Reading** is a `for`. This adds up the labels at the far ends of `a`'s edges:
+
+```lean
+def sumDsts (s : Graph.Store) (a : Graph.NodePtr) (fuel : Nat) : UInt32 := Id.run do
+  let mut acc := 0
+  for ⟨e, h⟩ in Graph.edge.walkNext s (Graph.node.firstEdge s a) fuel do
+    acc := acc + Graph.node.label s (Graph.edge.dstU s e h)
+  return acc
+```
+
+`walkNext s head fuel` visits `head`, then what its `next` holds, and so on until a `next` is
+empty.
+
+- **`fuel` is the most objects the walk will visit.** It is there because nothing says a list in a
+  store ends: a `next` can be written to point back up the list, and a function that followed it
+  for ever would not be a function Lean accepts. Give it a bound you know the list stays under; a
+  walk that runs out of fuel stops where it is, without an error.
+- **`h` is a proof that `e` is alive in `s`.** The walk has to test that before it can read `e`'s
+  `next`, and it hands the body the proof that test produced. `Graph.edge.dstU` is the getter
+  `Graph.edge.dst` with that proof as an argument, and it reads without testing again — every
+  field has such a `U` form. So one test per edge serves the walk and the body both.
+- **The proof can be left alone.** Write `for e in Graph.edge.walkNext s head fuel do` and `e` is
+  used as the handle wherever one is expected, with the checked `Graph.edge.dst s e`. That costs a
+  second test per edge and nothing else.
+- **A walk stops at a freed object without visiting it.** With the head of the list freed, the
+  body above never runs.
+
+**Writing** cannot be the same `for`: the store changes under the walk, and a walk that held on to
+the store it started with would make every write copy it. `foldNext` takes the store, and a body
+that is handed the store, the edge and the proof and gives the changed store back:
+
+```lean
+def bumpDsts (s : Graph.Store) (a : Graph.NodePtr) : Graph.Store :=
+  Graph.edge.foldNext s (Graph.node.firstEdge s a) 8 fun s e h =>
+    Graph.node.modifyLabel s (Graph.edge.dstU s e h) (· + 1)
+```
+
+`Graph.node.modifyLabel s d f` is `setLabel s d (f (label s d))` under one liveness test instead
+of two; every field has one. `foldNext` reads an edge's `next` **before** the body runs, out of the store the body is about to
+be handed, which is the store the proof is about. The edge that `next` held is tested when the
+walk gets to it, in the store the body left. So a body that rewrites the `next` of the edge it is
+visiting does not change where the walk goes, and a body that frees the following edge ends the
+walk there.
+
+If the store is the state of a monad ([below](#threading-the-store-with-a-monad-if-you-like)),
+writing is a `for` again. `walkNextM` takes no store and hands over no proof; it reads `next`
+after the body, out of the state the body left:
+
+```lean
+def bumpDstsM (a : Graph.NodePtr) : StateM Graph.Store Unit := do
+  for e in Graph.edge.walkNextM (Graph.node.firstEdge (← get) a) 8 do
+    modify fun s =>
+      let d := Graph.edge.dst s e
+      Graph.node.setLabel s d (Graph.node.label s d + 1)
+```
+
+All three are in `Test/Macro.lean`. They are generated for a `Ptr?` field of the field's own
+kind; a list threaded through an own field (`next : edge?`, below) is walked by the recursion
+shown there, which tests once at the top and not again.
+
 ## Fields that own what they point at
 
 A store with `free` leaves open one question no type in it answers: when is it safe to free an
@@ -443,45 +510,62 @@ it would not if a `get` left a second reference around for the next write to cop
 
 ## Performance
 
-The benchmark builds a ring of 10⁶ nodes with two edges each (`build`), walks every edge list
-updating the labels it reaches (`bump`), then reads every node and its neighbours (`sum`), once
-with FlatStore, twice with each object a record in an `Array` under a `Nat` index, and once with
-`Std.HashMap`. Time is measured on one core of a Ryzen 7 3700X, each run in its own process, the
-minimum of fifteen runs; instructions are counted with `valgrind --tool=callgrind`, which gives the
-same count on any machine.
+The benchmark builds a ring of 10⁶ nodes with two edges each, walks every edge list adding one to
+the label it reaches, then reads every node and its neighbours. Each row is the code a user of
+that library would write for it: `Array` gets two rows because both are written in practice, and
+every other library gets one.
 
-| ms | FlatStore | `Array` + index | `Array`, same loops | `Std.HashMap` |
+| n = 10⁶, whole ring | cycles, `Array` `for` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ |
 |---|---|---|---|---|
-| total | 215 | 176 | **116** | 357 |
-| build | 132 | 50 | 50 | 163 |
-| bump | 45 | 43 | **29** | 57 |
-| sum | 37 | 81 | 36 | 134 |
-| instructions ×10⁹ | 2.81 | 1.87 | 1.16 | 3.49 |
+| `Array` + index, loops optimized by hand | 70% | 157.2 | 0.662 | 1.549 |
+| `Array` + index, `for` loops | 100% | 225.4 | 0.948 | 2.257 |
+| **FlatStore** | **122%** | 274.6 | 1.153 | 3.352 |
+| `Std.HashMap`, `for` loops | 176% | 396.8 | 1.670 | 4.098 |
+| **FlatStore, schema with an own field** | **219%** | 491.3 | 2.074 | 4.884 |
 
-The third column is the same `Array` code with its two reading loops written as tail recursions,
-which is the shape FlatStore's are. The shape matters: a `for` carries its state through `forIn`, a
-generic position, so its accumulator and cursor box once per step, and that is the baseline's cost
-and not FlatStore's. Compare a phase against the third column, and the whole ring against the
-second, which is the code a user would write.
+The rows are in order of cost, cheapest first, and the first column is each row's cycles as a share
+of the `Array` `for` row's.
 
-**Over the whole ring at n = 10⁶ FlatStore takes 1.18× the cycles of the `Array` code a user
-would write, and 1.53× fewer than the hash map.** Against `arrayidx2`, the same `Array` code with
-its loop boxing taken out, it is 1.67× the cycles on 1.97× the instructions. The gap between
-those two ratios is the design: an object's fields are consecutive words at an address FlatStore
-computes rather than a pointer to follow, so the loads stream where the array's stall and more
-work retires per cycle — IPC 2.76 against 2.35.
+- **`Array` + index** is each object a record in an `Array` and a `Nat` index for a pointer. It
+  cannot free an object and cannot tell a stale index from a live one. The `for` row walks an edge
+  list with a `for` and a cursor; the row optimized by hand is the same code with its two reading
+  loops rewritten as tail recursions, which is what someone optimizing it would do.
+- **FlatStore** is the store `slot_schema` generates, with the edge lists walked by `walkNext` and
+  `foldNext` as in [Walking a list](#walking-a-list), one getter per field and `setLabel`.
+- **FlatStore, schema with an own field** is the same graph with `firstEdge : edge?` and
+  `next : edge?`, walked by the recursion of
+  [Rule 2](#rule-2-removes-the-check-on-the-way-down), which is the way this page teaches for an
+  owned list.
+- **`Std.HashMap`** is records in a hash map under an id counter, walked with a `for` and a cursor.
 
-⚠️ A ratio here is a curve in `n`, not a number: 1.34× the cycles at n = 125000, 1.67× at 10⁶,
-1.75× at 2·10⁶, because FlatStore's working set leaves L3 sooner. Per-phase figures are weaker than
-these: they are wall-clock, and `gen`'s wall-clock is bimodal in a way that was not known when they
-were taken. On the phases, writing a field in place costs about 1.55× the `Array`'s time — for each
-edge FlatStore checks two handles, makes five bounds-checked reads and takes a table out of its
-vector and puts it back, where the array reads one record and replaces another — and **allocating
-is about 2.6× slower than a push**, which is what buys freeing and a handle that stays dead.
+How it was measured: one core of a Ryzen 7 3700X, each run in its own process, 40 runs per row,
+the median. A cycle is one tick of the core's clock and an instruction is one machine instruction
+executed, both counted by `perf stat` over the whole process, kernel included; ms is `task-clock`,
+the time the process spent on the core, from the same runs. The core ran at 4.20 GHz, so the ms
+column is the cycles column over 4.20.
 
-An `Array` under an index cannot
-free an object and cannot tell a stale index from a live one; every variant and how to reproduce
-the numbers: [`benchmarks.md`](benchmarks.md).
+**FlatStore takes 122% of the cycles of the `Array` `for` code, and that code takes 82% of
+FlatStore's. FlatStore takes 69% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 145% of
+FlatStore's.** It executes 149% of the `Array` code's instructions for those 122% of its cycles:
+an object's fields are consecutive words at an address FlatStore computes rather than a pointer to
+follow, so more instructions finish per cycle — 2.91 against 2.38.
+
+**A schema with an own field takes 124% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 81% of
+its; it takes 219% of the `Array` `for` code's, which takes 46% of its.** What it pays for is not
+the walk, which tests nothing on the way down an owned list. It is allocation: a new object in an
+owning store is made in three passes — the allocation itself, emptying its own fields, and
+writing its back-pointer, the word that says who owns it (`OwnStore.allocW` in
+`FlatStore/MemPrim/Own.lean`). And the cost is the schema's, not the kind's: one own field
+anywhere makes the store an `OwnMap`, and then every kind's allocation makes the three passes,
+whether or not that kind has an own field. What that buys is `put` and `take`, and a `free` that
+cannot leave an own field holding a dead object.
+
+Where FlatStore's distance from the `Array` is: mostly in building the ring. An allocation writes
+a header word and takes a slot off a free list, which is what buys freeing and a handle that stays
+dead, where the array pushes a record. Per-phase figures, the variants these rows were chosen
+from, the same code with its loops written other ways, and how to reproduce all of it:
+[`benchmarks.md`](benchmarks.md). These figures are at one `n`; a ratio moves with `n`, because the
+libraries' working sets leave the cache at different sizes.
 
 ## More
 

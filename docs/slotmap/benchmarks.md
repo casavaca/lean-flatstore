@@ -3,40 +3,116 @@
 `Bench/Bench.lean` runs one variant per process, timed per phase, because a run that follows another
 in the same process reuses memory the first one mapped and is measured faster than it is.
 
-What they show, in one line: an access is one borrowed array get and a load with no dictionary call
-and no reference counting, so the store runs at a higher IPC than the array it is compared against
-— 2.76 against 2.35 over the whole ring at n = 10⁶ — and the layout gives back in cycles much of
-what the wrappers cost in work: 1.97× the instructions of records in an `Array` comes out as 1.67×
-the cycles, and 1.18× the cycles of the `Array` code a user would actually write. Against
-`Std.HashMap` it is 1.53× fewer cycles. The store pays for it when it allocates an object. Reading
-alone has been measured as a tie with the `Array`, but only in the fast code layout; see the note on
-bimodality.
+What they show, in short. Written the way a user of each library would write it, the ring at
+n = 10⁶ costs FlatStore 122% of the cycles of records in an `Array` and 69% of the cycles of
+`Std.HashMap`. An access is one borrowed array get and a load, with no dictionary call and no
+reference counting, so FlatStore executes more instructions than the array and finishes more of
+them per cycle. It pays when it allocates an object, and a schema with an own field pays more
+there than `Std.HashMap` costs overall.
+
+## The published rows
+
+[`README.md`](README.md#performance) publishes five rows. Each is one variant of `bench`, chosen
+because it is the code a user of that library would write; everything else in this file is a
+probe, a variant that differs from one of these rows along one axis and is here to say what that
+axis costs.
+
+| n = 10⁶, whole ring | variant | cycles, `arrayidx` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ | IPC |
+|---|---|---|---|---|---|---|
+| `Array` + index, loops optimized by hand | `arrayidx2` | 70% | 157.2 | 0.662 | 1.549 | 2.34 |
+| `Array` + index, `for` loops | `arrayidx` | 100% | 225.4 | 0.948 | 2.257 | 2.38 |
+| FlatStore | `gen-proof` | 122% | 274.6 | 1.153 | 3.352 | 2.91 |
+| `Std.HashMap`, `for` loops | `hashmap` | 176% | 396.8 | 1.670 | 4.098 | 2.45 |
+| FlatStore, schema with an own field | `own-gen` | 219% | 491.3 | 2.074 | 4.884 | 2.36 |
+
+The rows are in order of cost, cheapest first.
+
+IPC is instructions per cycle, the instructions column over the cycles column: how much of the work a core
+finishes per tick of its clock. `scripts/bench-cycles.sh --rounds 40 --ns 1000000`, the median of
+40 processes per row, whole process, kernel cycles included; ms is `task-clock` from the same
+runs, and the core ran at 4.20 GHz. No row showed a slow layout cluster in this round (see the
+note on bimodality).
+
+A ratio is given as the share of the other's cycles, in both directions, so that neither reading
+has to be worked out from the other:
+
+| cycles | takes of the other's | the other takes of its |
+|---|---|---|
+| FlatStore, of `Array` `for` | 122% | 82% |
+| FlatStore, of `Std.HashMap` | 69% | 145% |
+| FlatStore with an own field, of `Std.HashMap` | 124% | 81% |
+| FlatStore with an own field, of `Array` `for` | 219% | 46% |
+| `Array` by hand, of `Array` `for` | 70% | 143% |
+
+**Why these variants.** A user of `Array` or of `Std.HashMap` walks a list with a `for` and a
+cursor, so `arrayidx` and `hashmap` are written that way. Some users of `Array` then rewrite a hot
+loop as a tail recursion, which is `arrayidx2`, and both are common enough to publish. A user of
+FlatStore walks a list with the generated `walkNext` and `foldNext`, which is what the README
+teaches, so `gen-proof` is written that way; and a user of an owning schema walks an owned list by
+the recursion the README teaches for it, which is `own-gen`. `gen`, the variant earlier revisions
+of this file published, walks its lists by a hand-written tail recursion. Holding it against
+`arrayidx` and `hashmap` compared a loop someone had optimized with two nobody had, and every
+ratio that did so has been removed.
+
+**Writing a reading loop as a tail recursion takes the `for`'s cost out, for any of them.** A `for`
+keeps what its body mutates in one value; with a cursor beside an accumulator that value is a
+pair, allocated once per step. For the `Array` it is the distance between its two rows, 0.948 to
+0.662·10⁹ cycles. FlatStore's generated walks keep the cursor out of the `for`'s state, which is
+why its row needs no second one: `gen`, with the walks replaced by a hand-written tail recursion,
+takes 95% of `gen-proof`'s cycles.
+
+**What the own-field row pays for is allocation.** Its walk tests nothing on the way down an
+owned list. A new object in an owning store is made in three passes: the allocation, emptying its
+own fields (`clearOwns`), and writing its back-pointer (`setPar`) — `OwnStore.allocW` in
+`FlatStore/MemPrim/Own.lean`. `slot_schema` makes the store an `OwnMap` when any kind of the
+schema has an own field (`hasOwn` in `FlatStore/Schema/Syntax.lean`), and then every kind's
+allocation makes the three passes, with or without an own field of its own. What that buys is
+`put` and `take`, and a `free` that cannot leave an own field holding a dead object.
 
 ## Variants
 
-`bench VARIANT N REPS` runs one variant in its own process: `gen` (the generated store), `own-gen`
-(the generated owning store, walked with the unchecked reads), `slotmap` and `own` (the same two
-through the generic API), `direct` (the generic store of `slotmap`, walked by the tail recursion
-`own` uses and with the liveness checks), `arrayidx`, `arrayidx2` and `hand` (the alternatives, below),
-`hashmap` (`Std.HashMap` records with an id counter), `model`, and `hot-slotmap`, `hot-hand`,
-`hot-hashmap`, `churn-slotmap` (batched free and reuse), `words`. Run each variant in a separate
-process: one that runs after another in the same process reuses memory the first one mapped
-and is measured faster than it is.
+`bench VARIANT N REPS` runs one variant in its own process. The published ones are above. The
+probes, each with the axis along which it leaves a published row:
+
+- **`gen`** is `gen-proof` with `bump` and `sum` walked by a hand-written tail recursion and read
+  through `get2` and `modifyLabel`: the loops as someone optimizing them would leave them.
+- **`gen-proofmod`** is `gen-proof` with `modifyLabel` for the write in place of `label` and
+  `setLabel`: one liveness test fewer per edge.
+- **`gen-for`** is `gen-proof` without the generated walks: a nested `for` with a cursor the user
+  keeps and the checked getter for every field, which is how `arrayidx` and `hashmap` are written
+  and how FlatStore had to be before the walks existed. `gen-for2` is `gen-for` with `get2` and
+  `modifyLabel`.
+- **`gen-fold`** is `gen-proof` with the proof the walk hands over ignored, so `dst` is read with
+  its own liveness test. `gen-iter` is `gen-fold` with the write walked by `walkNextM` in `StateM`,
+  and `gen-itermod` is `gen-iter` with `modifyLabel`.
+- **`hand`** takes the library away and keeps its slot layout: the workload written directly on
+  two `Array Nat`s, with no liveness test, no free list and nothing proved; its loops are nested
+  `for`s with a cursor. More below.
+- **`slotmap`** is `gen-for` through the generic API (`s.get p NodeF.label`) instead of the
+  generated accessors, allocation included.
+- **`direct`** is `slotmap` with its nested `for`s replaced by a tail recursion: the generic API,
+  the liveness tests, the loop shape `own` has.
+- **`own`** is `own-gen` through the generic API.
+
+And `model`, `hot-slotmap`, `hot-hand`, `hot-hashmap`, `churn-slotmap` (batched free and reuse),
+`words`. `build` is one function for every `gen` variant, so they differ in `bump` and `sum` only.
+Run each variant in a separate process: one that runs after another in the same process reuses
+memory the first one mapped and is measured faster than it is.
 
 **`arrayidx` is what a Lean user writes before reaching for this library**: each object a record in
 an `Array`, a `Nat` index for a pointer. It has no header, no generation and no free list, so it
 cannot free an object and an index that outlives its object reads whatever is there now; nothing
-about it is proved. It is the honest comparison — what the store's guarantees cost against the
-thing they replace.
+about it is proved. It is the comparison that says what the store's guarantees cost against
+the thing they replace.
 
 **`arrayidx2` is that baseline with its reading loops in the shape `gen`'s have.**
-`arrayidx`'s `bump` and `sum` walk the edge list with nested `for`s where the store walks it by
+`arrayidx`'s `bump` and `sum` walk the edge list with nested `for`s where `gen` walks it by
 tail recursion, and the difference is not cosmetic: a `for` carries its state through `forIn`, a
 generic position, so its `UInt64` accumulator and `Nat` cursor box once per step. That costs
 `arrayidx` 0.71·10⁹ of its 1.87·10⁹ instructions at n = 10⁶ — 78% of its `sum` alone — on heap
-traffic the workload never asked for, and it is the baseline's cost, not the store's. **Compare a
-phase against `arrayidx2`, and the whole ring against `arrayidx`**, which is the code a user would
-actually write.
+traffic the workload never asked for. **Compare a variant against the baseline written the way it
+is**: `gen` against `arrayidx2`, `gen-for` against `arrayidx`. `gen-proof` against `arrayidx` is the
+published comparison, each side as its user writes it.
 
 **`hand` is a floor for `build` and for nothing else**: the same workload written directly on two
 `Array Nat`s with the store's slot layout and header words, its addresses `UInt64` arithmetic in
@@ -45,8 +121,8 @@ as the widest, and nothing proved. No user would write it, since it cannot tell 
 a live one. Its `build` is a single `for` over a range, the shape `gen`'s `build` has, so there the
 comparison holds and it is a floor: 1.15 against 1.72·10⁹ instructions at n = 10⁶. Its `bump` and
 `sum` are nested `for`s and pay the same `forIn` boxing as `arrayidx` — `sum` takes 0.97·10⁹
-instructions where `gen` takes 0.44 over the very same slot layout, so what those phases measure is
-`hand`'s loop and not a floor for anything. Earlier revisions of this file headed this column
+instructions where `gen`, by tail recursion, takes 0.44 over the very same slot layout, so what
+those phases measure is `hand`'s loop and not a floor for anything. Earlier revisions of this file headed this column
 "ceiling"; for the reading phases that was wrong.
 
 ```
@@ -76,9 +152,12 @@ callgrind_annotate --inclusive=yes callgrind.out.<pid> | grep -E 'build|bump|sum
 
 Only variants with the same loop shape can be compared phase by phase, and the reason is that the
 shape itself costs: `gen`, `own-gen`, `own`, `direct` and `arrayidx2` walk the edge list as a tail
-recursion, and `slotmap`, `arrayidx` and `hand` use nested
-`for` loops, whose state goes through `forIn` and is boxed once per step. Against `arrayidx` or
-`hand` a phase number flatters the store by that boxing; `arrayidx2` is `arrayidx` without it.
+recursion, and `slotmap`, `arrayidx`, `hashmap` and `hand` use nested `for` loops with a cursor,
+whose state goes through `forIn` and is allocated once per step. Against `arrayidx`, `hashmap` or
+`hand` a phase number of `gen`'s flatters the store by that allocation. The two tables of phases
+below were taken before the generated walks existed, so they have no column for `gen-proof`, the
+published FlatStore row; its `build` is `gen`'s, and its `bump` and `sum` are not measured per
+phase yet.
 
 ### Instructions
 
@@ -101,35 +180,72 @@ process, which is what `perf` counts, is 3.05·10⁹ for `gen` at n = 10⁶, the
 
 `scripts/bench-cycles.sh`, 40 rounds, each variant in its own process pinned to one core with one
 repetition, the order inside a round shuffled, counted with `perf stat` over
-`instructions:u,cycles:u,cycles:k,stalled-cycles-frontend:u` and a DRAM-refill event. Kernel cycles
-are in the figure: zeroing transparent huge pages costs about 40 cycles per object. The figure is
-the **median of the fast layout cluster** — see the note on bimodality below for what that means and
-why it is not a minimum.
+`instructions:u,cycles:u,cycles:k,stalled-cycles-frontend:u`, a DRAM-refill event and `task-clock`.
+Kernel cycles are in the figure: zeroing transparent huge pages costs about 40 cycles per object.
+The figure is the **median of the fast layout cluster** — see the note on bimodality below for what
+that means and why it is not a minimum.
+
+The script wants free memory before it starts and makes some when there is little. With nearly all
+of memory in the page cache, every page fault reclaims some first, and kernel cycles go from a
+steady 0.06·10⁹ per run to anything between 0.1 and 0.8·10⁹, which is larger than most of the
+differences in this file. So below 6 GB free it allocates 10 GB, touches it and lets it go, which
+makes the kernel reclaim the cache and needs no root.
 
 Whole process, which is what `perf` counts, so each row carries about 108·10⁶ cycles and 178·10⁶
 instructions of Lean's module initialization; `bench bogus 1 1` is 178·10⁶ instructions on its own.
 That floor is why a ratio here is smaller than the work alone would give, and why it moves with `n`.
 
-| n = 10⁶ | cycles 10⁹ | instr 10⁹ | IPC | cycles vs `arrayidx2` | instr vs `arrayidx2` |
-|---|---|---|---|---|---|
-| `gen` | 1.103 | 3.049 | 2.76 | **1.674×** | 1.968× |
-| `own-gen` | 2.190 | 4.881 | 2.23 | 3.323× | 3.150× |
-| `slotmap` | 2.084 | 5.393 | 2.59 | 3.163× | 3.481× |
-| `own` | 2.427 | 6.159 | 2.54 | 3.682× | 3.975× |
-| `direct` | 1.777 | 4.543 | 2.56 | 2.697× | 2.932× |
-| `arrayidx` | 0.932 | 2.256 | 2.42 | 1.415× | 1.456× |
-| `arrayidx2` | 0.659 | 1.549 | 2.35 | 1.000× | 1.000× |
-| `hand` | 1.078 | 3.161 | 2.93 | 1.636× | 2.040× |
-| `Std.HashMap` | 1.688 | 4.098 | 2.43 | 2.561× | 2.645× |
+**The round the published rows are from**, with the three probes that ran in it. The last column
+is the variant's cycles as a share of `gen-proof`'s, the published FlatStore row:
 
-**A ratio is not a number, it is a curve in `n`.** `gen` against `arrayidx2` is 1.342× the cycles at
-n = 125000, 1.674× at 10⁶ and 1.753× at 2·10⁶, because the store's working set leaves a CCX's 16 MB
-of L3 sooner. Instructions move much less over the same range — 1.537×, 1.968×, 2.027× — and that
-gap between the two curves is the design, measured: `gen`'s IPC is 2.76 against `arrayidx2`'s 2.35.
-Against `arrayidx`, the code a user would actually write, `gen` is **1.183× the cycles** at n = 10⁶.
+| n = 10⁶ | ms | cycles 10⁹ | instr 10⁹ | IPC | cycles, of `gen-proof` |
+|---|---|---|---|---|---|
+| `gen-proof` | 274.6 | 1.153 | 3.352 | 2.91 | 100% |
+| `gen` | 260.1 | 1.094 | 3.049 | 2.79 | 95% |
+| `gen-proofmod` | 279.3 | 1.174 | 3.286 | 2.80 | 102% |
+| `gen-for` | 358.8 | 1.508 | 4.144 | 2.75 | 131% |
+| `own-gen` | 491.3 | 2.074 | 4.884 | 2.36 | 180% |
+| `arrayidx` | 225.4 | 0.948 | 2.257 | 2.38 | 82% |
+| `arrayidx2` | 157.2 | 0.662 | 1.549 | 2.34 | 57% |
+| `Std.HashMap` | 396.8 | 1.670 | 4.098 | 2.45 | 145% |
+
+- **The generated walks are worth 31% of the published row's cycles.** `gen-for` is the same store
+  walked with a cursor the user keeps, and it takes 131% of `gen-proof`'s cycles and 124% of its
+  instructions. Two things differ: the pair a `for` allocates per step when a cursor sits beside the
+  accumulator, and a liveness test per edge that the walk's proof makes unnecessary.
+- **Hand-optimizing the loops is worth another 5%.** `gen` takes 95% of `gen-proof`'s cycles on 91%
+  of its instructions.
+- **`modifyLabel` saves instructions and not cycles.** `gen-proofmod` executes 98% of `gen-proof`'s
+  instructions and takes 102% of its cycles. The cause is not located.
+- **Same loops, `gen` against `arrayidx2`**: both walk by tail recursion, and `gen` takes 165% of
+  the array's cycles on 197% of its instructions, at IPC 2.79 against 2.34.
+
+**An earlier round**, the one before the generated walks, has the four probes that were not run
+again. Its `arrayidx` was 0.932·10⁹ cycles, its `Std.HashMap` 1.688, its `gen` 1.103 and its
+`own-gen` 2.190, against 0.948, 1.670, 1.094 and 2.074 above, so the two rounds agree to within
+2% except on `own-gen`, which is 6% apart; read a figure from one against a figure from the other
+with that in mind.
+
+| n = 10⁶, earlier round | cycles 10⁹ | instr 10⁹ | IPC | what it leaves out or adds |
+|---|---|---|---|---|
+| `hand` | 1.078 | 3.161 | 2.93 | the library; keeps the slot layout; `for` with a cursor |
+| `direct` | 1.777 | 4.543 | 2.56 | the generated accessors; tail recursion |
+| `slotmap` | 2.084 | 5.393 | 2.59 | the generated accessors; `for` with a cursor |
+| `own` | 2.427 | 6.159 | 2.54 | the generated accessors, of the owning store; tail recursion |
+
+`slotmap` and `hashmap` are both written with a `for` and a cursor, and the generic API takes more
+cycles than the hash map, 2.084 against 1.688 in that round. `direct` and `slotmap` differ in the
+loop shape alone and `direct` goes through the same generic API as `slotmap`, so the distance
+between them is the loop's and says nothing about what the API's wrapping costs.
+
+**A ratio is not a number, it is a curve in `n`.** The only curve measured is the earlier round's,
+for `gen` against `arrayidx2`, both of them tail recursions: `gen` takes 1.342× the array's cycles
+at n = 125000, 1.674× at 10⁶ and 1.753× at 2·10⁶, because the store's working set leaves a CCX's
+16 MB of L3 sooner. Instructions move much less over the same range — 1.537×, 1.968×, 2.027×. The
+published rows are measured at n = 10⁶ only.
 
 Instructions are linear in `n` and a per-object slope is exact: 2871.4 for `gen`, 1371.4 for
-`arrayidx2`, 2078.2 for `arrayidx`, 3917.0 for `Std.HashMap`. **Cycles are not linear**, so no
+`arrayidx2`, 2078.2 for `arrayidx`, 3917.0 for `Std.HashMap`; `gen-proof`'s is not measured. **Cycles are not linear**, so no
 per-object cycle figure is quoted: `gen` costs about 964 cycles per object between n = 125000 and
 10⁶ and about 1178 between 10⁶ and 2·10⁶, 22% apart, while `arrayidx2` stays within 3%.
 
@@ -137,9 +253,8 @@ per-object cycle figure is quoted: `gen` costs about 964 cycles per object betwe
 in three — 15% of the runs at n = 2·10⁶ in the sweep above, more on the other CCX — lands in a code
 layout whose front end stalls about 115·10⁶ cycles more, which shows as `bump` +26% and `sum` +33%.
 `setarch -R` collapses the two modes, but into an arbitrary one, so it does not make an A/B fair.
-The mode is a property of the process, so repetitions inside one process are one sample. `arrayidx2`
-is
-not bimodal. Two consequences: a minimum over runs reports the cost of the luckiest layout and hides
+The mode is a property of the process, so repetitions inside one process are one sample. `arrayidx2` is not bimodal. In the round the published rows are from, at n = 10⁶ only, no variant
+had a slow cluster. Two consequences: a minimum over runs reports the cost of the luckiest layout and hides
 any change that only shifts how often the slow mode happens, and the per-phase wall-clock table
 below was taken with an instrument that did not know this.
 
@@ -175,16 +290,17 @@ at n = 10⁶:
 | L1 data-cache load misses | 18.3·10⁶ | 28.6·10⁶ | 19.2·10⁶ | 20.7·10⁶ | 37.0·10⁶ |
 
 - **Reading is where the layout pays, and what it buys is cycles, not instructions.** `sum` at
-  n = 10⁶: 37 ms for the store, 36 for records in an `Array` (`arrayidx2`), 134 for `Std.HashMap`.
+  n = 10⁶, both by tail recursion: 37 ms for `gen`, 36 for records in an `Array` (`arrayidx2`).
   The two that tie did not do the same work — the store retired 0.44·10⁹ instructions in that time
   and the array of records 0.13·10⁹ — so in the same cycles on the same core the store retired 3.4×
   the instructions. An object's fields are consecutive words at an address the store computes, so a
   read is a load and the loads stream; the array of records follows a pointer per object to a
-  separately allocated record and spends its cycles waiting, and the hash map probes first. That is
+  separately allocated record and spends its cycles waiting. That is
   the trade the design makes, measured: more instructions, fewer stalls. ⚠️ That `sum` comes out
   even is **conditional on the fast layout**: in the slow one it is about 50 ms against 36-42, so
   about 1.3×. Per-phase cycles, which would settle it, are not measured yet.
-- **Allocating is where it pays out.** `build` at n = 10⁶: 132 ms against `arrayidx`'s 50. An
+- **Allocating is where it pays out.** `build` at n = 10⁶: 132 ms against `arrayidx`'s 50, and
+  `build` is a `for` over a range in both, and the same function for `gen` and `gen-proof`. An
   allocation writes a header word and takes a slot off a free list, which is what buys freeing and a
   dead handle staying dead; `arrayidx` pushes a record and can do neither.
 - **Writing in place takes 1.55× an `Array`'s time, and it is the instructions.** `bump` at
@@ -196,15 +312,12 @@ at n = 10⁶:
   arithmetic, decoding tagged words, the write, and putting the table back. The array's loop is
   176, of which 71 are allocating a new node record and freeing the old one, once per edge. It was
   52 ms before a write's address became a machine word, which took 3.9% of `bump`'s instructions
-  and 13.5% of its time. (Against `arrayidx`, whose `for` boxes its state, it is 45 against 43.)
-- **Against `Std.HashMap` the store wins every phase**, 215 ms against 357 overall. It also does
-  19% fewer instructions, so this is not only cache behaviour.
-- **Against records in an `Array` the store costs 1.22× the time** (215 against `arrayidx`'s 176)
-  **and 1.50× the instructions**; against `arrayidx2`, the same baseline with the loop boxing taken
-  out, 1.85× and 2.42×. That is the price of the guarantees, measured: freeing, a generation that
-  makes a stale handle read as dead, size classes, and a theorem per operation. Quote the second
-  pair when the question is what the library costs and the first when it is what a user would see,
-  since `arrayidx` is the code they would write.
+  and 13.5% of its time.
+- **Same loops, the store costs 1.85× the `Array`'s time and 2.42× its instructions**: `gen`'s
+  215 ms against `arrayidx2`'s 116, phases only. That is the price of the guarantees with the loop
+  taken out of it: freeing, a generation that makes a stale handle read as dead, size classes, and
+  a theorem per operation. What a user sees is the published rows, where each side's loop is the
+  one its user writes.
 
 ### What the instructions show
 
