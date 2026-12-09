@@ -452,11 +452,11 @@ same count on any machine.
 
 | ms | FlatStore | `Array` + index | `Array`, same loops | `Std.HashMap` |
 |---|---|---|---|---|
-| total | 220 | 178 | **118** | 356 |
-| build | 128 | 50 | 52 | 166 |
-| bump | 52 | 43 | **29** | 55 |
-| sum | 37 | 82 | 37 | 134 |
-| instructions ×10⁹ | 2.84 | 1.87 | 1.16 | 3.49 |
+| total | 215 | 176 | **116** | 357 |
+| build | 132 | 50 | 50 | 163 |
+| bump | 45 | 43 | **29** | 57 |
+| sum | 37 | 81 | 36 | 134 |
+| instructions ×10⁹ | 2.81 | 1.87 | 1.16 | 3.49 |
 
 The third column is the same `Array` code with its two reading loops written as tail recursions,
 which is the shape FlatStore's are. The shape matters: a `for` carries its state through `forIn`, a
@@ -467,9 +467,11 @@ second, which is the code a user would write.
 **Reading takes the time records in an `Array` take, and 3.6× less than the hash map** — and it
 gets there on 3.4× the array's instructions, 0.44 against 0.13·10⁹ for `sum`. An object's fields are
 consecutive words at an address FlatStore computes rather than a pointer to follow, so the loads
-stream where the array's stall: same cycles, 3.4× the work retired. **Allocating is 2.5× slower
-than a push**, which is what buys freeing and a handle that stays dead. Over the whole ring that is
-24% more time than the `Array` and 38% less than the hash map. An `Array` under an index cannot
+stream where the array's stall: same cycles, 3.4× the work retired. **Writing a field in place is
+level with the `Array`'s**, 45 ms against 43, because a write's address is a machine word under one
+guard and its bounds compare is a register compare. **Allocating is 2.6× slower than a push**,
+which is what buys freeing and a handle that stays dead. Over the whole ring that is 22% more time
+than the `Array` and 40% less than the hash map. An `Array` under an index cannot
 free an object and cannot tell a stale index from a live one; every variant and how to reproduce
 the numbers: [`benchmarks.md`](benchmarks.md).
 

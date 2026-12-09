@@ -16,9 +16,9 @@ On this memory FlatStore implements:
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
   benchmark it reads a field 3.6× faster than `Std.HashMap`, and as fast as records in an `Array`
-  while running 3.4× the instructions, since its loads stream where the array's stall. Over the
-  whole benchmark it takes 24% more time than that `Array`, which can neither free an object nor
-  tell a stale index from a live one.
+  while running 3.4× the instructions, since its loads stream where the array's stall; writing one
+  in place is level with the `Array` too. Over the whole benchmark it takes 22% more time than that
+  `Array`, which can neither free an object nor tell a stale index from a live one.
 
 ## Using it
 
