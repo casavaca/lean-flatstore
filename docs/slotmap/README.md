@@ -261,6 +261,7 @@ there and has no owner. Each is the allocation and the `put` with nothing in bet
 | `Stack.cell.takeNext` | empties it and hands back what it held, as `.taken` and `.store` |
 | `Stack.cell.newIntoNext` | allocates a cell into the field of a cell that is already there |
 | `Stack.cell.newOwningNext` | allocates a cell whose field holds a cell that is already there |
+| `Stack.cell.pushNext` | allocates a cell into the field and hangs what the field held under it ([below](#a-new-head-for-an-owned-list-in-one-operation)) |
 | `Stack.cell.owned` | whether some own field holds this cell |
 | `Stack.cell.free` | frees a cell nothing owns |
 | `Stack.cell.alive_next` | what a live cell's field holds is alive |
@@ -352,6 +353,63 @@ them to apply to, and the `putNext` asks for its proofs in writing.
 
 All of this section is `Test/Stack.lean`. What the tactic can and cannot get for you, and the
 laws, are in [`design.md`](design.md).
+
+### A new head for an owned list, in one operation
+
+`insertAfter` above is three operations: a `take`, an allocation into the field and a `put`. Where
+a field is the head of a list — the kind it holds has exactly one own field that holds that same
+kind — `slot_schema` generates the three as one, named `push` and the field. For a graph whose
+nodes own their edge lists,
+
+```lean
+slot_schema OwnGraph where
+  node where
+    label : UInt32
+    firstEdge : edge?
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : edge?
+```
+
+a new edge at the head of `a`'s list, with the old head moved under it, is written either way:
+
+```lean
+-- the three steps
+def addEdge (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
+    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
+  let t := OwnGraph.node.takeFirstEdge s a               -- the old head: ownership moves out
+  let r := OwnGraph.node.newIntoFirstEdge t.store a a b  -- the new head, owned by `a`
+  match h : t.taken.toOption with
+  | some o => OwnGraph.edge.putNext r.store r.ptr o      -- the old head is the new edge's now
+  | none => r.store
+
+-- the one operation
+def addEdge1 (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
+    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
+  (OwnGraph.node.pushFirstEdge s a a b).store
+```
+
+`pushFirstEdge s a src dst` takes the node and the new edge's data fields, and hands back the new
+edge and the store, as `.ptr` and `.store`.
+
+- **Its one condition is that `a` is alive.** The field need not be empty, which is what
+  `newIntoFirstEdge` asks: an old head is not an obstacle, it is what goes under the new one.
+- **It equals the three steps.** `OwnMap.pushOwnW_eq` says so for every schema, so what is proved
+  of a `take`, an allocation and a `put` is proved of a push, and `own_tactic` has the laws of a
+  push among its facts: the new object is alive and owned, the field holds it, its own field holds
+  the old head, and every other live object keeps its own fields.
+- **It is one pass where the three steps are three.** Each of the three steps takes a table out
+  of the store, changes a word and puts the table back, and between them the node's field is
+  emptied and then filled and the old head's owner is cleared and then set. The push writes each
+  of those once, and fills the new edge's `next` in the run of writes that allocates the edge.
+  What that is worth is in [Performance](#performance).
+
+`OwnGraph` gets `OwnGraph.node.pushFirstEdge` and `OwnGraph.edge.pushNext`, and `Stack` above gets
+`Stack.cell.pushNext`, which does what `insertAfter` does. The three steps stay worth knowing:
+they are what the rules are stated over, and what there is to write where a field is not the head
+of a list. `addEdge`, `addEdge1` and a ring built both ways and compared word for word are in
+`Test/Macro.lean`.
 
 ## Extending it: an operation of your own
 
@@ -517,11 +575,11 @@ every other library gets one.
 
 | n = 10⁶, whole ring | cycles, `Array` `for` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ |
 |---|---|---|---|---|
-| `Array` + index, loops optimized by hand | 72% | 154.1 | 0.649 | 1.549 |
-| `Array` + index, `for` loops | 100% | 215.6 | 0.906 | 2.257 |
-| **FlatStore** | **125%** | 269.1 | 1.134 | 3.352 |
-| `Std.HashMap`, `for` loops | 186% | 400.1 | 1.686 | 4.098 |
-| **FlatStore, schema with an own field** | **189%** | 408.2 | 1.717 | 4.364 |
+| `Array` + index, loops optimized by hand | 72% | 158.1 | 0.664 | 1.549 |
+| `Array` + index, `for` loops | 100% | 219.4 | 0.922 | 2.257 |
+| **FlatStore** | **130%** | 284.9 | 1.195 | 3.352 |
+| **FlatStore, schema with an own field** | **177%** | 386.8 | 1.627 | 3.987 |
+| `Std.HashMap`, `for` loops | 185% | 405.7 | 1.708 | 4.098 |
 
 The rows are in order of cost, cheapest first, and the first column is each row's cycles as a share
 of the `Array` `for` row's.
@@ -533,8 +591,9 @@ of the `Array` `for` row's.
 - **FlatStore** is the store `slot_schema` generates, with the edge lists walked by `walkNext` and
   `foldNext` as in [Walking a list](#walking-a-list), one getter per field and `setLabel`.
 - **FlatStore, schema with an own field** is the same graph with `firstEdge : edge?` and
-  `next : edge?`, walked by the recursion of
-  [Rule 2](#rule-2-removes-the-check-on-the-way-down), which is the way this page teaches for an
+  `next : edge?`. Its lists are built with the generated `pushFirstEdge`
+  ([below](#a-new-head-for-an-owned-list-in-one-operation)) and walked by the recursion of
+  [Rule 2](#rule-2-removes-the-check-on-the-way-down), which are the ways this page teaches for an
   owned list.
 - **`Std.HashMap`** is records in a hash map under an id counter, walked with a `for` and a cursor.
 
@@ -542,44 +601,69 @@ How it was measured: one core of a Ryzen 7 3700X, each run in its own process, 4
 the median. A cycle is one tick of the core's clock and an instruction is one machine instruction
 executed, both counted by `perf stat` over the whole process, kernel included; ms is `task-clock`,
 the time the process spent on the core, from the same runs. The core ran at 4.2 GHz, so the ms
-column is the cycles column over 4.2. The same `Array` `for` code measured 0.948·10⁹ cycles in a
-round taken earlier the same day and 0.906 in this one, 4% apart, so the last digit of a
-percentage here is not to be leaned on.
+column is the cycles column over 4.2.
 
-**FlatStore takes 125% of the cycles of the `Array` `for` code, and that code takes 80% of
-FlatStore's. FlatStore takes 67% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 149% of
-FlatStore's.** It executes 149% of the `Array` code's instructions for those 125% of its cycles:
-an object's fields are consecutive words at an address FlatStore computes rather than a pointer to
-follow, so more instructions finish per cycle — 2.96 against 2.49.
+**How far to trust the FlatStore row's percentage: to within about eight points.** The table is
+one round. Three rounds were taken on one day, and FlatStore's code did not change between them:
+it executed the same 3.352·10⁹ instructions in each. Its cycles did not stay put.
 
-**A schema with an own field takes 102% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 98% of
-its; it takes 189% of the `Array` `for` code's, which takes 53% of its.** It is level with the
-hash map, and it takes 151% of plain FlatStore's cycles, which takes 66% of its. The extra is not
-in the walk, which tests nothing on the way down an owned list. It is in building the lists. A
-new object in an owning store is made in one pass, as in the plain store: the run of writes that
-writes its data fields empties its own fields as well, and its back-pointer, the word that says
-who owns it, is left alone, because the store's invariant says the back-pointer of a slot not in
-use is `0` already (`OwnStore.allocW` in `FlatStore/MemPrim/Own.lean`). What costs is hanging the
-object on a list: where the plain store's push reads the head, allocates the edge and writes the
-head, the owning push is a `take`, an allocation into the field and a `put`
-(`ownGenPush` in `Bench/Workload.lean`), and each of those three writes an own word and a
-back-pointer, taking a table or a back-pointer memory out of its vector and putting it back for
-each write. The store is an `OwnMap` for every kind of the schema once one kind has an own field,
-and a kind with none pays nothing for it at allocation beyond a walk of an empty list of own
-fields. What ownership buys is `put` and `take`, and a `free` that cannot leave an own field
-holding a dead object.
+| round | `Array` `for`, cycles ×10⁹ | FlatStore, cycles ×10⁹ | FlatStore, of `Array` `for` | `Std.HashMap`, cycles ×10⁹ |
+|---|---|---|---|---|
+| first | 0.948 | 1.153 | 122% | 1.670 |
+| second | 0.906 | 1.134 | 125% | 1.686 |
+| third, the table above | 0.922 | 1.195 | 130% | 1.708 |
 
-How the two FlatStore rows move with `n`, as the share of the other row's cycles:
+So the FlatStore row is **122% to 130%** of the `Array` `for` row, not 130%. Each row moves by up
+to about 6% from round to round, and the two did not move together. What is known to
+move FlatStore's cycles with its instructions fixed is where the linker puts its code
+([`benchmarks.md`](benchmarks.md), the note on bimodality), and the benchmark was linked again
+between the rounds because other code in it changed; that this is what happened across these
+three rounds has not been checked on its own.
+
+**FlatStore takes 122% to 130% of the cycles of the `Array` `for` code, and that code takes 77% to
+82% of FlatStore's. FlatStore takes 67% to 70% of `Std.HashMap`'s cycles, and `Std.HashMap` takes
+143% to 149% of FlatStore's.** It executes 149% of the `Array` code's instructions: an object's
+fields are consecutive words at an address FlatStore computes rather than a pointer to follow, so
+more instructions finish per cycle — 2.80 against 2.45 in the round above.
+
+**A schema with an own field takes 95% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 105% of
+its; it takes 177% of the `Array` `for` code's, which takes 57% of its.** It takes 136% of plain
+FlatStore's cycles, which takes 73% of its. The extra is not in the walk, which tests nothing on
+the way down an owned list and executes fewer instructions than the plain store's walk does. It is
+in building the lists:
+
+- An owning store keeps one more word per object, the back-pointer, which says which own field
+  owns it. A push writes the new edge's, and the old head's when there is one, since it has a new
+  owner. That is what `free` refusing an owned object rests on, and it is the part of the cost
+  that is the mechanism's own.
+- The push itself is one pass. `pushFirstEdge` fills the new edge's `next` in the run of writes
+  that allocates it, and writes the node's field once. Written as the three steps it equals, a
+  `take`, an allocation into the field and a `put`, the same benchmark takes 1.750·10⁹ cycles
+  against 1.627, so the one pass takes 93% of the three steps' cycles.
+- What is left over is the implementation's, and it is measured in instructions. A push makes one
+  heap allocation more than the three steps did, about 122 instructions a push, and which object
+  that is has not been found. Emptying a new object's own fields walks the kind's list of own
+  fields at run time, 56 instructions an allocation, where the plain store writes its fields in a
+  straight line. And the owning store is a record of two parts, the plain store and the
+  back-pointer memories, which is built again when a back-pointer is written, where the plain
+  store is one part and costs nothing to hold.
+
+The store is an `OwnMap` for every kind of the schema once one kind has an own field. What
+ownership buys is `put` and `take`, and a `free` that cannot leave an own field holding a dead
+object.
+
+How the two FlatStore rows move with `n`, as the share of the other row's cycles, in the round
+above:
 
 | cycles | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| FlatStore, of `Array` `for` | 120% | 125% | 125% |
-| FlatStore, of `Std.HashMap` | 89% | 67% | 65% |
-| FlatStore with an own field, of `Array` `for` | 157% | 189% | 195% |
-| FlatStore with an own field, of `Std.HashMap` | 116% | 102% | 101% |
+| FlatStore, of `Array` `for` | 121% | 130% | 130% |
+| FlatStore, of `Std.HashMap` | 90% | 70% | 68% |
+| FlatStore with an own field, of `Array` `for` | 148% | 177% | 181% |
+| FlatStore with an own field, of `Std.HashMap` | 109% | 95% | 94% |
 
-Against the `Array`, plain FlatStore stays about where it is; against the hash map both rows get
-relatively cheaper as `n` grows.
+Against the hash map both rows get relatively cheaper as `n` grows. Against the `Array`, plain
+FlatStore is level between 10⁶ and 2·10⁶.
 
 Where FlatStore's distance from the `Array` is: mostly in building the ring. An allocation writes
 a header word and takes a slot off a free list, which is what buys freeing and a handle that stays

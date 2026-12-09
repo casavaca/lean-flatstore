@@ -17,11 +17,13 @@ On this memory FlatStore implements:
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
   `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
   benchmark at n = 10⁶, each library written the way its user would write it, FlatStore takes
-  **125% of the cycles** of records in an `Array` under an index, which can neither free an object
-  nor tell a stale index from a live one, and **67% of the cycles** of `Std.HashMap`. Seen from the
-  other side, the `Array` code takes 80% of FlatStore's cycles and the hash map 149%. A schema with
-  a field that owns what it points at is level with the hash map, at 102% of its cycles. The
-  table, what each row is and how it was measured are in
+  **122% to 130% of the cycles** of records in an `Array` under an index, which can neither free an
+  object nor tell a stale index from a live one, and **67% to 70% of the cycles** of
+  `Std.HashMap`. Seen from the other side, the `Array` code takes 77% to 82% of FlatStore's cycles
+  and the hash map 143% to 149%. Each is a range because three rounds of measurement, with
+  FlatStore's code and its instruction count unchanged between them, gave three figures. A schema
+  with a field that owns what it points at takes 95% of the hash map's cycles in the latest round,
+  and the hash map 105% of its. The table, what each row is and how it was measured are in
   [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it

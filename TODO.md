@@ -63,10 +63,15 @@
   analysis on pairs of fields, so a kind of about 100 fields exceeds the default `maxHeartbeats`.
   Stating `index` as a prefix sum of the field widths in declaration order and proving
   disjointness once from that makes the per-schema obligation linear.
-- **Allocation in the owning store.** `OwnStore.alloc` goes through `allocW`, `clearOwns` and
-  `setPar`: the class's table is taken out and put back twice and the back-pointer memory once. One write of the header,
-  the fields, the own words and the back-pointer would do; the `ownW_clearOwns_self` family of
-  lemmas in `Own.lean` would be proved again for it.
+- **What is left of building an owned list.** An owning allocation is one pass now
+  (`OwnStore.allocW`, with `allocW_eq`), and so is a push onto the head of a list (`pushOwnW`, with
+  `pushOwnW_eq`). At n = 10⁶ `own-gen` still executes 635 instructions a node more than
+  `gen-proof`. Measured parts of that, in `docs/slotmap/benchmarks.md`: the one-pass push makes a
+  heap allocation the three steps did not, about 122 instructions a push, and the object has not
+  been identified; `clearOwnsAt` walks the kind's list of own fields at run time, 56 instructions
+  an allocation, where a straight line of writes at literal offsets would do; and `OwnStore` is a
+  record of two fields that is allocated again after a back-pointer write, which a back-pointer
+  kept in the object's own slot would remove.
 - **Field decoding from a word.** A field's decoder is a function, so keeping the slot address in a
   register would make the compiler allocate a closure that captures the table, and the next write
   would copy it. Decoding from a word rather than through a function would allow it; worth about

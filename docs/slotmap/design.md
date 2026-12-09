@@ -133,8 +133,12 @@ when a field of that schema starts owning what it points at.
 What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge` reads the field,
 `OwnGraph.node.putFirstEdge` fills it, `OwnGraph.node.takeFirstEdge` empties it and hands back
 what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it,
-`OwnGraph.node.newOwningFirstEdge` allocates the node that takes over an edge nothing owns, and
-`OwnGraph.node.owned` says whether something owns an object. The own field itself is a constructor
+`OwnGraph.node.newOwningFirstEdge` allocates the node that takes over an edge nothing owns,
+`OwnGraph.node.pushFirstEdge` allocates an edge into the field and hangs what the field held
+under it, and `OwnGraph.node.owned` says whether something owns an object. A `push` is generated
+for an own field when the kind the field holds has exactly one own field that holds that same
+kind, which is what makes the field the head of a list: here `OwnGraph.node.pushFirstEdge` and
+`OwnGraph.edge.pushNext`. The own field itself is a constructor
 of `OwnGraph.NodeOwn`, which is what an operation named on the store takes:
 `s.freeAt a OwnGraph.NodeOwn.firstEdge` frees the head of `a`'s list through `a`.
 
@@ -360,6 +364,35 @@ is needed. The `match` binds `h`, because the laws about what a `take` hands bac
 Each result is bound whole, with `let r := …`, and read through its field names. The fields are
 what makes that writing read: `r.store` and `r.ptr` rather than `r.2` and `r.1`.
 
+Those three calls are also one generated operation:
+
+```lean
+def addEdge1 (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
+    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
+  (OwnGraph.node.pushFirstEdge s a a b).store
+```
+
+`pushFirstEdge` is `OwnMap.pushOwnW n o o'`, where `o` is the field pushed into and `o'` the own
+field of the new object that takes what `o` held. Its one condition is that `n` is alive; the
+field need not be empty. At run time it is one pass: it reads the old head, allocates the new
+object with a run of writes that ends by putting the old head in `o'` (`OwnStore.allocLinkW`),
+points the old head's back-pointer at `o'` if there was an old head, and `put`s the new object in
+`o`. The three calls each take a table or a back-pointer memory out of its vector and put it
+back, and between them write `n`'s own word twice and the old head's back-pointer twice.
+
+What is proved about it is one equation and what follows from it. `OwnMap.pushRefW` is the push
+written out of the operations that already have laws — an allocation, a `take` of `o`, a `put` of
+the old head into `o'` when there is one, and a `put` of the new object into `o` — and
+`OwnMap.pushOwnW_eq` says `pushOwnW = pushRefW`. The allocation comes first in `pushRefW`, where a
+user writing the three calls would put the `take` first; with the allocation first, the writes
+that follow it sort and collapse in place into the ones `pushOwnW` makes, by
+`Mem.write_write_self` (a second write to an address replaces the first), `Mem.write_comm` (writes
+to different addresses commute) and `Mem.write_eq_self` (writing what an address already reads
+changes nothing), each a line because a memory is a quotient by what it reads, and by
+`allocW_post` in `Spec.lean`, which says a write added to the end of an allocation's run of writes
+is that write made after the allocation. `Test/Macro.lean` reads the equation at this schema and
+runs the one operation against the three calls on a ring, word for word.
+
 This is `Test/Macro.lean`. A schema written out by hand reaches the same store through the
 generic names — `OwnMap OKind`, `u.take a ONodeO.firstEdge`, `u.allocInto`,
 `u.put r.ptr OEdgeO.next o` — with the kinds, the field types and the own-field types declared by
@@ -424,6 +457,14 @@ writes that writes the data fields and writes no back-pointer; `allocW_eq` says 
 same store when `OWf` holds, and `OwnMap.alloc_def` restates `alloc` in the three steps for the
 proofs that want them. So an owning allocation is one pass at run time, as the plain store's is.
 
+The addresses of an own word and of a back-pointer are computed in a machine word under the guard
+the plain store's field addresses have, with the `Nat` formula as the fallback and a theorem per
+address that the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `writeParG_eq`). The
+one exception is the unchecked read a walk makes, `childA`, which reads through `ownWN` on the
+`Nat` path: with the guard there the benchmark's `bump` and `sum` together executed 92.5·10⁶
+instructions more at n = 10⁶, the guard's branch having moved where the compiler can reuse the
+table's cell.
+
 | law | what it says (ownership) |
 |---|---|
 | `alive_child`, `alive_childA` | what an own field of a live object holds is alive — this is what removes the check |
@@ -438,6 +479,9 @@ proofs that want them. So an owning allocation is one pass at run time, as the p
 | `alive_set`, `alive_put`, `alive_take`, `alive_alloc` | a data write, a `put`, a `take` and an allocation leave every live object alive |
 | `distinct_alloc`, `distinct_kind` | a new object is not one that was alive, and two kinds with different kind numbers never name one object |
 | `alive_allocInto_self`, `owned_allocInto_self`, `child_allocInto_self`, and the `allocIntoW` row of the same | what `allocInto` hands back is alive, owned by the field it went into, and has empty own fields |
+| `pushOwnW_eq` | a push is an allocation, a `take` and a `put` or two: `pushOwnW = pushRefW` |
+| `alive_pushOwnW_self`, `owned_pushOwnW_self`, `child_pushOwnW`, `child_pushOwnW_link` | what a push hands back is alive and owned, the field pushed into holds it, and its own field holds what that field held before |
+| `alive_pushOwnW`, `child_pushOwnW_other`, `owned_pushOwnW`, `distinct_pushOwnW`, `distinct_pushOwnW'` | a push leaves every live object alive, changes no other own field, changes who has an owner only for the new object — the old head is left out of that law, since it keeps an owner but a different one — and allocates an object that was not alive |
 | `alive_allocOwning_self`, `owned_allocOwning_self`, `child_allocOwning`, `owned_allocOwning_child`, and the `allocOwningW` row of the same | what `allocOwning` hands back is alive and unowned, its field holds the child it was given, and that child now has an owner |
 | `childA_eq_child`, `getA_eq_get` | the unchecked reads read what the checked ones read |
 | `get_set_self`, `get_set_other`, `get_set_field`, `get_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`, `modify_eq`, `alive_set`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne`, `raw_ne_zero` | the data-field laws of the plain slot map, over the owning store, word for word |
