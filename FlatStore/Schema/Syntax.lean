@@ -178,6 +178,27 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec)
       (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
     return (wr, pf)
 
+/-- What a kind's `new` passes as the run of writes that empties its own fields: a straight line
+of writes, one per own field, at a literal offset, and the proof that it writes what
+`clearOwnsAt`'s run over `owns k` writes.
+
+`clearOwnsAt` takes a list step and adds the field's index to the slot's address as a `Nat` once
+per own field, because the field it holds is a list element and not a constructor; here the offset
+is a numeral and the writes are in the line the data fields' writes are in. The proof is `rfl`:
+unfolding `clearOwnsAt` over the kind's own fields gives this very line. -/
+private def clearWriter (kindId : Ident) (spec : KindSpec) :
+    CommandElabM (Term × Term) :=
+  withFreshMacroScope do
+    let mId := mkIdent (← MonadQuotation.addMacroScope `m)
+    let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
+    let mut body : Term := mId
+    for o in spec.owns do
+      let idxLit := Syntax.mkNumLit (toString o.index)
+      body ← `(_root_.FlatStore.Mem.write $body ($baseId + $idxLit) 0)
+    let cl ← `(fun $mId $baseId => $body)
+    let pf ← `(_root_.FlatStore.MemPrim.OwnStore.clearsOwns_of $kindId _ (fun _ _ => rfl))
+    return (cl, pf)
+
 /-- The `Schema` instance: the field types, the types of the fields, the kind numbers, the
 classes and the widths, the indices and the field lists, with every proof by cases. -/
 private def elabSchemaInstance (schemaId kindTypeId : Ident) (fieldTypeIds : Array Ident)
@@ -426,13 +447,21 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr|
         | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
     let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
+    -- An owning store empties the new object's own fields, and the writes that do it are in the
+    -- same straight line: `allocCW` is `allocW` handed that line (`ClearsOwns`) rather than a
+    -- run over `owns k`.
+    let newBody ← if owning then do
+        let (clStx, clPfStx) ← clearWriter kindId spec
+        `(s.allocCW $kindId $wrStx $clStx $pfStx $clPfStx)
+      else
+        `(s.allocW $kindId $wrStx $pfStx)
     -- The result type is written out rather than inferred: an inferred one is the type `allocW`
     -- gives, where the store and the handle have been unfolded to `OwnMap Graph.Kind` and
     -- `Ptr Graph.Kind.node`, and that is what `#check` and the error messages would then show.
     elabCommand (← `(command|
       @[own_facts, inline] def $newId (s : $storeId) $binders* :
           _root_.FlatStore.Alloced $ptrId $storeId :=
-        s.allocW $kindId $wrStx $pfStx))
+        $newBody))
     let freeId := mkIdent (ns ++ `free)
     let ownedId := mkIdent (ns ++ `owned)
     if owning then
@@ -513,7 +542,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (head : $ptrQId) (fuel : Nat)
             (f : (s : $storeId) → (p : $ptrId) → $aliveId s p → $storeId) : $storeId :=
           _root_.FlatStore.foldWalk $aliveId (fun s p h => $uId s p h) f s fuel head.raw))
-    -- The own fields: the child, the unchecked child, `put` and `take`.
+    -- The own fields: the child, the unchecked child, `put` and `take`. A kind with own fields
+    -- is in an owning store, so this line of writes is the one its allocations empty them with.
+    let (clStx, clPfStx) ← clearWriter kindId spec
     for o in spec.owns do
       let ownPat := mkIdent (oid ++ o.name)
       let tgtKindId := mkIdent (kindCtorName schema o.target)
@@ -569,7 +600,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (hc : $tgtAliveId s child := by own_tactic)
             (hc0 : $tgtOwnedId s child = false := by own_tactic) :
             _root_.FlatStore.Alloced $ptrId $storeId :=
-          s.allocOwningW $kindId $ownPat child $wrStx $pfStx hc hc0))
+          s.allocOwningCW $kindId $ownPat child $wrStx $clStx $pfStx $clPfStx hc hc0))
       -- Allocate straight into the field: the target kind's `new`, and the `put` with nothing
       -- in between, so a chain of own fields is built one operation per link.
       let some ti := specs.findIdx? (·.name == o.target) | throwError "unknown kind"
@@ -589,6 +620,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
           | $(mkIdent (tgtFt.getId ++ f.name)):ident => $(mkIdent f.name):ident))
       let (wrStx, pfStx) ← allocWriter tgtKindId tgtFt tgtSpec tgtArms
+      let (tgtClStx, tgtClPfStx) ← clearWriter tgtKindId tgtSpec
       elabCommand (← `(command|
         @[own_facts, inline]
         def $(mkIdent (ns ++ Name.mkSimple ("newInto" ++ o.name.getString!.capitalize)))
@@ -596,7 +628,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (hp : $aliveId s p := by own_tactic)
             (he : $getId s p = Ptr?.nil := by own_tactic) :
             _root_.FlatStore.Alloced $tgtPtrId $storeId :=
-          s.allocIntoW p $ownPat $wrStx $pfStx hp he))
+          s.allocIntoCW p $ownPat $wrStx $tgtClStx $pfStx $tgtClPfStx hp he))
       -- A head insertion, when the kind the field holds has exactly one own field that holds its
       -- own kind — which is what makes the field the head of a list. The new object goes in the
       -- field and the old head goes under it, in one pass: `take`, `newInto` and `put` write three
@@ -614,7 +646,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
               (s : $storeId) (p : $ptrId) $tgtBinders*
               (hp : $aliveId s p := by own_tactic) :
               _root_.FlatStore.Alloced $tgtPtrId $storeId :=
-            s.pushOwnW p $ownPat $linkPat rfl $wrStx $pfStx hp))
+            s.pushOwnCW p $ownPat $linkPat rfl $wrStx $tgtClStx $pfStx $tgtClPfStx hp))
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a

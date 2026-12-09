@@ -184,8 +184,17 @@ theorem writeOwnG_eq (m : Mem) (r : Nat) {k : K} (o : Own k) (v : Nat) :
         ⟨hdr, writeOwnG fld x.raw o v, next, head⟩,
       pars⟩
 
-/-- Empty the own fields `os` of the slot that starts at `base`. -/
-@[specialize] def clearOwnsAt (m : Mem) (base : Nat) {k : K} : List (Own k) → Mem
+/-- Empty the own fields `os` of the slot that starts at `base`.
+
+The list is in the `@[specialize]`, so a call whose list is a ground term — `owns k` for a kind
+that is a constructor, which is every call a schema makes — is specialized on it and the walk is
+unrolled: one specialization per step, each one its own write, and no list left at run time. It
+buys 16 instructions per allocation (measured on `b-own-gen-0e` at n = 10⁶, 632.5·10⁶ against
+616.5·10⁶, one allocation per node). The operations a generated schema uses take the straight line
+of `ClearsOwns` below instead and do not come here at all; this is the path of `alloc`, of `free`
+and of a store whose kind is not a constructor where it is allocated. -/
+@[specialize os] def clearOwnsAt (m : Mem) (base : Nat) {k : K} (os : List (Own k)) : Mem :=
+  match os with
   | [] => m
   | o :: os => clearOwnsAt (m.write (base + oindex o) 0) base os
 
@@ -231,6 +240,41 @@ two leave the same store when the invariant holds. -/
   | ⟨s, pars⟩ =>
     match s.allocW k fun m base => clearOwnsAt (wr m base) base (owns k) with
     | (p, s') => (p, ⟨s', pars⟩)
+
+/-- What it takes for `cl` to empty a kind's own fields: it is `clearOwnsAt` over `owns k`.
+
+`clearOwnsAt` walks `owns k` at run time, and each step adds the field's index to the slot's
+address as a `Nat`, because the field it holds is a list element and not a constructor. A straight
+line of writes — one per own field, at a literal offset — satisfies this, the way a straight line
+of `writeField`s satisfies `WritesFields`, and the operations below take one: `allocCW_eq` and
+`allocLinkCW_eq` say they allocate what the operations above them allocate. That is what
+`slot_schema` generates and hands to every `new`. -/
+def ClearsOwns {K : Type} [OwnSchema K] (k : K) (cl : Mem → Nat → Mem) : Prop :=
+  ∀ (m : Mem) (base : Nat), cl m base = clearOwnsAt m base (owns k)
+
+/-- A run of writes that writes what `clearOwnsAt` writes empties a new object's own fields. -/
+theorem clearsOwns_of {K : Type} [OwnSchema K] (k : K) (cl : Mem → Nat → Mem)
+    (h : ∀ (m : Mem) (base : Nat), cl m base = clearOwnsAt m base (owns k)) :
+    ClearsOwns k cl := h
+
+/-- `allocW` with the emptying of the own fields written out: `cl` does what the run over `owns k`
+does, so the whole allocation is one straight line of writes. `allocCW_eq` is the bridge, and no
+law below is stated about this form. -/
+@[inline] def allocCW (u : OwnStore K) (k : K) (wr cl : Mem → Nat → Mem) :
+    Ptr k × OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.allocW k fun m base => cl (wr m base) base with
+    | (p, s') => (p, ⟨s', pars⟩)
+
+theorem allocCW_eq (u : OwnStore K) (k : K) (wr cl : Mem → Nat → Mem) (hc : ClearsOwns k cl) :
+    u.allocCW k wr cl = u.allocW k wr := by
+  have h : (fun m base => cl (wr m base) base)
+      = fun m base => clearOwnsAt (wr m base) base (owns k) :=
+    funext fun m => funext fun base => hc (wr m base) base
+  obtain ⟨s, pars⟩ := u
+  unfold allocCW allocW
+  rw [h]
 
 /-- A new object with the given data fields, empty own fields and no owner. This is the definition
 the laws are proved about: allocate, then empty the own fields, then clear the back-pointer. -/
@@ -280,6 +324,31 @@ the pushes that do link, which are a compare each. -/
         if v == 0 then m else m.write (base + oindex o) v with
     | (p, s') => (p, ⟨s', pars⟩)
 
+/-- `allocLinkW` with the emptying of the own fields written out, as `allocCW` is to `allocW`.
+`allocLinkCW_eq` is the bridge, and no law below is stated about this form. -/
+@[inline] def allocLinkCW (u : OwnStore K) (k : K) (o : Own k) (v : Nat)
+    (wr cl : Mem → Nat → Mem) : Ptr k × OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.allocW k fun m base =>
+        let m := cl (wr m base) base
+        if v == 0 then m else m.write (base + oindex o) v with
+    | (p, s') => (p, ⟨s', pars⟩)
+
+theorem allocLinkCW_eq (u : OwnStore K) (k : K) (o : Own k) (v : Nat)
+    (wr cl : Mem → Nat → Mem) (hc : ClearsOwns k cl) :
+    u.allocLinkCW k o v wr cl = u.allocLinkW k o v wr := by
+  have h : (fun m base =>
+        let m := cl (wr m base) base
+        if v == 0 then m else m.write (base + oindex o) v)
+      = fun m base =>
+        let m := clearOwnsAt (wr m base) base (owns k)
+        if v == 0 then m else m.write (base + oindex o) v :=
+    funext fun m => funext fun base => by rw [hc (wr m base) base]
+  obtain ⟨s, pars⟩ := u
+  unfold allocLinkCW allocLinkW
+  rw [h]
+
 /-- Push a new object onto the head of the own list that the field `o` of `n` starts: the object
 `wr` writes takes the old head over in its own field `o'`, and `o` of `n` takes the new object.
 
@@ -304,6 +373,27 @@ and the cell is reused. Measured on `b-own-gen-1e` at n = 10⁶, the two shapes 
   | (p, u1) =>
     let u2 := u1.put n o p
     (p, if w == 0 then u2 else u2.setPar (target o') w (ownerCodeG p o'))
+
+/-- `pushOwnW` with the emptying of the own fields written out, as `allocCW` is to `allocW`: the
+same shape, so the `put` is above the case here too. `pushOwnCW_eq` is the bridge, and no law
+below is stated about this form. -/
+@[inline] def pushOwnCW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (wr cl : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
+  let w := u.ownW n o
+  match u.allocLinkCW (target o) o' w wr cl with
+  | (p, u1) =>
+    let u2 := u1.put n o p
+    (p, if w == 0 then u2 else u2.setPar (target o') w (ownerCodeG p o'))
+
+theorem pushOwnCW_eq (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (wr cl : Mem → Nat → Mem) (hc : ClearsOwns (target o) cl) :
+    u.pushOwnCW n o o' wr cl = u.pushOwnW n o o' wr := by
+  show (match u.allocLinkCW (target o) o' (u.ownW n o) wr cl with
+      | (p, u1) =>
+        (p, if (u.ownW n o == 0) = true then u1.put n o p
+          else (u1.put n o p).setPar (target o') (u.ownW n o) (ownerCodeG p o'))) = _
+  rw [allocLinkCW_eq u (target o) o' (u.ownW n o) wr cl hc]
+  rfl
 
 /-- Clear the back-pointers of what the own fields `os` of `x` hold. -/
 @[specialize] def clearPars (u : OwnStore K) {k : K} (x : Ptr k) : List (Own k) → OwnStore K
@@ -3688,6 +3778,124 @@ theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
       get_clearOwns ⟨(u.store.s.alloc k init).2, u.store.pars⟩ (u.store.s.alloc k init).1
         (u.store.s.alloc k init).1 f halive halive]
     exact hfields f
+
+/-! ## The same allocations with the own fields emptied in the straight line
+
+`allocW` and the three operations built on it empty the new object's own fields by walking
+`owns k` at run time: one list step, one `Nat` addition and one write per own field. Each
+operation here takes a `cl` that does those writes in a straight line instead, at literal
+offsets, the way `wr` does the data fields — which is what `slot_schema` generates and what a
+kind's `new` passes. `ClearsOwns` is what says `cl` is that line.
+
+Nothing below is a new law. Each operation comes with two bridges, one for the pointer and one for
+the store, and they are in the `own_facts` set: a goal about one of these operations becomes a
+goal about the operation above it, where every law already stands.
+
+What the line buys over the walk, measured on the ring at n = 10⁶: 30 instructions per
+allocation against the walk the `@[specialize]` on `clearOwnsAt` has already unrolled
+(`b-own-gen-0e`, one allocation per node, 616.5·10⁶ against 586.5·10⁶), 46 against the walk
+before it, and 96.0·10⁶ on `own-gen`, which allocates three times per node. What is left of the
+emptying is the write itself, which a reused slot needs: the allocation loop is 408 instructions
+per node against the plain store's 393.
+-/
+
+/-- `allocW` with the own fields emptied by `cl`'s straight line. -/
+@[inline] def allocCW (u : OwnMap K) (k : K) (wr cl : Mem → Nat → Mem)
+    (hw : WritesFields k wr) (hc : ClearsOwns k cl) : Alloced (Ptr k) (OwnMap K) :=
+  match u with
+  | ⟨st, hs⟩ =>
+    let r := st.allocCW k wr cl
+    ⟨r.1, ⟨r.2, by
+      show OWf (st.allocCW k wr cl).2
+      rw [OwnStore.allocCW_eq st k wr cl hc]
+      exact owf_allocW hs k wr hw⟩⟩
+
+@[simp, own_facts high] theorem allocCW_ptr (u : OwnMap K) (k : K) (wr cl : Mem → Nat → Mem)
+    (hw : WritesFields k wr) (hc : ClearsOwns k cl) :
+    (u.allocCW k wr cl hw hc).ptr = (u.allocW k wr hw).ptr := by
+  obtain ⟨st, hs⟩ := u
+  exact congrArg Prod.fst (OwnStore.allocCW_eq st k wr cl hc)
+
+@[simp, own_facts high] theorem allocCW_store (u : OwnMap K) (k : K) (wr cl : Mem → Nat → Mem)
+    (hw : WritesFields k wr) (hc : ClearsOwns k cl) :
+    (u.allocCW k wr cl hw hc).store = (u.allocW k wr hw).store := by
+  obtain ⟨st, hs⟩ := u
+  exact mk_eq _ _ (congrArg Prod.snd (OwnStore.allocCW_eq st k wr cl hc))
+
+/-- `allocIntoW` with the own fields emptied by `cl`'s straight line. -/
+@[inline] def allocIntoCW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (wr cl : Mem → Nat → Mem) (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl)
+    (hn : u.alive n := by own_tactic)
+    (he : u.child n o = Ptr?.nil := by own_tactic) : Alloced (Ptr (target o)) (OwnMap K) :=
+  let r := u.allocCW (target o) wr cl hw hc
+  ⟨r.ptr, r.store.put n o r.ptr (by own_tactic) (by own_tactic) (by own_tactic)
+    (by own_tactic)⟩
+
+@[simp, own_facts high] theorem allocIntoCW_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (wr cl : Mem → Nat → Mem) (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl)
+    (hn he) :
+    (u.allocIntoCW n o wr cl hw hc hn he).ptr = (u.allocIntoW n o wr hw hn he).ptr :=
+  allocCW_ptr u (target o) wr cl hw hc
+
+@[simp, own_facts high] theorem allocIntoCW_store (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (wr cl : Mem → Nat → Mem) (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl)
+    (hn he) :
+    (u.allocIntoCW n o wr cl hw hc hn he).store = (u.allocIntoW n o wr hw hn he).store := by
+  refine mk_eq _ _ ?_
+  rw [allocCW_ptr u (target o) wr cl hw hc,
+    show (u.allocCW (target o) wr cl hw hc).store.store
+        = (u.allocW (target o) wr hw).store.store from
+      congrArg OwnMap.store (allocCW_store u (target o) wr cl hw hc)]
+
+/-- `allocOwningW` with the own fields emptied by `cl`'s straight line. -/
+@[inline] def allocOwningCW (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
+    (wr cl : Mem → Nat → Mem) (hw : WritesFields k wr) (hcl : ClearsOwns k cl)
+    (hc : u.alive child := by own_tactic)
+    (hc0 : u.owned child = false := by own_tactic) : Alloced (Ptr k) (OwnMap K) :=
+  let r := u.allocCW k wr cl hw hcl
+  ⟨r.ptr, r.store.put r.ptr o child (by own_tactic) (by own_tactic) (by own_tactic)
+    (by own_tactic)⟩
+
+@[simp, own_facts high] theorem allocOwningCW_ptr (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr cl : Mem → Nat → Mem) (hw : WritesFields k wr)
+    (hcl : ClearsOwns k cl) (hc hc0) :
+    (u.allocOwningCW k o child wr cl hw hcl hc hc0).ptr
+      = (u.allocOwningW k o child wr hw hc hc0).ptr :=
+  allocCW_ptr u k wr cl hw hcl
+
+@[simp, own_facts high] theorem allocOwningCW_store (u : OwnMap K) (k : K) (o : Own k)
+    (child : Ptr (target o)) (wr cl : Mem → Nat → Mem) (hw : WritesFields k wr)
+    (hcl : ClearsOwns k cl) (hc hc0) :
+    (u.allocOwningCW k o child wr cl hw hcl hc hc0).store
+      = (u.allocOwningW k o child wr hw hc hc0).store := by
+  refine mk_eq _ _ ?_
+  rw [allocCW_ptr u k wr cl hw hcl,
+    show (u.allocCW k wr cl hw hcl).store.store = (u.allocW k wr hw).store.store from
+      congrArg OwnMap.store (allocCW_store u k wr cl hw hcl)]
+
+/-- `pushOwnW` with the own fields emptied by `cl`'s straight line. -/
+@[inline] def pushOwnCW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr cl : Mem → Nat → Mem) (hw : WritesFields (target o) wr)
+    (hc : ClearsOwns (target o) cl) (hn : u.alive n := by own_tactic) :
+    Alloced (Ptr (target o)) (OwnMap K) :=
+  let r := u.store.pushOwnCW n o o' wr cl
+  ⟨r.1, ⟨r.2, by
+    show OWf (u.store.pushOwnCW n o o' wr cl).2
+    rw [OwnStore.pushOwnCW_eq u.store n o o' wr cl hc,
+      pushOwnW_store_eq u n o o' htgt wr hw hn]
+    exact (u.pushRefW n o o' htgt wr hw hn).store.wf⟩⟩
+
+@[simp, own_facts high] theorem pushOwnCW_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr cl : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl) (hn) :
+    (u.pushOwnCW n o o' htgt wr cl hw hc hn).ptr = (u.pushOwnW n o o' htgt wr hw hn).ptr :=
+  congrArg Prod.fst (OwnStore.pushOwnCW_eq u.store n o o' wr cl hc)
+
+@[simp, own_facts high] theorem pushOwnCW_store (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr cl : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl) (hn) :
+    (u.pushOwnCW n o o' htgt wr cl hw hc hn).store = (u.pushOwnW n o o' htgt wr hw hn).store :=
+  mk_eq _ _ (congrArg Prod.snd (OwnStore.pushOwnCW_eq u.store n o o' wr cl hc))
 
 end OwnMap
 
