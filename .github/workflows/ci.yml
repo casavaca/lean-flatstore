@@ -1,8 +1,10 @@
 # Build, test, and gate on instruction counts.
 #
 # The gate counts instructions with Cachegrind, because GitHub-hosted runners expose no hardware
-# performance counters and because a count is exact: the same commit gives the same number on
-# every run. It compares the counts with Bench/baseline-ir.json and fails on a regression of more
+# performance counters and because a count repeats: the same commit gives the same number on
+# every run, on every host CPU, to within a few 10^-5 (Lean's runtime seeds its random generator
+# from 8 random bytes at startup, and a seed of 2^63 or more takes the bignum path; the benchmark
+# also does arithmetic on the times it measures). It compares the counts with Bench/baseline-ir.json and fails on a regression of more
 # than one percent, on a changed checksum, or on a benchmark process that times out. See
 # scripts/ci/compare_ir.py for the rules and scripts/ci/update_baseline.sh for accepting a change.
 name: CI
@@ -56,8 +58,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends valgrind
           valgrind --version
 
-      # Installs elan and the toolchain in lean-toolchain. Building and caching are done below,
-      # so that the cache leaves out the executables and is written from main only.
+      # Installs elan and the toolchain in lean-toolchain, and puts lake on PATH. Building and
+      # caching are done below, so that the cache is written from main only.
       - uses: leanprover/lean-action@v1
         with:
           auto-config: "false"
@@ -66,15 +68,14 @@ jobs:
           lint: "false"
           use-github-cache: "false"
 
-      # .lake is about 1.6 GB, of which 1.5 GB are the eleven linked executables; relinking
-      # them is cheaper than moving them through the cache. Saved from main only, so a pull
-      # request restores main's latest build and does not evict it.
+      # All of .lake, executables included: about 1.6 GB on disk, 357 MB as the compressed cache,
+      # and with it a build that changes nothing takes under a second. Saved from main only, so a
+      # pull request restores main's latest build and does not evict it.
       - name: Restore the build
+        id: restore
         uses: actions/cache/restore@v6
         with:
-          path: |
-            .lake
-            !.lake/build/bin
+          path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
           restore-keys: |
             lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
@@ -87,13 +88,11 @@ jobs:
       # merging into main, drop the ci-trial alternative.
       - name: Save the build
         if: >-
-          github.event_name == 'push'
+          github.event_name == 'push' && steps.restore.outputs.cache-hit != 'true'
           && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci-trial')
         uses: actions/cache/save@v6
         with:
-          path: |
-            .lake
-            !.lake/build/bin
+          path: .lake
           key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
 
       - name: Tests

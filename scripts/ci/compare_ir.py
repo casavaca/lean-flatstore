@@ -19,7 +19,8 @@ Accepting a regression, or recording an improvement, is the same act: commit the
 the pull request that causes it (scripts/ci/update_baseline.sh). The diff of the baseline file is
 then part of what the reviewer sees.
 
-Why one percent: the counts repeat to about 10^-5, so any threshold above that only absorbs
+Why one percent: the counts repeat to a few 10^-5 (6 * 10^-5 at most over six runs on three CPU
+models), so any threshold above that only absorbs
 changes of environment (a glibc update in the runner image). The smallest losses this file has to
 catch are the reuse lost in one place only, +5.5% (allocation) and +10.8% (a write) on `gen` at
 n = 10^6, which scripts/check-reuse.sh cannot see; one percent catches both with room.

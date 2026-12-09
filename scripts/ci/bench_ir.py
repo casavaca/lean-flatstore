@@ -6,9 +6,12 @@ Each (variant, n) cell is one process, `bench VARIANT N 1`, run under
 `Ir`: the instructions the process executes in user space, from the loader to exit. That is the
 quantity the regression gate compares, for three reasons:
 
-- It is exact. The same binary in the same environment gives the same count every time; it does
-  not depend on load, on the clock, or on where ASLR put the code (the bimodality in
-  docs/slotmap/benchmarks.md moves cycles, not instructions).
+- It repeats. The same binary in the same environment gives the same count to within a few
+  10^-5; it does not depend on load or on where ASLR put the code (the bimodality in
+  docs/slotmap/benchmarks.md moves cycles, not instructions). What is left moves by a few
+  thousand to a few tens of thousands of instructions from process to process: Lean's runtime
+  seeds `IO.stdGenRef` from 8 random bytes at startup (a seed of 2^63 or more is a bignum, and
+  GMP runs), and the benchmark does arithmetic on the times it measures.
 - It needs no hardware counters. GitHub-hosted runners expose no PMU, so `perf stat -e
   instructions:u` cannot count there; Cachegrind counts by instrumenting the code.
 - It does not depend on which host CPU the runner landed on. On any host with AVX2, Valgrind
