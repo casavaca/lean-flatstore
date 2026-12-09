@@ -4,9 +4,13 @@
 in the same process reuses memory the first one mapped and is measured faster than it is.
 
 What they show, in one line: an access is one borrowed array get and a load with no dictionary call
-and no reference counting, so reading an object's fields takes the time records in an `Array` take
-while running 3.4× their instructions — the layout gives back in cycles what the wrappers cost in
-work — and is 3.6× faster than `Std.HashMap`. The store pays for it when it allocates an object.
+and no reference counting, so the store runs at a higher IPC than the array it is compared against
+— 2.76 against 2.35 over the whole ring at n = 10⁶ — and the layout gives back in cycles much of
+what the wrappers cost in work: 1.97× the instructions of records in an `Array` comes out as 1.67×
+the cycles, and 1.18× the cycles of the `Array` code a user would actually write. Against
+`Std.HashMap` it is 1.53× fewer cycles. The store pays for it when it allocates an object. Reading
+alone has been measured as a tie with the `Array`, but only in the fast code layout; see the note on
+bimodality.
 
 ## Variants
 
@@ -50,6 +54,7 @@ instructions where `gen` takes 0.44 over the very same slot layout, so what thos
 ./.lake/build/bin/lincheck 100000 3  # the ring at n and 2n: a silent copy would show as n^2
 ./.lake/build/bin/widebench 1000000  # a one-word kind and a sixteen-word kind: peak memory
 ./scripts/check-reuse.sh             # that a write still reuses the table's cell
+./scripts/bench-cycles.sh            # cycles and instructions, 40 rounds, layout clusters split
 ```
 
 ## Numbers (Lean v4.37.0-rc1)
@@ -92,10 +97,61 @@ recursion, and `slotmap`, `arrayidx` and `hand` use nested
 process, which is what `perf` counts, is 3.05·10⁹ for `gen` at n = 10⁶, the number
 `scripts/check-reuse.sh` measures against its ceiling.
 
-### Time (Ryzen 7 3700X, one core)
+### Cycles and instructions (Ryzen 7 3700X, one core)
 
-Each variant in its own process pinned to one core, five runs per process, the variants interleaved
-over three rounds; the figure is the minimum of the fifteen runs, so memory is already faulted in.
+`scripts/bench-cycles.sh`, 40 rounds, each variant in its own process pinned to one core with one
+repetition, the order inside a round shuffled, counted with `perf stat` over
+`instructions:u,cycles:u,cycles:k,stalled-cycles-frontend:u` and a DRAM-refill event. Kernel cycles
+are in the figure: zeroing transparent huge pages costs about 40 cycles per object. The figure is
+the **median of the fast layout cluster** — see the note on bimodality below for what that means and
+why it is not a minimum.
+
+Whole process, which is what `perf` counts, so each row carries about 108·10⁶ cycles and 178·10⁶
+instructions of Lean's module initialization; `bench bogus 1 1` is 178·10⁶ instructions on its own.
+That floor is why a ratio here is smaller than the work alone would give, and why it moves with `n`.
+
+| n = 10⁶ | cycles 10⁹ | instr 10⁹ | IPC | cycles vs `arrayidx2` | instr vs `arrayidx2` |
+|---|---|---|---|---|---|
+| `gen` | 1.103 | 3.049 | 2.76 | **1.674×** | 1.968× |
+| `own-gen` | 2.190 | 4.881 | 2.23 | 3.323× | 3.150× |
+| `slotmap` | 2.084 | 5.393 | 2.59 | 3.163× | 3.481× |
+| `own` | 2.427 | 6.159 | 2.54 | 3.682× | 3.975× |
+| `direct` | 1.777 | 4.543 | 2.56 | 2.697× | 2.932× |
+| `arrayidx` | 0.932 | 2.256 | 2.42 | 1.415× | 1.456× |
+| `arrayidx2` | 0.659 | 1.549 | 2.35 | 1.000× | 1.000× |
+| `hand` | 1.078 | 3.161 | 2.93 | 1.636× | 2.040× |
+| `Std.HashMap` | 1.688 | 4.098 | 2.43 | 2.561× | 2.645× |
+
+**A ratio is not a number, it is a curve in `n`.** `gen` against `arrayidx2` is 1.342× the cycles at
+n = 125000, 1.674× at 10⁶ and 1.753× at 2·10⁶, because the store's working set leaves a CCX's 16 MB
+of L3 sooner. Instructions move much less over the same range — 1.537×, 1.968×, 2.027× — and that
+gap between the two curves is the design, measured: `gen`'s IPC is 2.76 against `arrayidx2`'s 2.35.
+Against `arrayidx`, the code a user would actually write, `gen` is **1.183× the cycles** at n = 10⁶.
+
+Instructions are linear in `n` and a per-object slope is exact: 2871.4 for `gen`, 1371.4 for
+`arrayidx2`, 2078.2 for `arrayidx`, 3917.0 for `Std.HashMap`. **Cycles are not linear**, so no
+per-object cycle figure is quoted: `gen` costs about 964 cycles per object between n = 125000 and
+10⁶ and about 1178 between 10⁶ and 2·10⁶, 22% apart, while `arrayidx2` stays within 3%.
+
+🔴 **`gen`'s cycle count is bimodal, and ASLR decides which mode a process gets.** About one process
+in three — 15% of the runs at n = 2·10⁶ in the sweep above, more on the other CCX — lands in a code
+layout whose front end stalls about 115·10⁶ cycles more, which shows as `bump` +26% and `sum` +33%.
+`setarch -R` collapses the two modes, but into an arbitrary one, so it does not make an A/B fair.
+The mode is a property of the process, so repetitions inside one process are one sample. `arrayidx2`
+is
+not bimodal. Two consequences: a minimum over runs reports the cost of the luckiest layout and hides
+any change that only shifts how often the slow mode happens, and the per-phase wall-clock table
+below was taken with an instrument that did not know this.
+
+### Time (Ryzen 7 3700X, one core) — superseded instrument
+
+⚠️ The table below is the only per-phase data there is, and the way it was taken is wrong: five runs
+per process over three rounds, minimum of fifteen. Because the layout mode is per-process that is
+three independent samples, not fifteen, and the minimum within a process also favours the later runs
+of it, which are faster because the first one faulted the memory in. Per-phase cycles need the
+counter to be read around each phase rather than around the process; `perf stat --control` can do
+it and it is not wired up yet. Read these as approximate, and read a claim about one phase as
+approximate with them.
 
 | ring, ms | `gen` | `own-gen` | `slotmap` | `own` | `direct` | `arrayidx` | `arrayidx2` | `hand` | `Std.HashMap` |
 |---|---|---|---|---|---|---|---|---|---|
@@ -125,8 +181,9 @@ at n = 10⁶:
   the instructions. An object's fields are consecutive words at an address the store computes, so a
   read is a load and the loads stream; the array of records follows a pointer per object to a
   separately allocated record and spends its cycles waiting, and the hash map probes first. That is
-  the trade the design makes, measured: more instructions, fewer stalls, and in `sum` it comes out
-  even.
+  the trade the design makes, measured: more instructions, fewer stalls. ⚠️ That `sum` comes out
+  even is **conditional on the fast layout**: in the slow one it is about 50 ms against 36-42, so
+  about 1.3×. Per-phase cycles, which would settle it, are not measured yet.
 - **Allocating is where it pays out.** `build` at n = 10⁶: 132 ms against `arrayidx`'s 50. An
   allocation writes a header word and takes a slot off a free list, which is what buys freeing and a
   dead handle staying dead; `arrayidx` pushes a record and can do neither.

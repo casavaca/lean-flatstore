@@ -464,15 +464,22 @@ generic position, so its accumulator and cursor box once per step, and that is t
 and not FlatStore's. Compare a phase against the third column, and the whole ring against the
 second, which is the code a user would write.
 
-**Reading takes the time records in an `Array` take, and 3.6× less than the hash map** — and it
-gets there on 3.4× the array's instructions, 0.44 against 0.13·10⁹ for `sum`. An object's fields are
-consecutive words at an address FlatStore computes rather than a pointer to follow, so the loads
-stream where the array's stall: same cycles, 3.4× the work retired. **Writing a field in place takes
-1.55× the `Array`'s time**, 45 ms against 29, on 0.65 against 0.39·10⁹ instructions: for each edge
-FlatStore checks two handles, makes five bounds-checked reads and takes a table out of its vector
-and puts it back, where the array reads one record and replaces another. **Allocating is 2.6× slower than a push**,
-which is what buys freeing and a handle that stays dead. Over the whole ring that is 22% more time
-than the `Array` and 40% less than the hash map. An `Array` under an index cannot
+**Over the whole ring at n = 10⁶ FlatStore takes 1.18× the cycles of the `Array` code a user
+would write, and 1.53× fewer than the hash map.** Against `arrayidx2`, the same `Array` code with
+its loop boxing taken out, it is 1.67× the cycles on 1.97× the instructions. The gap between
+those two ratios is the design: an object's fields are consecutive words at an address FlatStore
+computes rather than a pointer to follow, so the loads stream where the array's stall and more
+work retires per cycle — IPC 2.76 against 2.35.
+
+⚠️ A ratio here is a curve in `n`, not a number: 1.34× the cycles at n = 125000, 1.67× at 10⁶,
+1.75× at 2·10⁶, because FlatStore's working set leaves L3 sooner. Per-phase figures are weaker than
+these: they are wall-clock, and `gen`'s wall-clock is bimodal in a way that was not known when they
+were taken. On the phases, writing a field in place costs about 1.55× the `Array`'s time — for each
+edge FlatStore checks two handles, makes five bounds-checked reads and takes a table out of its
+vector and puts it back, where the array reads one record and replaces another — and **allocating
+is about 2.6× slower than a push**, which is what buys freeing and a handle that stays dead.
+
+An `Array` under an index cannot
 free an object and cannot tell a stale index from a live one; every variant and how to reproduce
 the numbers: [`benchmarks.md`](benchmarks.md).
 
