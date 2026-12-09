@@ -1,5 +1,6 @@
 import Lean
 import FlatStore.MemPrim.Own
+import FlatStore.Schema.Walk
 
 /-!
 # `slot_schema`: a schema, its accessors and its store, generated

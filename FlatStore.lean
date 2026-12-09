@@ -1,5 +1,6 @@
 import FlatStore.Codec
 import FlatStore.Schema.Class
+import FlatStore.Schema.Walk
 import FlatStore.MemPrim.Mem
 import FlatStore.MemPrim.Bits
 import FlatStore.MemPrim.Store

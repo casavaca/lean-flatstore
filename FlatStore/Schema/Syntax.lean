@@ -485,6 +485,34 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     elabCommand (← `(command|
       @[inline] def $get2Id (s : $storeId) (p : $ptrId) (f g : $ft) :
           @$tyId $kindId f × @$tyId $kindId g := s.get2 p f g))
+    -- A field that holds a handle to its own kind threads a list through the store: a walk to
+    -- read it, a walk to write along it, and a fold, named after the field. They are the generic
+    -- loops of `Walk.lean` handed this kind's `alive` and this field's accessors, which are
+    -- inlined into them where a loop is specialized. `walk` and `fold` test liveness once per
+    -- object and pass the proof on, to the unchecked getter here and to the body.
+    let ptrQId := mkIdent (ptrQTypeName schema spec.name)
+    for f in spec.fields do
+      -- The kind in the field's type is elaborated, so it carries the namespace the schema was
+      -- declared in, which `schema` does not.
+      let self := f.type.isAppOfArity ``FlatStore.Ptr? 2 &&
+        f.type.appArg!.isConstOf ((← getCurrNamespace) ++ kindCtorName schema spec.name)
+      unless self do continue
+      let getId := mkIdent (ns ++ f.name)
+      let uId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U"))
+      let cap := f.name.getString!.capitalize
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (ns ++ Name.mkSimple ("walk" ++ cap))) (s : $storeId)
+            (head : $ptrQId) (fuel : Nat) : _root_.FlatStore.Walk $aliveId s :=
+          ⟨fun s p h => $uId s p h, head, fuel⟩))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (ns ++ Name.mkSimple ("walk" ++ cap ++ "M")))
+            (head : $ptrQId) (fuel : Nat) : _root_.FlatStore.WalkM $storeId $kindId :=
+          ⟨fun s p => $getId s p, head, fuel⟩))
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (ns ++ Name.mkSimple ("fold" ++ cap))) (s : $storeId)
+            (head : $ptrQId) (fuel : Nat)
+            (f : (s : $storeId) → (p : $ptrId) → $aliveId s p → $storeId) : $storeId :=
+          _root_.FlatStore.foldWalk $aliveId (fun s p h => $uId s p h) f s fuel head.raw))
     -- The own fields: the child, the unchecked child, `put` and `take`.
     for o in spec.owns do
       let ownPat := mkIdent (oid ++ o.name)

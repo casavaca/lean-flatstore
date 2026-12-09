@@ -429,6 +429,158 @@ def bumpGen (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Stor
     if q.raw = 0 then pure () else s := genBumpEdges s ⟨q.raw⟩ 8
   return s
 
+/-! ## The generated store, written the way the hash map and the array are
+
+`sumGen` and `bumpGen` above walk an edge list by a tail recursion and read through `get2` and
+`modifyLabel`. These two are the same phases written as `sumAllHM` and `sumAllAI` are: a nested
+`for` with a mutable cursor, one getter per field read and `setLabel` for the write, which is the
+API `docs/slotmap/README.md` teaches. `gen-for` is the row to hold against `hashmap` and
+`arrayidx`, because the three then differ in the container and in nothing else. `sumGenFor2` and
+`bumpGenFor2` keep the `for` and put `get2` and `modifyLabel` back, so the loop shape and the
+accessors can be told apart.
+-/
+
+open Macro in
+def sumGenFor (s : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (Graph.node.label s p).toUInt64
+    let mut q := Graph.node.firstEdge s p
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        acc := acc + (Graph.node.label s (Graph.edge.dst s e)).toUInt64
+        q := Graph.edge.next s e
+  return acc
+
+open Macro in
+def bumpGenFor (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store := Id.run do
+  let mut s := s₀
+  for p in ns do
+    let mut q := Graph.node.firstEdge s p
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        let d := Graph.edge.dst s e
+        let v := Graph.node.label s d
+        s := Graph.node.setLabel s d (v + 1)
+        q := Graph.edge.next s e
+  return s
+
+open Macro in
+def sumGenFor2 (s : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    let (lbl, q₀) := Graph.node.get2 s p .label .firstEdge
+    acc := acc + lbl.toUInt64
+    let mut q := q₀
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        let (d, nx) := Graph.edge.get2 s e .dst .next
+        acc := acc + (Graph.node.label s d).toUInt64
+        q := nx
+  return acc
+
+open Macro in
+def bumpGenFor2 (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store := Id.run do
+  let mut s := s₀
+  for p in ns do
+    let mut q := Graph.node.firstEdge s p
+    for _ in [:8] do
+      match q.toOption with
+      | none => break
+      | some e =>
+        let (d, nx) := Graph.edge.get2 s e .dst .next
+        s := Graph.node.modifyLabel s d (· + 1)
+        q := nx
+  return s
+
+/-! ## The generated store, walked by what `slot_schema` generates for a list
+
+`next : Ptr? edge` makes an edge list, and the schema command generates `Graph.edge.walkNext`,
+`walkNextM` and `foldNext` for it (`FlatStore/Schema/Walk.lean`). The cursor lives in the
+library's loop and not in the `for`'s state, so the state is whatever the body mutates and nothing
+else. `gen-iter` reads with `walkNext` and writes with `walkNextM` in `StateM`; `gen-fold` writes
+with `foldNext`; `gen-itermod` is `gen-iter` with `modifyLabel` in the body.
+-/
+
+open Macro in
+def sumGenIter (s : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (Graph.node.label s p).toUInt64
+    for e in Graph.edge.walkNext s (Graph.node.firstEdge s p) 8 do
+      acc := acc + (Graph.node.label s (Graph.edge.dst s e)).toUInt64
+  return acc
+
+open Macro in
+def bumpGenIter (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store :=
+  let act : StateM Graph.Store Unit := do
+    for p in ns do
+      let q := Graph.node.firstEdge (← get) p
+      for e in Graph.edge.walkNextM q 8 do
+        modify fun s =>
+          let d := Graph.edge.dst s e
+          Graph.node.setLabel s d (Graph.node.label s d + 1)
+  (act.run s₀).2
+
+open Macro in
+def bumpGenIterMod (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store :=
+  let act : StateM Graph.Store Unit := do
+    for p in ns do
+      let q := Graph.node.firstEdge (← get) p
+      for e in Graph.edge.walkNextM q 8 do
+        modify fun s => Graph.node.modifyLabel s (Graph.edge.dst s e) (· + 1)
+  (act.run s₀).2
+
+open Macro in
+def bumpGenFold (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store := Id.run do
+  let mut s := s₀
+  for p in ns do
+    s := Graph.edge.foldNext s (Graph.node.firstEdge s p) 8 fun s e _ =>
+      let d := Graph.edge.dst s e
+      Graph.node.setLabel s d (Graph.node.label s d + 1)
+  return s
+
+/-! ## The walks, with the proof they hand over put to use
+
+`walkNext` and `foldNext` test that an edge is alive before they step and give the body that
+proof. The variants above ignore it and read `dst` through the checked getter; these read it
+with `dstU`, which is one liveness test fewer per edge. `gen-proof` writes with `label` and
+`setLabel`, `gen-proofmod` with `modifyLabel`, one test fewer again.
+-/
+
+open Macro in
+def sumGenProof (s : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : UInt64 := Id.run do
+  let mut acc : UInt64 := 0
+  for p in ns do
+    acc := acc + (Graph.node.label s p).toUInt64
+    for ⟨e, h⟩ in Graph.edge.walkNext s (Graph.node.firstEdge s p) 8 do
+      acc := acc + (Graph.node.label s (Graph.edge.dstU s e h)).toUInt64
+  return acc
+
+open Macro in
+def bumpGenProof (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store := Id.run do
+  let mut s := s₀
+  for p in ns do
+    s := Graph.edge.foldNext s (Graph.node.firstEdge s p) 8 fun s e h =>
+      let d := Graph.edge.dstU s e h
+      Graph.node.setLabel s d (Graph.node.label s d + 1)
+  return s
+
+open Macro in
+def bumpGenProofMod (s₀ : Graph.Store) (ns : Array (Ptr Graph.Kind.node)) : Graph.Store :=
+  Id.run do
+  let mut s := s₀
+  for p in ns do
+    s := Graph.edge.foldNext s (Graph.node.firstEdge s p) 8 fun s e h =>
+      Graph.node.modifyLabel s (Graph.edge.dstU s e h) (· + 1)
+  return s
+
 /-! ## The generated owning store
 
 The same ring, with the edge list owned: the walk down a node's edges reads one word per step and

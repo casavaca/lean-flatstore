@@ -45,6 +45,8 @@ CPU=2
 OUT=""
 EVENTS=instructions:u,cycles:u,cycles:k,stalled-cycles-frontend:u
 EVENTS=$EVENTS,ls_refills_from_sys.ls_mabresp_lcl_dram:u
+# Wall time on the CPU, a software event: it takes no counter, so the others stay unmultiplexed.
+EVENTS=$EVENTS,task-clock
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -72,6 +74,25 @@ done
 awk -v l="$(cut -d' ' -f1 /proc/loadavg)" \
   'BEGIN { if (l > 1.0) printf "warning: load average is %s\n", l }' >&2
 
+# Free memory has to be there before the first run. When almost all of it is page cache, every
+# page fault reclaims some first, and kernel cycles go from a steady 0.06e9 per run to anything
+# between 0.1e9 and 0.8e9. Dropping the cache needs root; allocating a block, touching it and
+# letting it go makes the kernel reclaim the same pages and needs nothing.
+free_kb=$(awk '/^MemFree:/ {print $2}' /proc/meminfo)
+if [ "$free_kb" -lt $((6 * 1024 * 1024)) ]; then
+  echo "free memory is $((free_kb / 1024)) MB; reclaiming page cache" >&2
+  timeout 120 python3 -c '
+import mmap
+n = 10 << 30
+m = mmap.mmap(-1, n)
+for i in range(0, n, 4096): m[i:i+1] = b"\x01"
+m.close()'
+  free_kb=$(awk '/^MemFree:/ {print $2}' /proc/meminfo)
+  echo "free memory is now $((free_kb / 1024)) MB" >&2
+  [ "$free_kb" -lt $((4 * 1024 * 1024)) ] \
+    && echo "warning: still short of free memory; kernel cycles will be noise" >&2
+fi
+
 perf stat -x, -e "$EVENTS" true >/dev/null 2>/tmp/bc.probe \
   || { echo "perf cannot count these events" >&2; exit 2; }
 grep -q 'not supported\|not counted' /tmp/bc.probe \
@@ -79,7 +100,7 @@ grep -q 'not supported\|not counted' /tmp/bc.probe \
 
 for b in $BINS; do [ -x "$b" ] || { echo "not executable: $b" >&2; exit 2; }; done
 
-echo "bin,variant,n,round,instructions,cycles_u,cycles_k,frontend,dram" > "$OUT"
+echo "bin,variant,n,round,instructions,cycles_u,cycles_k,frontend,dram,task_ms" > "$OUT"
 tmp=$(mktemp)
 # One repetition per process, and the order inside a round is shuffled so that drift over the
 # sweep does not land on one cell.
@@ -96,8 +117,9 @@ for round in $(seq 1 "$ROUNDS"); do
       $3 == "cycles:k"       { ck=$1; if ($5+0 != 100) bad=1 }
       $3 ~ /stalled-cycles-frontend/ { f=$1; if ($5+0 != 100) bad=1 }
       $3 ~ /ls_refills_from_sys/     { d=$1; if ($5+0 != 100) bad=1 }
+      $3 ~ /task-clock/              { ms=$1 }
       END { if (!bad && i != "" && cu != "")
-              printf "%s,%s,%s,%s,%s,%s,%s,%s,%s\n", b,v,n,r,i,cu,ck,f,d }' "$tmp" >> "$OUT"
+              printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n", b,v,n,r,i,cu,ck,f,d,ms }' "$tmp" >> "$OUT"
   done
   printf '\rround %d/%d' "$round" "$ROUNDS" >&2
 done
@@ -112,6 +134,7 @@ for r in rows:
     for k in ('instructions','cycles_u','cycles_k','frontend','dram','n','round'):
         r[k]=int(r[k])
     r['cyc']=r['cycles_u']+r['cycles_k']
+    r['ms']=float(r['task_ms'])
 cells=collections.defaultdict(list)
 for r in rows: cells[(r['bin'],r['variant'],r['n'])].append(r)
 
@@ -135,7 +158,7 @@ def cluster(v):
 
 print(f"\n{len(rows)} runs kept, {dropped} dropped on instruction mismatch\n")
 hdr=(f"{'bin':28} {'variant':10} {'n':>8} {'N':>3} {'fast cyc':>13} "
-     f"{'slow cyc':>13} {'slow%':>6} {'instr':>14}")
+     f"{'slow cyc':>13} {'slow%':>6} {'instr':>14} {'fast ms':>8} {'GHz':>5}")
 print(hdr); print('-'*len(hdr))
 fast={}
 for k in sorted(cells):
@@ -143,11 +166,12 @@ for k in sorted(cells):
     if not v: continue
     f,s=cluster(v)
     fm=st.median(x['cyc'] for x in f); fast[k]=fm
+    ms=st.median(x['ms'] for x in f)
     sm=st.median(x['cyc'] for x in s) if s else None
     im=st.median(x['instructions'] for x in v)
     b=k[0].split('/')[-1]
     print(f"{b:28} {k[1]:10} {k[2]:>8} {len(v):>3} {fm:>13,.0f} "
-          f"{(f'{sm:,.0f}' if sm else '—'):>13} {100*len(s)/len(v):>5.0f}% {im:>14,.0f}")
+          f"{(f'{sm:,.0f}' if sm else '—'):>13} {100*len(s)/len(v):>5.0f}% {im:>14,.0f} {ms:>8.1f} {fm/ms/1e6:>5.2f}")
 
 def slope(pts):
     """Least squares through (n, y); the three n are chosen so the growth term is constant."""

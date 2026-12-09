@@ -12,7 +12,8 @@ and freed, and is measured faster than it is. The first run of a process pays fo
 memory; later runs reuse it.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
-`hashmap`, `arrayidx`, `arrayidx2`, `hand`, `model`, `direct`. `slotmap` is the store written
+`hashmap`, `arrayidx`, `arrayidx2`, `hand`, `model`, `direct`, and the `gen-*` ones listed below.
+`slotmap` is the store written
 against its generic API and `gen` the one `slot_schema` emits, which is the same store reached
 through typed accessors; `own` and `own-gen` are their owning counterparts, where the edge list is
 owned and walked through a proof the caller already holds, with no liveness check. `hand`,
@@ -22,6 +23,21 @@ this library, records in an `Array` under `Nat` indices with no freeing and no l
 baseline with its two reading phases written as tail recursions instead of nested `for`s, which is
 the shape every store variant but `slotmap` has; it is the one to compare a phase against, because `arrayidx`'s
 own loops box their accumulator once per step and that cost is the baseline's and not the store's.
+
+The generated store again, with `bump` and `sum` written other ways; `build` is `gen`'s in all of
+them. `gen` itself walks an edge list by a hand-written tail recursion with `get2` and
+`modifyLabel`.
+- `gen-for`: a nested `for` with a cursor the user keeps, one getter per field and `setLabel`,
+  which is how `hashmap` and `arrayidx` are written.
+- `gen-for2`: `gen-for` with `get2` and `modifyLabel`.
+- `gen-iter`: `for` over the generated `walkNext` to read, and over `walkNextM` in `StateM` to
+  write; the proof the walk hands over is ignored.
+- `gen-itermod`: `gen-iter` with `modifyLabel` in the writing body.
+- `gen-fold`: `walkNext` to read and the generated `foldNext` to write, the proof ignored.
+- `gen-proof`: `walkNext` and `foldNext` with the proof used, so `dst` is read by `dstU` without
+  a second liveness test; the write is `label` and `setLabel`.
+- `gen-proofmod`: `gen-proof` with `modifyLabel` for the write.
+
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
@@ -73,6 +89,33 @@ readings around the call. -/
 @[noinline] def runSumGen (s : @& Macro.Graph.Store) (ns : @& Array (Ptr Macro.Graph.Kind.node)) :
     IO UInt64 := pure (sumGen s ns)
 
+@[noinline] def runBumpGenFor (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenFor s ns)
+@[noinline] def runSumGenFor (s : @& Macro.Graph.Store) (ns : @& Array (Ptr Macro.Graph.Kind.node)) :
+    IO UInt64 := pure (sumGenFor s ns)
+
+@[noinline] def runBumpGenFor2 (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenFor2 s ns)
+@[noinline] def runSumGenFor2 (s : @& Macro.Graph.Store) (ns : @& Array (Ptr Macro.Graph.Kind.node)) :
+    IO UInt64 := pure (sumGenFor2 s ns)
+
+@[noinline] def runBumpGenIter (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenIter s ns)
+@[noinline] def runSumGenIter (s : @& Macro.Graph.Store) (ns : @& Array (Ptr Macro.Graph.Kind.node)) :
+    IO UInt64 := pure (sumGenIter s ns)
+
+@[noinline] def runBumpGenIterMod (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenIterMod s ns)
+@[noinline] def runBumpGenFold (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenFold s ns)
+
+@[noinline] def runSumGenProof (s : @& Macro.Graph.Store) (ns : @& Array (Ptr Macro.Graph.Kind.node)) :
+    IO UInt64 := pure (sumGenProof s ns)
+@[noinline] def runBumpGenProof (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenProof s ns)
+@[noinline] def runBumpGenProofMod (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
+    IO Macro.Graph.Store := pure (bumpGenProofMod s ns)
+
 @[noinline] def runBuildOwnGen (n : Nat) :
     IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen n)
 @[noinline] def runBumpOwnGen (s : Macro.OwnGraph.Store)
@@ -122,6 +165,76 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     let s ← runBumpGen s ns
     let t2 ← IO.monoNanosNow
     let r ← runSumGen s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-for" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenFor s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenFor s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-for2" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenFor2 s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenFor2 s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-iter" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenIter s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenIter s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-itermod" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenIterMod s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenIter s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-fold" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenFold s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenIter s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-proof" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenProof s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenProof s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-proofmod" =>
+    let (ns, s) ← runBuildGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenProofMod s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenProof s ns
     let t3 ← IO.monoNanosNow
     release s ns
     let t4 ← IO.monoNanosNow

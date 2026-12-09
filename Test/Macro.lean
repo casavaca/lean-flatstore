@@ -51,6 +51,71 @@ def ring3Label : UInt32 :=
 
 example : ring3Label = 2 := by native_decide
 
+/-! `next : Ptr? edge` holds a handle to its own kind, so the edges make a list and the command
+generates three walks along it, named after the field: `walkNext` to read, `walkNextM` to write
+with a `for` in a state monad, `foldNext` to write without one. Each stops at an empty field or
+after the fuel it is given. `walkNext` and `foldNext` hand the body each edge with the proof that
+it is alive, which is what the `U` accessors ask for, and stop at a dead edge. -/
+
+/-- A node with three edges on its list, to the nodes labelled 10, 20 and 30. -/
+def chain3 : Graph.NodePtr × Graph.Store :=
+  let a := Graph.node.new Graph.Store.empty 1 .nil
+  let x := Graph.node.new a.store 10 .nil
+  let y := Graph.node.new x.store 20 .nil
+  let z := Graph.node.new y.store 30 .nil
+  let e1 := Graph.edge.new z.store a.ptr x.ptr .nil
+  let e2 := Graph.edge.new e1.store a.ptr y.ptr (.of e1.ptr)
+  let e3 := Graph.edge.new e2.store a.ptr z.ptr (.of e2.ptr)
+  (a.ptr, Graph.node.setFirstEdge e3.store a.ptr (.of e3.ptr))
+
+/-- Reading along the list: the labels at the far ends of `a`'s edges. The walk has tested that
+`e` is alive, and `dstU` reads on that proof. -/
+def sumDsts (s : Graph.Store) (a : Graph.NodePtr) (fuel : Nat) : UInt32 := Id.run do
+  let mut acc := 0
+  for ⟨e, h⟩ in Graph.edge.walkNext s (Graph.node.firstEdge s a) fuel do
+    acc := acc + Graph.node.label s (Graph.edge.dstU s e h)
+  return acc
+
+/-- The same with the proof left alone: `e` is the pair, read as the handle where one is wanted. -/
+def sumDsts' (s : Graph.Store) (a : Graph.NodePtr) (fuel : Nat) : UInt32 := Id.run do
+  let mut acc := 0
+  for e in Graph.edge.walkNext s (Graph.node.firstEdge s a) fuel do
+    acc := acc + Graph.node.label s (Graph.edge.dst s e)
+  return acc
+
+example : sumDsts' chain3.2 chain3.1 8 = 60 := by native_decide
+
+example : sumDsts chain3.2 chain3.1 8 = 60 := by native_decide
+/-- The fuel bounds the walk: two edges in, the list is left. -/
+example : sumDsts chain3.2 chain3.1 2 = 50 := by native_decide
+
+/-- Writing along the list with a `for`: the store is the monad's state. -/
+def bumpDstsM (a : Graph.NodePtr) : StateM Graph.Store Unit := do
+  for e in Graph.edge.walkNextM (Graph.node.firstEdge (← get) a) 8 do
+    modify fun s =>
+      let d := Graph.edge.dst s e
+      Graph.node.setLabel s d (Graph.node.label s d + 1)
+
+/-- The same without a monad. -/
+def bumpDsts (s : Graph.Store) (a : Graph.NodePtr) : Graph.Store :=
+  Graph.edge.foldNext s (Graph.node.firstEdge s a) 8 fun s e h =>
+    Graph.node.modifyLabel s (Graph.edge.dstU s e h) (· + 1)
+
+example : sumDsts ((bumpDstsM chain3.1).run chain3.2).2 chain3.1 8 = 63 := by native_decide
+example : sumDsts (bumpDsts chain3.2 chain3.1) chain3.1 8 = 63 := by native_decide
+
+/-- A walk stops at a dead edge without visiting it: with the head of the list freed, nothing is
+read and nothing is written. -/
+def chain3HeadFreed : Graph.Store :=
+  match (Graph.node.firstEdge chain3.2 chain3.1).toOption with
+  | some e => Graph.edge.free chain3.2 e
+  | none => chain3.2
+
+example : sumDsts chain3HeadFreed chain3.1 8 = 0 := by native_decide
+example : Graph.node.label (bumpDsts chain3HeadFreed chain3.1)
+    (Graph.edge.dst chain3.2 ((Graph.node.firstEdge chain3.2 chain3.1).toOption.getD ⟨0⟩)) = 30 := by
+  native_decide
+
 /-- The laws come with the store: these two are generated, and they are the model's lemmas. -/
 example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive s p) :
     Graph.node.label (Graph.node.setLabel s p v) p = v :=
