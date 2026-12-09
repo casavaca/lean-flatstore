@@ -15,8 +15,15 @@
   `FlatStore/MemPrim/Store.lean` names the table in the call that clears its slot so that
   `ResetReuse` places the `reset` after the vector has let go of it; the parameter has to be read
   for `ReduceArity` to keep it, which is what the guard that compares `t.next` with itself is for,
-  and `clearTab` is `irreducible` so that nothing tries to evaluate that guard. Worth 12% of the
-  instructions of `gen`, and nothing but `scripts/check-reuse.sh` notices if it stops working.
+  and `clearTab` is `irreducible` so that nothing tries to evaluate that guard. It is a workaround:
+  what a write means is `Vector.modify`, and `Store.modifyTab` and `Store.allocW` should be
+  written with it and are not, because compiled it allocates a table per operation.
+  Measured on `gen` at n = 10⁶: 3.049·10⁹ instructions as it is, 3.377·10⁹ with `Vector.modify` in
+  `modifyTab` (+10.8%, 328 instructions per object), 3.216·10⁹ with a plain `set` in `allocW`
+  (+5.5%), 3.543·10⁹ with both (+16.2%). `Vector.swapAt` is not a third way: 347 per object.
+  `scripts/check-reuse.sh` notices only the last of the three, and nothing else notices any.
+  Not clearing the slot at all is a different failure and far worse: the table stays shared, each
+  field write copies a memory, and a ring is quadratic (1.04·10¹² instructions at n = 10⁵).
   Two ways out:
   - **Report it upstream.** `classifyUse` in `Lean/Compiler/LCNF/ResetReuse.lean` returns `.none`
     for an instruction that does not mention the value, so an `fset` that overwrites the array slot

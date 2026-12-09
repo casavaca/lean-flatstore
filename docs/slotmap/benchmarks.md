@@ -169,9 +169,9 @@ at n = 10⁶:
   field list through a codec dictionary and a closure (−19.3%); a pointer whose fields are touched
   together checks liveness once, which takes the ring's header reads from 3.6 to 2.7 million per
   10⁵ nodes (−8.4%); `Mem.write` is `@[inline]`, so a write inside the array is a bounds compare
-  and a store where it is made (−2.2%); a write reuses the table's cell instead of allocating a new
-  one and freeing the old, which took 1.20·10⁶ of the 1.40·10⁶ table allocations of a ring out
-  (−12.1%); taking a never-used slot reads no header, because the invariant already says that
+  and a store where it is made (−2.2%); a write and an allocation reuse the table's cell instead of
+  allocating a new one and freeing the old, which took 1.20·10⁶ of the 1.40·10⁶ table allocations
+  of a ring out (−12.1% then; on today's code losing it again is +16.2%, 3.05 to 3.54·10⁹); taking a never-used slot reads no header, because the invariant already says that
   header is zero and so the generation is the literal `1` (−4.0%); and a read's bounds compare is a
   machine-word compare against `Array.usize` rather than a `Nat` comparison against `Array.size`
   (−6.0%, all of it in the two reading phases); and the same compare on the write side, where a

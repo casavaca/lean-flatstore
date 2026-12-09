@@ -2,24 +2,39 @@
 # A write to a store reuses the table's cell instead of allocating a new one. That it does depends
 # on where the compiler puts the `reset` of the table (see `clearTab` in
 # FlatStore/MemPrim/Store.lean), which no test can observe and no proof constrains: if a later Lean
-# version places it differently, every store operation allocates a table and frees the old one
-# again, correctly and about 12% slower.
+# version places it differently, a store operation allocates a table and frees the old one again,
+# correctly and slower.
 #
-# This script is what notices. It counts the instructions of the ring benchmark and fails if they
-# go above a ceiling chosen to sit between the two behaviours:
+# `clearTab` is used in two places, a write (`Store.modifyTab`) and an allocation
+# (`Store.allocW`), and either can lose the reuse. Measured on `gen` at n = 1e6, by building each
+# failure:
 #
-#   reuse works (measured)          3.272e9
+#   reuse works in both             3.049e9
+#   lost in an allocation only      3.216e9   (+5.5%)
+#   lost in a write only            3.377e9   (+10.8%)
 #   CEILING                         3.48e9
-#   reuse does not work (scaled)    3.70e9
+#   lost in both                    3.543e9   (+16.2%)
 #
-# The broken number is the working one scaled by the 1.132 the two measured numbers stood at when
-# they were both measured (3.407e9 and 3.856e9): losing the reuse costs about 12% of whatever the
-# working number is, since it is an allocation and a free per store operation.
+# So this script notices the reuse being lost in both places, which is what a change to the
+# compiler's `ResetReuse` would do, with 1.8% to spare. It does NOT notice either place alone: both
+# of those numbers are under the ceiling. After a change to `modifyTab`, `allocW` or `clearTab`,
+# compare the number this prints with 3.049e9 by eye; the ceiling is for a new toolchain.
 #
-# The ceiling sits 6.4% above the working number and 6.2% below the broken one, so no drift small
-# enough to fit under the ceiling can be the reuse failing. That margin is what absorbs ordinary
-# layout work - the working number was 3.389e9 before the field offsets moved, 3.407e9 after, and
-# 3.272e9 once taking a never-used slot stopped reading its header.
+# The cost is per object and not a share of the run: 328 instructions per object for a write, at
+# any n, on top of 178e6 instructions that do not depend on n. A percentage therefore means nothing
+# without its n - the same failure in a write is 7.1% at n = 1e5 and 10.8% at n = 1e6. The "12%"
+# and "+13%" this file and the docs used to give (3.407e9 against 3.856e9) were this failure, in
+# both places at n = 1e6, on the code of that time.
+#
+# The ceiling is loose above the working number on purpose: that is what absorbs ordinary layout
+# work. The working number was 3.389e9 before the field offsets moved, 3.407e9 after, 3.272e9 once
+# taking a never-used slot stopped reading its header, and 3.049e9 once addresses became machine
+# words.
+#
+# A different and much louder failure: if the slot is not cleared at all before the new table is
+# built, the table stays shared, the memories inside it are copied on every field write and the
+# ring is quadratic - 10.6e9 instructions at n = 1e4 and 1.04e12 at n = 1e5. That one needs no
+# ceiling to notice; `lincheck` fails on it too.
 #
 # Run it after `lake build`. A failure means the reuse stopped firing, not that anything is wrong
 # with the proofs. Raise the ceiling only together with a measurement that explains the new number.

@@ -55,15 +55,31 @@ instance : Inhabited (Store K) := ⟨Store.empty⟩
 
 /-- The vector with `Table.empty` where the table of class `c` was.
 
-Out of line, and with the table itself passed in, borrowed, and read for nothing: that is what
-lets a write reuse the table's cell instead of allocating a new one.
+⚠️ This is a workaround for the compiler. What a write means is `tabs.modify c.val f`, and that is
+what `Store.modifyTab` should say; `Store.allocW` likewise. It is written as a read, this call and
+a `set` because `Vector.modify`, compiled, allocates a new table on every write and frees the old
+one, and this does not. Measured on `gen` at n = 10⁶: 3.049·10⁹ instructions with `clearTab` in
+both places, 3.377·10⁹ with `Vector.modify` in `modifyTab`, 3.216·10⁹ with a plain `set` in
+`allocW`, 3.543·10⁹ with both — 328 instructions per object for the first, at any n. When
+`Vector.modify` reuses the cell, write both with it and delete this definition; `modifyTab_eq` and
+`alloc_eq` are the only proofs that name it. `scripts/check-reuse.sh` is what notices if this stops
+working.
+
+Out of line, and with the table itself passed in and read for nothing: that is what lets a write
+reuse the table's cell instead of allocating a new one.
 
 The compiler frees the cell of a value it has taken apart so that the next allocation of the same
 shape can have it, and it frees the cell at the last place the value is read. A call that does not
 name the table is not such a place, so without this parameter the cell is freed while the vector
 still holds the table — the cell is then shared, the reuse fails, and every write allocates a table
 and frees the old one. Named here, the cell is freed after the slot has been cleared, and the table
-the caller holds is the only reference to it.
+the caller holds is the only reference to it. That is the whole difference from `Vector.modify`,
+which clears the slot too, when compiled, and has its cell freed before the clearing.
+
+Clearing the slot is worth far more than where the cell is freed. Written back with no clearing,
+the table stays shared, so the memories inside it are shared too and each field write copies one:
+a ring is quadratic, 10.6·10⁹ instructions at n = 10⁴ and 1.04·10¹² at n = 10⁵ against 0.21·10⁹
+and 0.47·10⁹ here.
 
 The parameter has to be read for the compiler to keep it, and a guard that is true whatever the
 table holds is how it is read. The read has to be one the compiler cannot see through, or it
@@ -86,7 +102,10 @@ attribute [irreducible] clearTab
 
 /-- Replace the table of class `c`. The table is taken out of the vector before `f` runs, so the
 memories inside it are not shared and the write is in place; the second write to the vector
-overwrites the `Table.empty` the first left, which `modifyTab_eq` says. -/
+overwrites the `Table.empty` the first left, which `modifyTab_eq` says.
+
+This is `tabs.modify c.val f` written out, and it is written out only because of the compiler:
+see `clearTab`. -/
 @[inline] def Store.modifyTab (st : Store K) (c : Fin numCls) (f : Table → Table) : Store K :=
   match st with
   | ⟨tabs⟩ =>

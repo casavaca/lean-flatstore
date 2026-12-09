@@ -164,7 +164,7 @@ Test/OwnGenDiff.lean          the generated owning store against the ownership m
 Test/Wrap.lean                that an address too large for a word reads 0, not another word
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
 Bench/MonadRing.lean          the same ring with the store threaded by StateM: lincheck's monad variant
-Bench/Hand.lean               the ceiling: the same workloads on two `Array Nat`s with no checks, no reuse and no proofs
+Bench/Hand.lean               a hand-written baseline: the same workloads on two `Array Nat`s with no checks, no reuse and no proofs
 Bench/Bench.lean              the driver: one variant per process, timed per phase
 Bench/Linear.lean             lincheck: the ring at n and 2n, which a silent copy would make quadratic
 Bench/Wide.lean               widebench: a one-word kind and a sixteen-word kind, time and peak memory

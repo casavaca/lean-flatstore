@@ -250,8 +250,9 @@ length is in the type and a schema's `cls k` is a `Fin 32`, so a class's table i
 no law has a hypothesis about how many tables there are. A class number carrying its own bound is
 also what lets one statement of "`k` and `k'` are in one class" serve both the table index and the
 address arithmetic, with no conversion between a bounded and an unbounded form. A write takes the
-table out of the vector first (`Vector.swapAt`), so the memories inside it are not shared and the
-write is in place.
+table out of the vector first — it reads the table, puts `Table.empty` in its place (`clearTab`)
+and writes the changed table back — so the memories inside it are not shared and the write is in
+place.
 
 ## Laws
 
