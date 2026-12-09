@@ -1413,6 +1413,79 @@ theorem wf_modify {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k)
   rw [Store.modify_eq]
   exact wf_set h p f _
 
+/-! ### What an operation does to the headers
+
+Stated by the slot, for the ownership layer: its invariant says a back-pointer of a slot that is
+not in use is `0`, and these are how that crosses a field write, a free and an allocation.
+-/
+
+/-- A field write leaves every header alone. -/
+theorem hdr_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) (c : Fin numCls) :
+    ((st.set p f v).tab c).hdr = (st.tab c).hdr := by
+  simp only [Store.set_eq]
+  by_cases hp : st.alive p = true
+  case neg => rw [ite_eq_right hp]
+  case pos =>
+    rw [ite_eq_left hp]
+    by_cases hc : c = cls k
+    · subst hc
+      rw [tab_modifyTab_self st (cls k) _]
+    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+
+/-- A free changes one header at most: the one of the freed object's slot. -/
+theorem hdr_free_read (st : Store K) {k : K} (p : Ptr k) (c : Fin numCls) (s : Nat)
+    (h : ((st.free p).tab c).hdr.read s ≠ (st.tab c).hdr.read s) :
+    c = cls k ∧ s = slotOf p.raw := by
+  unfold Store.free at h
+  by_cases hp : st.alive p = true
+  case neg => rw [ite_eq_right hp] at h; exact absurd rfl h
+  case pos =>
+    rw [ite_eq_left hp] at h
+    by_cases hc : c = cls k
+    · subst hc
+      refine ⟨rfl, ?_⟩
+      rw [tab_modifyTab_self st (cls k) _] at h
+      unfold freeAt at h
+      by_cases hs : s = slotOf p.raw
+      · exact hs
+      · exfalso
+        apply h
+        cases st.tab (cls k)
+        dsimp only
+        split <;> exact Mem.read_write_of_ne _ _ hs
+    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _] at h
+      exact absurd rfl h
+
+/-- An allocation makes one header alive and changes no other, so a slot that is not in use after
+it was not in use before. -/
+theorem hdr_alloc_dead {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
+    (c : Fin numCls) (s : Nat)
+    (h : hdrAlive (((st.alloc k init).2.tab c).hdr.read s) = false) :
+    hdrAlive ((st.tab c).hdr.read s) = false := by
+  rw [tab_alloc st k init c] at h
+  by_cases e : c = cls k
+  · subst e
+    rw [ite_eq_left rfl] at h
+    have hT := hw.tabs (cls k)
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead hT
+    unfold allocTab at h
+    rw [claim_eq hT (kindIdx k)] at h
+    dsimp only at h
+    by_cases hs : s = claimSlot (st.tab (cls k))
+    · subst hs
+      rw [Mem.read_write_self, mkHdr_alive _ (by unfold claimGen; omega)] at h
+      exact absurd h (by simp)
+    · rw [Mem.read_write_of_ne _ _ hs] at h
+      exact h
+  · rw [ite_eq_right e] at h
+    exact h
+
+/-- The header of a live object's slot is a live header. -/
+theorem hdrAlive_of_alive {st : Store K} {k : K} {p : Ptr k} (h : st.alive p = true) :
+    hdrAlive ((st.tab (cls k)).hdr.read (slotOf p.raw)) = true := by
+  rw [(alive_iff st p).mp h]
+  exact mkHdr_alive _ (genOf_le _)
+
 /-! ## The slot map a user works with
 
 A store that keeps the invariant. There is no seal and no unsafe cast: the store **is** the

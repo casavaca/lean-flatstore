@@ -126,17 +126,27 @@ An own field is a word of its object's slot, written the way a data field's word
 
 /-! ## The operations -/
 
-/-- A new object whose field words `wr` writes, with empty own fields and no owner. -/
+/-- A new object whose field words `wr` writes, with empty own fields and no owner.
+
+The own fields are emptied by the same run of writes that writes the data fields, while the table
+is out of the vector for the allocation, and the back-pointer memory is not touched: the
+back-pointer of a slot that is not in use is `0` already, which is `OWf.dead`. `alloc` below takes
+the table out a second time to empty the own fields and writes the `0`, and `allocW_eq` says the
+two leave the same store when the invariant holds. -/
 @[inline] def allocW (u : OwnStore K) (k : K) (wr : Mem → Nat → Mem) : Ptr k × OwnStore K :=
   match u with
   | ⟨s, pars⟩ =>
-    match s.allocW k wr with
-    | (p, s') => (p, (OwnStore.clearOwns ⟨s', pars⟩ p).setPar k p.raw 0)
+    match s.allocW k fun m base => clearOwnsAt (wr m base) base (owns k) with
+    | (p, s') => (p, ⟨s', pars⟩)
 
-/-- A new object with the given data fields, empty own fields and no owner. -/
+/-- A new object with the given data fields, empty own fields and no owner. This is the definition
+the laws are proved about: allocate, then empty the own fields, then clear the back-pointer. -/
 @[inline] def alloc (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
     Ptr k × OwnStore K :=
-  u.allocW k fun m base => initFields (K := K) m base init (fields k)
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.alloc k init with
+    | (p, s') => (p, (OwnStore.clearOwns ⟨s', pars⟩ p).setPar k p.raw 0)
 
 /-- Put `c` in the own field `o` of `n`: the own word holds `c`, and `c`'s back-pointer names the
 field. It writes without testing anything; `owf_put` is what asks for the four conditions under
@@ -218,6 +228,11 @@ structure OWf (u : OwnStore K) : Prop where
     u.ownW x o = 0 ∨
       (u.s.alive (⟨u.ownW x o⟩ : Ptr (target o)) = true ∧
         u.parW (⟨u.ownW x o⟩ : Ptr (target o)) = ownerCode x o)
+  /-- The back-pointer of a slot that is not in use is `0`: a slot never used, and one that was
+  freed, which `free` asks to have no owner. This is what lets an allocation leave the
+  back-pointer memory alone. -/
+  dead : ∀ (c : Fin numCls) (s : Nat),
+    hdrAlive ((u.s.tab c).hdr.read s) = false → (u.par c).read s = 0
 
 /-! ### One code, one field
 
@@ -429,14 +444,75 @@ Each step is the same shape: the write lands on one word, and every own field ot
 written is framed by `owner_unique`.
 -/
 
+/-- The third part of the invariant, by itself: the back-pointer of a slot not in use is `0`. -/
+def DeadPar (u : OwnStore K) : Prop :=
+  ∀ (c : Fin numCls) (s : Nat),
+    hdrAlive ((u.s.tab c).hdr.read s) = false → (u.par c).read s = 0
+
+theorem deadPar_empty : DeadPar (empty : OwnStore K) := by
+  intro c s _
+  show ((Vector.replicate numCls Mem.empty)[c.val]).read s = 0
+  simp
+
+/-- A step that touches no header and no back-pointer keeps it. -/
+theorem deadPar_of_eq {u u' : OwnStore K} (h : DeadPar u)
+    (hh : ∀ c, (u'.s.tab c).hdr = (u.s.tab c).hdr) (hp : u'.pars = u.pars) : DeadPar u' := by
+  intro c s hd
+  rw [hh c] at hd
+  have h1 := h c s hd
+  unfold par at *
+  rw [hp]
+  exact h1
+
+/-- Clearing a back-pointer keeps it, whatever the slot. -/
+theorem deadPar_setPar_zero {u : OwnStore K} (h : DeadPar u) (k' : K) (w : Nat) :
+    DeadPar (u.setPar k' w 0) := by
+  intro c s hd
+  rw [s_setPar] at hd
+  by_cases hc : c = cls k'
+  · subst hc
+    rw [par_setPar_self, Mem.read_write]
+    split
+    · rfl
+    · exact h _ s hd
+  · rw [par_setPar_other u k' w 0 c hc]
+    exact h c s hd
+
+/-- Setting the back-pointer of a slot in use keeps it. -/
+theorem deadPar_setPar_alive {u : OwnStore K} (h : DeadPar u) (k' : K) (w v : Nat)
+    (ha : hdrAlive ((u.s.tab (cls k')).hdr.read (slotOf w)) = true) :
+    DeadPar (u.setPar k' w v) := by
+  intro c s hd
+  rw [s_setPar] at hd
+  by_cases hc : c = cls k'
+  · subst hc
+    rw [par_setPar_self]
+    by_cases hs : s = slotOf w
+    · subst hs
+      rw [ha] at hd
+      exact absurd hd (by simp)
+    · rw [Mem.read_write_of_ne _ _ hs]
+      exact h _ s hd
+  · rw [par_setPar_other u k' w v c hc]
+    exact h c s hd
+
+theorem deadPar_set {u : OwnStore K} (h : DeadPar u) {k : K} (p : Ptr k) (f : Field k)
+    (v : Ty f) : DeadPar (u.set p f v) :=
+  deadPar_of_eq h (fun c => by rw [s_set]; exact hdr_set u.s p f v c) (pars_set u p f v)
+
+theorem deadPar_setOwnW {u : OwnStore K} (h : DeadPar u) {k : K} (x : Ptr k) (o : Own k)
+    (v : Nat) : DeadPar (u.setOwnW x o v) :=
+  deadPar_of_eq h (hdr_setOwnW u x o v) (pars_setOwnW u x o v)
+
 theorem owf_empty : OWf (empty : OwnStore K) := by
-  refine ⟨wf_empty, fun x o hx => ?_⟩
+  refine ⟨wf_empty, fun x o hx => ?_, deadPar_empty⟩
   rw [show (empty : OwnStore K).s = Store.empty from rfl, alive_empty x] at hx
   exact absurd hx (by simp)
 
 theorem owf_set {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     OWf (u.set p f v) := by
-  refine ⟨by rw [s_set]; exact wf_set hw.store p f v, fun x o hx => ?_⟩
+  refine ⟨by rw [s_set]; exact wf_set hw.store p f v, fun x o hx => ?_,
+    deadPar_set hw.dead p f v⟩
   rw [s_set, alive_set _ p f v _] at hx
   rw [ownW_set u p f v x o hx, parW_set, s_set, alive_set _ p f v _]
   exact hw.own x o hx
@@ -499,7 +575,9 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
         u.s.alive q := by
     intro k' q
     rw [alive_setPar, alive_setOwnW u n o c.raw q]
-  refine ⟨?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_,
+    deadPar_setPar_alive (deadPar_setOwnW hw.dead n o c.raw) (target o) c.raw (ownerCode n o)
+      (by rw [hdr_setOwnW u n o c.raw (cls (target o))]; exact hdrAlive_of_alive hc)⟩
   · -- The slot map is untouched but for one field word, which `Wf` does not speak about.
     rw [s_setPar]
     cases u with
@@ -592,7 +670,8 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
       ((u.setOwnW n o 0).setPar (target o) (u.ownW n o) 0).s.alive q = u.s.alive q := by
     intro k' q
     rw [alive_setPar, alive_setOwnW u n o 0 q]
-  refine ⟨?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_,
+    deadPar_setPar_zero (deadPar_setOwnW hw.dead n o 0) (target o) (u.ownW n o)⟩
   · rw [s_setPar]
     cases u with
     | mk st pars =>
@@ -837,7 +916,13 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
     intro k' q
     rw [alive_setPar]
     exact alive_clearOwns ⟨st', u.pars⟩ p q
-  refine ⟨?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_,
+    deadPar_setPar_zero
+      (deadPar_of_eq (u := ⟨st', u.pars⟩)
+        (fun c s hd => hw.dead c s (by
+          rw [← show (u.s.alloc k init).2 = st' from by rw [halloc]] at hd
+          exact hdr_alloc_dead hw.store k init c s hd))
+        (hdr_clearOwns ⟨st', u.pars⟩ p) (pars_clearOwns ⟨st', u.pars⟩ p)) k p.raw⟩
   · rw [s_setPar]
     exact wf_of_fld st' u.pars p hwa
   · rw [halive] at hx
@@ -904,18 +989,71 @@ theorem owf_alloc {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k) �
   rw [alloc_eq]
   exact owf_alloc_of hw k init (u.s.alloc k init).1 (u.s.alloc k init).2 rfl
 
-/-- A run of writes that writes a new object's fields keeps the invariant: it is `alloc`. -/
+/-- Emptying the own fields in the run of writes of the allocation leaves what emptying them
+afterwards leaves: the address the allocation hands the writes is the address of the new object's
+slot, which is `baseOf_claimSlot`. -/
+theorem allocW_clear (st : Store K) (pars : Vector Mem numCls) (k : K) (wr : Mem → Nat → Mem)
+    (hw : Wf st) :
+    (st.allocW k fun m base => clearOwnsAt (wr m base) base (owns k)) =
+      ((st.allocW k wr).1,
+        (OwnStore.clearOwns ⟨(st.allocW k wr).2, pars⟩ (st.allocW k wr).1).s) := by
+  have hT : TabWf (st.tab (cls k)) := hw.tabs (cls k)
+  cases st with
+  | mk tabs =>
+    have hT' : TabWf tabs[(cls k).val] := hT
+    simp only [Store.allocW, OwnStore.clearOwns, modifyTab_eq, clearTab_eq, Vector.set_set,
+      claim_eq hT', Vector.getElem_set_self, baseOf_claimSlot hT']
+
+/-- Writing the `0` a back-pointer already holds changes nothing. -/
+theorem setPar_zero_of_read (u : OwnStore K) (k' : K) (w : Nat)
+    (h : (u.par (cls k')).read (slotOf w) = 0) : u.setPar k' w 0 = u := by
+  unfold setPar
+  rw [modifyPar_eq]
+  cases u with
+  | mk s pars =>
+    have hm : (pars[(cls k').val]).write (slotOf w) 0 = pars[(cls k').val] :=
+      Mem.ext (fun i => by
+        rw [Mem.read_write]
+        split
+        · rename_i hi
+          subst hi
+          exact h.symm
+        · rfl)
+    simp [hm]
+
+/-- A run of writes that writes a new object's fields allocates what `alloc` allocates, in a
+store that keeps the invariant. -/
 theorem allocW_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) (wr : Mem → Nat → Mem)
-    (h : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
-    u.allocW k wr = u.alloc k init := by
+    (h : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k))
+    (hw : OWf u) : u.allocW k wr = u.alloc k init := by
   have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
     funext m base; exact h m base
-  subst hwr; rfl
+  subst hwr
+  -- The slot the claim takes is not in use, so its back-pointer is `0`.
+  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
+    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
+    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
+    exact slotOf_mkRaw _ (by unfold claimGen; omega)
+  have hz : (u.par (cls k)).read (slotOf ((u.s.alloc k init).1).raw) = 0 := by
+    rw [hslot0]
+    exact hw.dead (cls k) _ (claim_slot_dead (hw.store.tabs (cls k))).1
+  rw [alloc_eq]
+  cases u with
+  | mk st pars =>
+    have e := allocW_clear st pars k (fun m base => initFields (K := K) m base init (fields k))
+      hw.store
+    rw [setPar_zero_of_read _ k _ (by
+      show ((OwnStore.clearOwns ⟨(st.alloc k init).2, pars⟩ (st.alloc k init).1).pars[(cls k).val]).read _ = 0
+      rw [pars_clearOwns]
+      exact hz)]
+    unfold OwnStore.allocW
+    simp only [e]
+    rfl
 
 theorem owf_allocW {u : OwnStore K} (hw : OWf u) (k : K) (wr : Mem → Nat → Mem)
     (hwr : WritesFields k wr) : OWf (u.allocW k wr).2 := by
   obtain ⟨init, hi⟩ := hwr
-  rw [allocW_eq u k init wr hi]
+  rw [allocW_eq u k init wr hi hw]
   exact owf_alloc hw k init
 
 /-! ### `free`
@@ -994,6 +1132,63 @@ theorem free_eq_self {u : OwnStore K} {k : K} {p : Ptr k} (h : u.s.alive p = fal
   unfold free
   rw [ite_eq_right (by simp [h])]
 
+theorem deadPar_clearPars {u : OwnStore K} (h : DeadPar u) {k : K} (x : Ptr k)
+    (os : List (Own k)) : DeadPar (clearPars u x os) := by
+  induction os generalizing u with
+  | nil => exact h
+  | cons o os ih =>
+    show DeadPar (clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0)
+      x os)
+    apply ih
+    split
+    · exact h
+    · exact deadPar_setPar_zero h _ _
+
+/-- Clearing back-pointers only writes zeros: a back-pointer after it is `0` or what it was. -/
+theorem par_clearPars_read (u : OwnStore K) {k : K} (x : Ptr k) (os : List (Own k))
+    (c : Fin numCls) (s : Nat) :
+    ((clearPars u x os).par c).read s = 0 ∨ ((clearPars u x os).par c).read s = (u.par c).read s := by
+  induction os generalizing u with
+  | nil => exact Or.inr rfl
+  | cons o os ih =>
+    show ((clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0)
+      x os).par c).read s = 0 ∨ _ = _
+    rcases ih (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0) with h0 | h1
+    · exact Or.inl h0
+    · show _ ∨ ((clearPars (if u.ownW x o == 0 then u else u.setPar (target o) (u.ownW x o) 0)
+        x os).par c).read s = _
+      rw [h1]
+      split
+      · exact Or.inr rfl
+      · by_cases hc : c = cls (target o)
+        · subst hc
+          rw [par_setPar_self, Mem.read_write]
+          split
+          · exact Or.inl rfl
+          · exact Or.inr rfl
+        · rw [par_setPar_other u (target o) (u.ownW x o) 0 c hc]
+          exact Or.inr rfl
+
+/-- Freeing an object nothing owns keeps the back-pointers of unused slots `0`: its own slot's
+is `0` because it has no owner, and the rest were only cleared. -/
+theorem deadPar_free {u : OwnStore K} (h : DeadPar u) {k : K} (p : Ptr k)
+    (hpar0 : u.parW p = 0) : DeadPar ((clearPars u p (owns k)).freeSlot p) := by
+  intro c s hd
+  rw [s_freeSlot, s_clearPars] at hd
+  show (((clearPars u p (owns k)).freeSlot p).pars[c.val]).read s = 0
+  rw [pars_freeSlot]
+  show ((clearPars u p (owns k)).par c).read s = 0
+  by_cases he : ((u.s.free p).tab c).hdr.read s = (u.s.tab c).hdr.read s
+  · rw [he] at hd
+    exact deadPar_clearPars h p (owns k) c s (by rw [s_clearPars]; exact hd)
+  · obtain ⟨hc, hs⟩ := hdr_free_read u.s p c s he
+    subst hc
+    subst hs
+    rcases par_clearPars_read u p (owns k) (cls k) (slotOf p.raw) with h0 | hold
+    · exact h0
+    · rw [hold]
+      exact hpar0
+
 theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (hpar0 : u.parW p = 0) :
     OWf (u.free p) := by
   by_cases hp : u.s.alive p = true
@@ -1008,7 +1203,7 @@ theorem owf_free {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (hpar0 : u.pa
   have hdeadp : ((clearPars u p (owns k)).freeSlot p).s.alive p = false := by
     rw [s_freeSlot]
     exact (free_dead p).1
-  refine ⟨?_, fun {k'} x o' hx => ?_⟩
+  refine ⟨?_, fun {k'} x o' hx => ?_, deadPar_free hw.dead p hpar0⟩
   · rw [s_freeSlot, s_clearPars]
     exact wf_free hw.store p
   · -- A live object after the free is not `p`, so its own word and its child stand.
@@ -1570,8 +1765,8 @@ of the `get`, which `modify_eq` says, so a dead pointer changes nothing. -/
     Alloced (Ptr k) (OwnMap K) :=
   match u with
   | ⟨st, h⟩ =>
-    let r := st.alloc k init
-    ⟨r.1, ⟨r.2, owf_alloc h k init⟩⟩
+    let r := st.allocW k fun m base => initFields (K := K) m base init (fields k)
+    ⟨r.1, ⟨r.2, owf_allocW h k _ ⟨init, fun _ _ => rfl⟩⟩⟩
 
 /-- A new object whose field words `wr` writes, with empty own fields and no owner.
 `WritesFields` says `wr` writes what `alloc` writes, so this is `alloc` (`allocW_eq`), and
@@ -1592,8 +1787,20 @@ theorem allocW_eq (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesF
     funext m base; exact hi m base
   subst hwr; rfl
 
+/-- `alloc` runs the one pass `allocW` runs; this is what it allocates, in the three steps the laws
+are proved about: allocate, empty the own fields, clear the back-pointer. -/
+theorem alloc_def (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
+    u.alloc k init =
+      ⟨(u.store.alloc k init).1, ⟨(u.store.alloc k init).2, owf_alloc u.wf k init⟩⟩ := by
+  obtain ⟨st, hs⟩ := u
+  have key : ∀ (a b : Ptr k × OwnStore K) (_ : a = b) (ha : OWf a.2) (hb : OWf b.2),
+      (⟨a.1, ⟨a.2, ha⟩⟩ : Alloced (Ptr k) (OwnMap K)) = ⟨b.1, ⟨b.2, hb⟩⟩ := by
+    intro a b e ha hb; subst e; rfl
+  exact key _ _ (OwnStore.allocW_eq st k init _ (fun _ _ => rfl) hs) _ _
+
 theorem ptr_alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
     (u.alloc k init).ptr = (u.store.s.alloc k init).1 := by
+  rw [alloc_def]
   show (u.store.alloc k init).1 = _
   rw [OwnStore.alloc_eq]
 
@@ -1698,6 +1905,7 @@ theorem slot_ne (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (hp : u.alive
 /-- An allocation leaves every object that is alive alive: the slot it took was dead. -/
 @[own_facts] theorem alive_alloc (u : OwnMap K) (k' : K) (init : (f : Field k') → Ty f)
     {k : K} (q : Ptr k) (h : u.alive q) : (u.alloc k' init).store.alive q = true := by
+  rw [alloc_def]
   show (u.store.alloc k' init).2.s.alive q = true
   rw [OwnStore.alive_alloc u.store k' init q,
     alive_alloc_other u.wf.store k' init q
@@ -1715,19 +1923,22 @@ theorem slot_ne (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (hp : u.alive
 /-- The new object is alive. -/
 @[own_facts high] theorem alive_alloc_self (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
     (u.alloc k init).store.alive (u.alloc k init).ptr = true := by
+  rw [alloc_def]
   show (u.store.alloc k init).2.s.alive _ = true
   rw [OwnStore.alive_alloc u.store k init]
   exact (MemPrim.alloc_fresh u.wf.store k init).1
 
 /-- Nothing owns the new object. -/
 @[own_facts high] theorem owned_alloc_self (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
-    (u.alloc k init).store.owned (u.alloc k init).ptr = false :=
-  OwnStore.owned_alloc_self u.store k init
+    (u.alloc k init).store.owned (u.alloc k init).ptr = false := by
+  rw [alloc_def] at *
+  exact OwnStore.owned_alloc_self u.store k init
 
 /-- Every own field of the new object is empty. -/
 @[own_facts high] theorem child_alloc_self (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f)
-    (o : Own k) : (u.alloc k init).store.child (u.alloc k init).ptr o = Ptr?.nil :=
-  OwnStore.child_alloc_self u.store k init o
+    (o : Own k) : (u.alloc k init).store.child (u.alloc k init).ptr o = Ptr?.nil := by
+  rw [alloc_def] at *
+  exact OwnStore.child_alloc_self u.store k init o
 
 @[own_facts high] theorem alive_allocW_self (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem)
     (hw : WritesFields k wr) : (u.allocW k wr hw).store.alive (u.allocW k wr hw).ptr = true :=
@@ -1750,6 +1961,7 @@ the pointer: two kinds with different kind numbers never share a slot. -/
 theorem alive_alloc_kind_ne (u : OwnMap K) (k' : K) (init : (f : Field k') → Ty f)
     {k : K} (p : Ptr k) (h : kindIdx k ≠ kindIdx k') :
     (u.alloc k' init).store.alive p = u.alive p := by
+  rw [alloc_def]
   show (u.store.alloc k' init).2.s.alive p = u.store.s.alive p
   rw [OwnStore.alive_alloc u.store k' init p]
   exact ((MemPrim.alloc_fresh u.wf.store k' init).2.2.2 p (Or.inl h)).1
@@ -1767,8 +1979,9 @@ theorem alive_allocW_kind_ne (u : OwnMap K) (k' : K) (wr : Mem → Nat → Mem)
 theorem child_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
     (x : Ptr k') (o' : Own k') (hx : u.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ ((u.alloc k init).ptr).raw) :
-    (u.alloc k init).store.child x o' = u.child x o' :=
-  OwnStore.child_alloc_other u.store u.wf k init x o' hx hne
+    (u.alloc k init).store.child x o' = u.child x o' := by
+  rw [alloc_def] at *
+  exact OwnStore.child_alloc_other u.store u.wf k init x o' hx hne
 
 /-- An allocation writes the new object's words only, so an object that was alive keeps its own
 fields. -/
@@ -1786,8 +1999,9 @@ fields. -/
 
 theorem owned_alloc_other (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
     (q : Ptr k') (hne : cls k' ≠ cls k ∨ slotOf q.raw ≠ slotOf ((u.alloc k init).ptr).raw) :
-    (u.alloc k init).store.owned q = u.owned q :=
-  OwnStore.owned_alloc_other u.store k init q hne
+    (u.alloc k init).store.owned q = u.owned q := by
+  rw [alloc_def] at *
+  exact OwnStore.owned_alloc_other u.store k init q hne
 
 /-- The same, for an object that is alive: it is not in the slot the claim took. -/
 @[own_facts] theorem owned_alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f)
@@ -2802,12 +3016,17 @@ theorem alloc_fresh (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
       (∀ o : Own k, (u.alloc k init).store.child (u.alloc k init).ptr o = Ptr?.nil) ∧
       (∀ f, (u.alloc k init).store.get (u.alloc k init).ptr f = init f) := by
   obtain ⟨halive, hbefore, hfields, -⟩ := MemPrim.alloc_fresh u.wf.store k init
-  refine ⟨alive_alloc_self u k init, hbefore, OwnStore.owned_alloc_self u.store k init,
-    OwnStore.child_alloc_self u.store k init, ?_⟩
+  have hp : (u.alloc k init).ptr = (u.store.s.alloc k init).1 := ptr_alloc u k init
+  refine ⟨alive_alloc_self u k init, by rw [hp]; exact hbefore, owned_alloc_self u k init,
+    child_alloc_self u k init, ?_⟩
   · intro f
-    show (u.store.alloc k init).2.s.get _ f = init f
+    rw [alloc_def]
+    show (u.store.alloc k init).2.s.get (u.store.alloc k init).1 f = init f
     rw [OwnStore.alloc_eq]
-    rw [show (u.alloc k init).ptr = (u.store.s.alloc k init).1 from ptr_alloc u k init, s_setPar,
+    show ((OwnStore.clearOwns ⟨(u.store.s.alloc k init).2, u.store.pars⟩
+      (u.store.s.alloc k init).1).setPar k ((u.store.s.alloc k init).1).raw 0).s.get
+        (u.store.s.alloc k init).1 f = init f
+    rw [s_setPar,
       get_clearOwns ⟨(u.store.s.alloc k init).2, u.store.pars⟩ (u.store.s.alloc k init).1
         (u.store.s.alloc k init).1 f halive halive]
     exact hfields f
