@@ -1,0 +1,99 @@
+{
+  "commit": "d21b1925091794a2da3359881744d269cf4b3deb",
+  "env": {
+    "glibc": "ldd (Ubuntu GLIBC 2.43-2ubuntu2.8) 2.43",
+    "host_cpu": "AMD EPYC 7763 64-Core Processor",
+    "lean_toolchain": "leanprover/lean4:v4.37.0-rc1",
+    "os": "Ubuntu 26.04.1 LTS",
+    "runner_image": "ubuntu26 20261129.15.1",
+    "valgrind": "valgrind-3.26.0"
+  },
+  "instrument": {
+    "event": "Ir",
+    "scope": "whole process, user space, one repetition per process",
+    "tool": "cachegrind --cache-sim=no"
+  },
+  "results": {
+    "arrayidx": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 2253389473
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 435407395
+      }
+    },
+    "arrayidx2": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 1546219468
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 346845205
+      }
+    },
+    "gen": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 3054142210
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 541119547
+      }
+    },
+    "gen-proof": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 3357124446
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 578987953
+      }
+    },
+    "hashmap": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 4094804116
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 665176131
+      }
+    },
+    "own": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 5439108475
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 840865030
+      }
+    },
+    "own-gen": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 3922155821
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 651257959
+      }
+    },
+    "slotmap": {
+      "1000000": {
+        "checksum": "1500004500000",
+        "ir": 5397911666
+      },
+      "125000": {
+        "checksum": "23438062500",
+        "ir": 834091097
+      }
+    }
+  },
+  "schema": 1
+}
