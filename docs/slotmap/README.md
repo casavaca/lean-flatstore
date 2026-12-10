@@ -619,14 +619,15 @@ and how to reproduce them: [`benchmarks.md`](benchmarks.md).
 
 | n = 10⁶, FlatStore = 100% | `build` | `bump` | `sum` | `free` | **whole** |
 |---|---|---|---|---|---|
-| `Array` + index, loops by hand | 40% | 52% | 35% | 471% | **52%** |
-| `Array` + index, `for` loops | 40% | 83% | 133% | 625% | **77%** |
+| `Array` + index, loops by hand | 46% | 66% | 50% | 461% | **62%** |
+| `Array` + index, `for` loops | 46% | 102% | 195% | 622% | **92%** |
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| FlatStore, own field | 136% | 92% | 92% | 115% | **118%** |
-| `Std.HashMap` | 74% | 103% | 163% | 1406% | **124%** |
+| FlatStore, own field | 139% | 95% | 95% | 117% | **123%** |
+| `Std.HashMap` | 77% | 126% | 247% | 1391% | **144%** |
 
 - **An `Array` under an index is faster over the whole ring** and can free no object.
-- **FlatStore reads faster than the `for` loops and the hash map; dropping is its best phase.**
+- **FlatStore reads in about half the time of the `for` loops and the hash map; dropping is its
+  best phase.**
 
 ### The churn: adding, deleting, reusing a slot, reading a stale handle
 
@@ -635,19 +636,19 @@ and how to reproduce them: [`benchmarks.md`](benchmarks.md).
 | n = 10⁶, FlatStore = 100% | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | **eight phases** |
 |---|---|---|---|---|---|---|---|---|---|
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| Build your own | 66% | 66% | 184% | 107% | 106% | 89% | 83% | 132% | **92%** |
-| `Std.HashMap` | 77% | 209% | 397% | 161% | 78% | 190% | 267% | 8522% | **214%** |
-| *tombstones, flat: does not reclaim, not compared* | *32%* | *78%* | *86%* | *87%* | *19%* | *65%* | *55%* | *204%* | *68%* |
+| Build your own | 77% | 68% | 271% | 105% | 112% | 89% | 88% | 132% | **96%** |
+| `Std.HashMap` | 89% | 235% | 586% | 163% | 85% | 191% | 319% | 8130% | **228%** |
+| *tombstones, flat: does not reclaim, not compared* | *38%* | *80%* | *125%* | *86%* | *21%* | *64%* | *63%* | *200%* | *70%* |
 
 | eight phases, FlatStore = 100% | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| Build your own | 78% | 92% | 88% |
-| `Std.HashMap` | 168% | 214% | 205% |
+| Build your own | 87% | 96% | 91% |
+| `Std.HashMap` | 169% | 228% | 215% |
 
 - **Build your own**, the same structure written by hand in the best layout we know, with no
-  theorems, **is faster: 92%, and 78% when small.** The aim is to be level with this row.
-- **`Std.HashMap` takes about twice FlatStore's time.** It is faster only to insert.
-- **`fill` is where FlatStore is behind both**: they reserve their room and it cannot.
+  theorems, **is faster: 96%, and 87% when small.** The aim is to be level with this row.
+- **`Std.HashMap` takes more than twice FlatStore's time.** It is faster only to insert.
+- **`fill` is the one phase where FlatStore is behind both**, with every row's room reserved.
 
 <details>
 <summary>What the rows and columns are</summary>
@@ -671,12 +672,12 @@ benchmark's own driver taken off: its random numbers and handle table, run with 
 
 - **FlatStore** tests a handle's liveness once and reads and writes with the proof in hand
   ([above](#one-liveness-test-for-several-accesses)). With the checked getters and setters alone
-  it takes 107% of this row's time.
+  it takes 104% of this row's time.
 - **Build your own** is what someone writes instead of this library to free objects, reuse their
   slots and recognise a stale handle: a slot array, a free list and a generation in every slot
   and handle. Rust's crates for it are called generational arenas; it is not an allocator that
   only grows. Its first writing that comes to mind, a record per slot updated with
-  `Array.modify`, allocates on every delete and reuse and takes 180% of FlatStore's time.
+  `Array.modify`, allocates on every delete and reuse and takes 187% of FlatStore's time.
 - **`Std.HashMap`** is `Std.HashMap Nat Rec` under an id counter, with room reserved.
 - **Tombstones, flat** marks a slot dead and never reuses it, so its memory only grows.
 
