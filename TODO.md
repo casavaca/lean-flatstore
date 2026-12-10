@@ -67,8 +67,7 @@
   (`OwnStore.allocW`, with `allocW_eq`), and so is a push onto the head of a list (`pushOwnW`, with
   `pushOwnW_eq`), a generated allocation empties its own fields in a straight line (`allocCW`,
   with `ClearsOwns`), and a push onto an empty list allocates nothing. At n = 10⁶ `own-gen`'s
-  `build` still executes 512 instructions a node more than `gen-proof`'s
-  (`docs/slotmap/benchmarks.md` has what is measured of it). Two things are known to be in it. A
+  `build` still executes 512 instructions a node more than `gen-proof`'s. Two things are known to be in it. A
   loop that pushes twice onto one list allocates an `OwnStore` record and a table once a node,
   because there is one incoming cell and two constructions. And a pass over a back-pointer costs
   37 instructions where it writes nothing. A back-pointer kept in the object's own slot would

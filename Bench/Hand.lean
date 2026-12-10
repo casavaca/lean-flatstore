@@ -9,7 +9,7 @@ field access is an `Array.getD`/`Mem.put` and nothing else. Its `build` is a flo
 map's: one `for` over a range, the shape the store's `build` has. Its `bump` and `sum` are not,
 because they are nested `for`s whose state goes through `forIn` and boxes once per step, and the
 store's walk the list by tail recursion — `handSum` takes 0.97·10⁹ instructions where `sumGen`
-takes 0.44 over the very same slot layout. See `benchmarks.md`.
+takes 0.44 over the very same slot layout.
 -/
 
 namespace Example

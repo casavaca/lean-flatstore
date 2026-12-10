@@ -19,43 +19,22 @@ On this memory FlatStore implements:
   benchmarks are published, and they answer different questions.
 
   **The ring** builds a graph of 10⁶ nodes, writes along every edge, reads along every edge and
-  drops the whole structure, and frees nothing on the way. It prices what the store's guarantees
-  cost a program that does not use them. Each library written the way its user would write it and
-  the process's startup taken off, FlatStore takes about **130% of the cycles** of records in an
-  `Array` under an index walked with `for` loops, and about **193%** of the same `Array` code with
-  its loops optimized by hand; neither `Array` version can free an object or tell a stale index
-  from a live one. It takes about **81% of the cycles** of a `Std.HashMap` that reserves its
-  capacity. Seen from the other side, the two `Array` versions take 77% and 52% of FlatStore's
-  cycles and the hash map 124%. A schema with a field that owns what it points at is roughly
-  level with the hash map. Most of FlatStore's time is building the graph, 2.5 times the
-  `Array`'s, and dropping it is where it is cheapest, about 5 ms against the `Array`'s 34 and the
-  hash map's 76.
+  drops it, and frees nothing on the way: it prices the guarantees for a program that does not
+  use them. With startup taken off, FlatStore takes about **130% of the cycles** of records in an
+  `Array` under an index walked with `for` loops, about 193% of that code with its loops
+  optimized by hand, and about **81%** of a `Std.HashMap`'s. Neither `Array` version can free an
+  object or tell a stale index from a live one. Building the graph is where FlatStore costs most,
+  2.5 times the `Array`'s time, and dropping it where it costs least.
 
   **The churn** inserts 10⁶ objects, reads them in random order, deletes half, probes handles of
-  which half have died, reuses the freed slots, and then mixes all of that, each phase timed on
-  its own. It prices a program that does use the guarantees. A structure is compared in it only
-  if it gives memory back when an object is deleted, so that a later insertion can use the room;
-  one that does not is doing less and is not compared. Two are: **Build your own**, the same
-  structure written by hand without the library, a slot array, a free list and a generation in
-  every handle, with no theorem about any of it, in the best layout we know how to write; and a
-  `Std.HashMap`. (Rust's crates for the first are called generational arenas. It frees and
-  reuses single objects; it is not an allocator that only grows.)
+  which half have died, reuses the freed slots and mixes all of that: it prices a program that
+  does use the guarantees. Only structures that give memory back on a deletion are compared.
+  FlatStore takes about **108% of the time** of Build your own, the same structure written by
+  hand in the best layout we know, with no theorems, and about 128% when there are 125000
+  objects; the aim is to be level with it. It takes about **47%** of a `Std.HashMap`'s time.
+  Filling is the phase it loses to both, because they reserve their room and it cannot.
 
-  With the driver's own time taken off, at n = 10⁶ and over the eight phases added up, FlatStore
-  takes about **108% of Build your own's time**, which takes about 92% of FlatStore's. It is
-  about 113% at n = 2·10⁶ and about 128% at n = 125000, so the library is a tenth or so slower
-  than the best hand-written structure we could write and further behind when the structure is
-  small. The aim is to be level with it. What the library offers beside a speed of that order is
-  a theorem for every operation, and the first version of Build your own that comes to mind, a
-  record per slot, takes 180% of the library's time. FlatStore takes about **47% of the hash
-  map's time**, which takes about 214% of FlatStore's. Filling is the phase it loses to both,
-  151% and 129% of their time, partly because they reserve their room and FlatStore has no way
-  to. The phases do not add up to one figure a reader can use; how they weigh is the reader's
-  program's business.
-
-  A ring figure moves by a few points from one round of measurement to the next, and the churn
-  has been measured in one round. The tables, each phase on its own, what each row is, what each
-  workload leaves out and how it was measured are in
+  The tables, each phase on its own and what the benchmarks leave out are in
   [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it

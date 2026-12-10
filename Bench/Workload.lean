@@ -288,7 +288,7 @@ pseudorandom position and allocate 64 new ones in their place, `4 * n` frees in 
 ⚠️ **Superseded by `Bench/Churn.lean`**, which is the workload that deletes. This one has no
 opponent to be read against, frees 64 consecutive slots and allocates 64 straight back into them
 so that nothing is fragmented and the reuse is in place, and never reads a stale handle. It is
-kept only because `docs/slotmap/benchmarks.md` names it. -/
+kept as `churn-slotmap` for the generic API's free and reuse path, which the churn does not run. -/
 def churnSM (n : Nat) : UInt64 := Id.run do
   let mut s : MemMap Kind := MemMap.empty
   let mut ns : Array Node := Array.emptyWithCapacity n
