@@ -90,7 +90,6 @@ readings around the call. -/
 @[noinline] def runSumModel (s : @& Model Kind) (ns : @& Array Node) : IO UInt64 :=
   pure (sumAllG s ns)
 
-/-- Drops its arguments, so that freeing them is timed as its own phase. -/
 @[noinline] def runBuildGen (n : Nat) :
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen n)
 @[noinline] def runBumpGen (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
@@ -151,7 +150,18 @@ readings around the call. -/
     IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) :=
   pure (buildOwnGen3_1e n)
 
-@[noinline] def release {α β : Type} (_ : α) (_ : β) : IO Unit := pure ()
+/-- Frees the whole structure, and nothing else, between two clock readings.
+
+It takes both of its arguments as owned values and really consumes them -- they are put into a
+reference which is then cleared -- so the compiler cannot drop the parameters and the `lean_dec`
+that walks the store and the node array runs *inside* this call. A version that ignored its
+arguments was compiled to a call with no arguments at all, and then the whole release happened
+right after the last read of each value, which put it inside the `sum` phase: the `free` column
+read 0.0 and `sum` carried the cost of freeing about 3n objects. The two extra allocations here are
+once per run, not per object. -/
+@[noinline] def release {α β : Type} (a : α) (b : β) : IO Unit := do
+  let r ← IO.mkRef (some (a, b))
+  r.set none
 
 @[noinline] def runOne (f : Nat → UInt64) (n : Nat) : IO UInt64 := pure (f n)
 
