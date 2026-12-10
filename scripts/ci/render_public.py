@@ -6,7 +6,7 @@ order of cost, a column relative to `arrayidx` (the `Array` `for` row), ratios g
 directions, and the time columns said to be what they are: one run on a shared VM whose CPU
 model is printed above them.
 
-Instructions are exact and are given as a number. Time is given as a median with the 10th and
+Instructions repeat to 10^-5 (see bench_ir.py) and are given as a number. Time is given as a median with the 10th and
 90th percentiles over the processes, and each ratio as the median and the same percentiles of
 the ratios taken inside each round. A percentage is rounded to a whole number: the spread
 printed beside it is the reason.
@@ -85,8 +85,8 @@ def main():
     w(f"Machine: **{env.get('host_cpu')}**, {env.get('vcpus')} vCPUs, image "
       f"`{env.get('runner_image')}`; Lean `{ir_doc['env'].get('lean_toolchain')}`.\n")
     w("Two kinds of number. **Instructions** are counted by Cachegrind (`Ir`, whole process) and "
-      "are exact: the same commit in the same runner image gives the same count, whichever "
-      "CPU the runner landed on. **Time** is CPU time "
+      "repeat: the same commit in the same runner image gives the same count to within 10⁻⁵, "
+      "whichever CPU the runner landed on, so they are given to three decimals. **Time** is CPU time "
       "(user + system) of the whole process on a shared virtual machine, one process per sample, "
       f"{t_doc['rounds']} rounds with the order shuffled in each. It is one run on one machine: "
       "runs land on different CPU models, so read the ratios, measured inside each round, and "
@@ -111,7 +111,7 @@ def main():
           f"| {f'{100 * st.median(rs):.0f}% ({100 * q(rs, .1):.0f}–{100 * q(rs, .9):.0f}%)' if rs else '—'} |")
 
     w("\n## Ratios, both directions\n")
-    w(f"At n = {sup(n)}. Instructions are exact; time is the median of the per-round ratios, "
+    w(f"At n = {sup(n)}. Instructions repeat to 10⁻⁵; time is the median of the per-round ratios, "
       "with the 10th to 90th percentile.\n")
     w("| | instructions: takes of the other's | the other takes of its | time: takes of the "
       "other's | the other takes of its |")
