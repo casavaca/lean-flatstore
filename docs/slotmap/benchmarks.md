@@ -3,19 +3,30 @@
 `Bench/Bench.lean` runs one variant per process, timed per phase, because a run that follows another
 in the same process reuses memory the first one mapped and is measured faster than it is.
 
-What they show, in short. One workload is published, a ring that is built, written along, read
-along and dropped, and it frees no object while it runs: it prices the store's guarantees for a
-program that does not use them. Written the way a user of each library would write it, with the
-process's startup taken off, the ring at n = 10⁶ costs FlatStore 131% of the cycles of records in
-an `Array` walked with `for` loops, 198% of the same `Array` code with its loops optimized by
-hand, and 85% of the cycles of a `Std.HashMap` that reserves its capacity. Phase by phase it is
-behind on building, two and a half times the `Array`'s time, and far ahead on dropping the
-structure. A schema with an own field pays again when it hangs an object on an owned list, and
-is level with the hash map.
+What they show, in short. Two workloads are published.
+
+**The ring** is built, written along, read along and dropped, and frees no object while it runs:
+it prices the store's guarantees for a program that does not use them. Written the way a user of
+each library would write it, with the process's startup taken off, the ring at n = 10⁶ costs
+FlatStore 130% of the cycles of records in an `Array` walked with `for` loops, 193% of the same
+`Array` code with its loops optimized by hand, and 81% of the cycles of a `Std.HashMap` that
+reserves its capacity. Phase by phase it is behind on building, two and a half times the
+`Array`'s time, and far ahead on dropping the structure. A schema with an own field pays again
+when it hangs an object on an owned list, and is roughly level with the hash map.
+
+**The churn** adds, deletes, reuses slots and reads stale handles, in phases. With the driver's
+own time taken off, at n = 10⁶ and in the phase that mixes all of it FlatStore takes about half
+the hash map's time, 83% of a tombstone array's and 93% of a hand-written generational arena's;
+deleting, 15%, 23% and 46% of theirs; and filling, 141%, 207% and 133% of theirs, where they had
+their room reserved and the store cannot reserve. Against the arena, which is the same structure
+written by hand, it is roughly level over the eight phases, 92% of its time.
+[The churn workload](#the-churn-workload) has the phases, the contestants and what the workload
+leaves out.
 
 ## The published rows
 
-[`README.md`](README.md#performance) publishes five rows. Each is one variant of `bench`, chosen
+[`README.md`](README.md#performance) publishes five rows for the ring. Each is one variant of `bench`,
+chosen
 because it is the code a user of that library would write; everything else in this file is a
 probe, a variant that differs from one of these rows along one axis and is here to say what that
 axis costs.
@@ -24,18 +35,21 @@ axis costs.
 It never frees an object while it runs, so no slot is reused, no generation is advanced and no
 stale handle is read: none of what a slot map has over an `Array` is exercised, and an allocation
 only ever takes a slot that was never used. The rows say what the guarantees cost when they are
-not called on. A workload that deletes is in [`TODO.md`](../../TODO.md) and is not published.
+not called on. The workload that deletes is [the churn](#the-churn-workload), below.
 
 | n = 10⁶, whole ring | variant | cycles less startup, `arrayidx` = 100% | cycles, whole process, `arrayidx` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ | IPC |
 |---|---|---|---|---|---|---|---|
-| `Array` + index, loops optimized by hand | `arrayidx2` | 66% | 71% | 155.4 | 0.653 | 1.549 | 2.37 |
-| `Array` + index, `for` loops | `arrayidx` | 100% | 100% | 219.8 | 0.922 | 2.257 | 2.45 |
-| FlatStore | `gen-proof` | 131% | 127% | 279.6 | 1.172 | 3.352 | 2.86 |
-| FlatStore, schema with an own field | `own-gen` | 154% | 147% | 322.5 | 1.353 | 3.690 | 2.73 |
-| `Std.HashMap`, capacity reserved, `for` loops | `hashmap` | 154% | 147% | 322.5 | 1.353 | 3.460 | 2.56 |
+| `Array` + index, loops optimized by hand | `arrayidx2` | 67% | 72% | 155.6 | 0.653 | 1.549 | 2.37 |
+| `Array` + index, `for` loops | `arrayidx` | 100% | 100% | 216.9 | 0.909 | 2.257 | 2.48 |
+| FlatStore | `gen-proof` | 130% | 126% | 272.9 | 1.142 | 3.352 | 2.93 |
+| FlatStore, schema with an own field | `own-gen` | 153% | 146% | 315.8 | 1.323 | 3.690 | 2.79 |
+| `Std.HashMap`, capacity reserved, `for` loops | `hashmap` | 161% | 152% | 330.6 | 1.385 | 3.460 | 2.50 |
 
-The rows are in order of cost, cheapest first; `own-gen` and `hashmap` are level, 1.3530 and
-1.3533·10⁹ cycles. The ms, cycles, instructions and IPC columns are the whole process.
+The rows are in order of cost, cheapest first. `own-gen` and `hashmap` are 4% apart in this
+round, 1.323 against 1.385·10⁹ cycles, and were level in the round before, 1.3530 and 1.3533;
+between those two rounds `own-gen` fell 2.2% and `hashmap` rose 2.4%, which is inside what a row
+moves from round to round (below), so they are reported as roughly level. The ms, cycles,
+instructions and IPC columns are the whole process.
 
 IPC is instructions per cycle, the instructions column over the cycles column: how many
 instructions a core finishes per tick of its clock. It is given as measured. Nothing here says
@@ -49,10 +63,10 @@ bimodality).
 
 **Startup, and why one column has it taken off.** A process spends a fixed amount starting Lean's
 runtime before the benchmark's first line runs. The `startup` variant does that and nothing else,
-and the script runs it once a round with the others: 0.1237·10⁹ cycles, 0.1780·10⁹ instructions
-and 29.4 ms, median of 40. It does not depend on `n` and is the same for every variant, so it
-pulls every share toward 100%. At n = 10⁶ it is 13% of `arrayidx`'s cycles, 19% of `arrayidx2`'s
-and 11% of `gen-proof`'s; at n = 125000 it is 58% of `arrayidx`'s. The first share column
+and the script runs it once a round with the others: 0.1245·10⁹ cycles, 0.1781·10⁹ instructions
+and 29.6 ms, median of 40. It does not depend on `n` and is the same for every variant, so it
+pulls every share toward 100%. At n = 10⁶ it is 14% of `arrayidx`'s cycles, 19% of `arrayidx2`'s
+and 11% of `gen-proof`'s; at n = 125000 it is 59% of `arrayidx`'s. The first share column
 subtracts it from both rows before dividing, and is the one that says what the work costs. The
 second is a process as run.
 
@@ -62,34 +76,35 @@ of the same 40 processes, ms at n = 10⁶:
 
 | | variant | `build` | `bump` | `sum` | `free` | the four | `build`, of the four |
 |---|---|---|---|---|---|---|---|
-| `Array` + index, loops by hand | `arrayidx2` | 58.5 | 29.1 | 12.5 | 25.5 | 125.7 | 47% |
-| `Array` + index, `for` loops | `arrayidx` | 58.2 | 45.2 | 53.0 | 33.5 | 190.0 | 31% |
-| FlatStore | `gen-proof` | 146.8 | 59.8 | 37.8 | 5.4 | 249.7 | 59% |
-| FlatStore, schema with an own field | `own-gen` | 200.0 | 51.0 | 35.9 | 6.2 | 293.1 | 68% |
-| `Std.HashMap`, capacity reserved | `hashmap` | 101.5 | 58.2 | 57.5 | 75.9 | 293.1 | 35% |
+| `Array` + index, loops by hand | `arrayidx2` | 57.65 | 29.80 | 12.60 | 25.45 | 125.50 | 46% |
+| `Array` + index, `for` loops | `arrayidx` | 57.35 | 47.35 | 48.40 | 33.75 | 186.85 | 31% |
+| FlatStore | `gen-proof` | 142.85 | 57.20 | 36.50 | 5.40 | 241.95 | 59% |
+| FlatStore, schema with an own field | `own-gen` | 193.80 | 52.90 | 33.50 | 6.20 | 286.40 | 68% |
+| `Std.HashMap`, capacity reserved | `hashmap` | 105.95 | 59.10 | 59.45 | 75.95 | 300.45 | 35% |
 
-The four phases and the startup's 29.4 ms add up to the ms column of the table above to within a
-millisecond. `gen-proof`'s time in each phase as a share of the other's, and in brackets the
+The four phases and the startup's 29.6 ms add up to the ms column of the table above to within
+two milliseconds. `gen-proof`'s time in each phase as a share of the other's, and in brackets the
 other's as a share of `gen-proof`'s:
 
 | `gen-proof`, of | `build` | `bump` | `sum` | `free` |
 |---|---|---|---|---|
-| `arrayidx` | 252% (40%) | 132% (76%) | 71% (140%) | 16% (620%) |
-| `arrayidx2` | 251% (40%) | 205% (49%) | 302% (33%) | 21% (472%) |
-| `hashmap` | 145% (69%) | 103% (97%) | 66% (152%) | 7% (1406%) |
+| `arrayidx` | 249% (40%) | 121% (83%) | 75% (133%) | 16% (625%) |
+| `arrayidx2` | 248% (40%) | 192% (52%) | 290% (35%) | 21% (471%) |
+| `hashmap` | 135% (74%) | 97% (103%) | 61% (163%) | 7% (1406%) |
 
 - **`build` decides the whole-ring figure.** It is 59% of `gen-proof`'s four phases and 31% of
   `arrayidx`'s, and it is where the store is furthest behind. A program that builds once and walks
   many times is weighted differently and lands elsewhere; a variant that walks `K` times is not
   written yet.
-- **`free` is the store's best phase** and was not reported before: 5.4 ms against 25.5 and 33.5
-  for the `Array` and 75.9 for the hash map. A store is a few large arrays of words. The `Array`
+- **`free` is the store's best phase**: 5.4 ms against 25.5 and 33.8 for the `Array` and 76.0
+  for the hash map. A store is a few large arrays of words. The `Array`
   variants hold a record allocated for each node and each edge and the hash map holds those and
   its buckets, and each is released on its own.
 - **`sum` and `bump` depend on which `Array` is meant.** Against `arrayidx` the store's `sum`
-  takes 71% of the time and its `bump` 132%. Against `arrayidx2` they take 302% and 205%.
+  takes 75% of the time and its `bump` 121%. Against `arrayidx2` they take 290% and 192%. In the
+  round before these four were 71%, 132%, 302% and 205%: a phase time moves between rounds too.
 
-⚠️ **Every per-phase time published before this round was wrong in its `sum`.** `release`, the
+⚠️ **Every per-phase time published before the fifth round was wrong in its `sum`.** `release`, the
 function the benchmark passes the structure to after `sum`, had its arguments removed by the
 compiler, so the structure was released before the clock was read at the end of `sum` and the
 `free` column was always 0.0. For `arrayidx2` that put 25 ms of releasing into a `sum` of 12. The
@@ -97,8 +112,8 @@ statements built on it — that `sum` was level between `gen` and `arrayidx2`, a
 and that the store therefore retired 3.4 times the instructions in the same cycles — are
 withdrawn, and the old table of phase times is removed from this file.
 
-**How far to trust a percentage: the FlatStore row's, to within several points.** Five rounds
-were taken on one day, each of 40 processes per variant, and the tables above are the fifth. The
+**How far to trust a percentage: the FlatStore row's, to within several points.** Six rounds
+were taken on one day, each of 40 processes per variant, and the tables above are the sixth. The
 plain store's code did not change between them — `gen-proof` executed 3.352·10⁹ instructions in
 each, and `gen` 3.049·10⁹ — and neither did `arrayidx`. Whole-process cycles at n = 10⁶, ×10⁹:
 
@@ -108,19 +123,22 @@ each, and `gen` 3.049·10⁹ — and neither did `arrayidx`. Whole-process cycle
 | second | 0.906 | 1.134 | 125% | 1.079 | 1.686 |
 | third | 0.922 | 1.195 | 130% | 1.142 | 1.708 |
 | fourth | 0.938 | 1.187 | 127% | 1.101 | 1.666 |
-| fifth, the tables above | 0.922 | 1.172 | 127% | 1.124 | 1.659 |
+| fifth | 0.922 | 1.172 | 127% | 1.124 | 1.659 |
+| sixth, the tables above | 0.909 | 1.142 | 126% | 1.116 | 1.700 |
 
 A row moves by up to about 6% from one round to the next, and the rows do not move together:
 from the second round to the third `arrayidx` rose 1.7% and `gen-proof` and `gen` rose 5.4% and
 5.9%; from the fourth to the fifth `arrayidx` fell 1.7%, `gen-proof` fell 1.2% and `gen` rose
-2.1%. So the whole-process share of the FlatStore row is 122% to 130% of the `Array` `for` row.
+2.1%; from the fifth to the sixth they fell 1.4%, 2.6% and 0.7%. So the whole-process share of
+the FlatStore row is 122% to 130% of the `Array` `for` row.
 Within a round the variants are interleaved run for run, so a ratio inside one round does not
 carry the drift of the machine; what it does carry is the binary.
 The benchmark was linked again between the rounds, because other code in it changed, and where
 the linker puts the store's code is known to move its cycles with its instructions fixed (the
 note on bimodality below). That this is what moved `gen-proof` and `gen` across these rounds has
-not been checked on its own: no round was repeated on an unchanged binary, and five figures are
-a spread, not a confidence interval.
+not been checked on its own: no round was repeated on an unchanged binary, and six figures are
+a spread, not a confidence interval. The churn has one round and so no spread at all; read its
+percentages with at least the room this one needs.
 
 Instructions move too, by much less. On the tree as it was before the hash map was changed to
 reserve its capacity, making that change took `own-gen` from 3,764,940,589 to 3,766,940,958
@@ -129,57 +147,57 @@ function of the same translation unit a little differently once the file around 
 an instruction count is exact for a binary and can move by a few parts in ten thousand across a
 change that does not touch the code counted.
 
-**The hash map row is not the one the first four rounds had.** Until this round `hashmap` made
+**The hash map row is not the one the first four rounds had.** Until the fifth round `hashmap` made
 its two maps empty and let them grow, while `arrayidx` made its arrays with room for everything.
 `hashmap` now reserves, and the map that grows is the probe `hashmap-grow`, the last column
-above. Reserving takes it from 1.659 to 1.353·10⁹ cycles and from 4.098 to 3.460·10⁹
+above. Reserving takes it from 1.700 to 1.385·10⁹ cycles and from 4.098 to 3.460·10⁹
 instructions. The shares against the hash map that earlier revisions published — `gen-proof` at
 67% to 71% of its cycles, `own-gen` at 86% — were against the map that grows, and are replaced by
 the ones below. FlatStore has no call that reserves, so of the three it is the one whose `build`
 still grows its arrays as it goes ([growth path](../design.md), `Mem.putGrow`).
 
 A ratio is given as the share of the other's cycles, in both directions, so that neither reading
-has to be worked out from the other. Fifth round, n = 10⁶; the first pair of columns has the
+has to be worked out from the other. Sixth round, n = 10⁶; the first pair of columns has the
 startup taken off both sides and the second is the whole process:
 
 | cycles | less startup: takes of the other's | the other takes of its | whole process: takes of the other's | the other takes of its |
 |---|---|---|---|---|
-| FlatStore, of `Array` `for` | 131% | 76% | 127% (122% to 130% over five rounds) | 79% |
-| FlatStore, of `Array` by hand | 198% | 50% | 180% | 56% |
-| FlatStore, of `Std.HashMap` | 85% | 117% | 87% | 115% |
-| FlatStore with an own field, of `Std.HashMap` | 100% | 100% | 100% | 100% |
-| FlatStore with an own field, of `Array` `for` | 154% | 65% | 147% | 68% |
-| FlatStore with an own field, of FlatStore | 117% | 85% | 115% | 87% |
-| `Array` by hand, of `Array` `for` | 66% | 151% | 71% | 141% |
+| FlatStore, of `Array` `for` | 130% | 77% | 126% (122% to 130% over six rounds) | 80% |
+| FlatStore, of `Array` by hand | 193% | 52% | 175% | 57% |
+| FlatStore, of `Std.HashMap` | 81% | 124% | 82% | 121% |
+| FlatStore with an own field, of `Std.HashMap` | 95% | 105% | 96% (100% the round before) | 105% |
+| FlatStore with an own field, of `Array` `for` | 153% | 65% | 146% | 69% |
+| FlatStore with an own field, of FlatStore | 118% | 85% | 116% | 86% |
+| `Array` by hand, of `Array` `for` | 67% | 148% | 72% | 139% |
 
 **The same comparison with both sides' loops written one way.** `gen-proof` walks with the walks
 the library generates and `arrayidx` with a `for` and a cursor: each as its user writes it, and
-not the same loop. Whole-process cycles, fifth round:
+not the same loop. Whole-process cycles, sixth round:
 
 | the store, of the `Array` | variants | takes of the `Array`'s | the `Array` takes of its |
 |---|---|---|---|
-| generated walks, of `for` loops (published) | `gen-proof` / `arrayidx` | 127% | 79% |
-| both a `for` and a cursor | `gen-for` / `arrayidx` | 164% | 61% |
-| both a tail recursion by hand | `gen` / `arrayidx2` | 172% | 58% |
-| generated walks, of loops by hand | `gen-proof` / `arrayidx2` | 180% | 56% |
+| generated walks, of `for` loops (published) | `gen-proof` / `arrayidx` | 126% | 80% |
+| both a `for` and a cursor | `gen-for` / `arrayidx` | 166% | 60% |
+| both a tail recursion by hand | `gen` / `arrayidx2` | 171% | 59% |
+| generated walks, of loops by hand | `gen-proof` / `arrayidx2` | 175% | 57% |
 
-With the loop the same on both sides the store takes 164% to 172% of the `Array`'s cycles. 127%
+With the loop the same on both sides the store takes 166% to 171% of the `Array`'s cycles. 126%
 is what a user of each sees, and part of it is that the library's walk spares its user a cost the
 `for` puts on the `Array`'s.
 
-And over `n`, the share of the other's cycles at each size, startup taken off, in the fifth
+And over `n`, the share of the other's cycles at each size, startup taken off, in the sixth
 round:
 
 | cycles less startup, takes of the other's | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| FlatStore, of `Array` `for` | 148% | 131% | 130% |
-| FlatStore, of `Std.HashMap` | 98% | 85% | 83% |
-| FlatStore with an own field, of `Array` `for` | 177% | 154% | 152% |
-| FlatStore with an own field, of `Std.HashMap` | 117% | 100% | 97% |
+| FlatStore, of `Array` `for` | 146% | 130% | 126% |
+| FlatStore, of `Std.HashMap` | 91% | 81% | 78% |
+| FlatStore with an own field, of `Array` `for` | 178% | 153% | 150% |
+| FlatStore with an own field, of `Std.HashMap` | 111% | 95% | 92% |
 
-The whole-process shares at n = 125000 are 120%, 99%, 132% and 109%: with 58% of the `Array`
-process being startup at that size, they mostly measure starting Lean, and the rise from 120% to
-127% between n = 125000 and 10⁶ that earlier revisions showed for the first row was the startup
+The whole-process shares at n = 125000 are 119%, 95%, 132% and 106%: with 59% of the `Array`
+process being startup at that size, they mostly measure starting Lean, and the rise from 119% to
+126% between n = 125000 and 10⁶ that earlier revisions showed for the first row was the startup
 thinning out. With it taken off the store gets relatively cheaper as `n` grows, against both.
 
 **Why these variants.** A user of `Array` or of `Std.HashMap` walks a list with a `for` and a
@@ -196,10 +214,10 @@ ratio that did so has been removed.
 
 **Writing a reading loop as a tail recursion takes the `for`'s cost out, for any of them.** A `for`
 keeps what its body mutates in one value; with a cursor beside an accumulator that value is a
-pair, allocated once per step. For the `Array` it is the distance between its two rows, 0.922 to
+pair, allocated once per step. For the `Array` it is the distance between its two rows, 0.909 to
 0.653·10⁹ cycles. FlatStore's generated walks keep the cursor out of the `for`'s state, which is
 why its row needs no second one: `gen`, with the walks replaced by a hand-written tail recursion,
-takes 96% of `gen-proof`'s cycles in this round and 93% to 96% in the four before. The hash map
+takes 98% of `gen-proof`'s cycles in this round and 93% to 96% in the five before. The hash map
 has no row with its loops rewritten; it would gain what the `Array` gains.
 
 **What the own-field row pays for is hanging an object on an owned list.** Its walk tests nothing
@@ -230,8 +248,9 @@ the head, allocates the edge with a run of writes that ends by putting the old h
 node's field. `pushOwnW_eq` says it equals an allocation, a `take` and a `put` or two, which is
 the push written out. `own-gen3` is the same benchmark with the push written as the three calls a
 user had before, `takeFirstEdge`, `newIntoFirstEdge` and `putNext`, each of which takes a table or
-a back-pointer memory out of its vector and puts it back; `own-gen` takes 82% of `own-gen3`'s
-cycles, 1.353 against 1.650·10⁹, and `own-gen3` 122% of `own-gen`'s.
+a back-pointer memory out of its vector and puts it back; `own-gen` takes 86% of `own-gen3`'s
+cycles, 1.323 against 1.534·10⁹, and `own-gen3` 116% of `own-gen`'s (82% and 122% the round
+before).
 
 What the six changes took off `own-gen`, in instructions over the whole process at n = 10⁶: 4.884·10⁹ with the three-pass allocation, 4.364 with the
 one-pass allocation, 4.152 with the own-word and back-pointer addresses computed in machine words
@@ -297,6 +316,324 @@ in `FlatStore/Schema/Syntax.lean`); a kind with no own field of its own then all
 `allocCW` with nothing to empty. What ownership buys is `put` and `take`, and a `free` that
 cannot leave an own field holding a dead object.
 
+## The churn workload
+
+`Bench/Churn.lean`. The ring frees nothing, so it cannot say what a program that deletes should
+be written on. This workload adds objects, deletes them, reuses their slots and reads through
+handles that have died, in phases that are each timed on their own.
+
+One kind of object, two `UInt32` fields, so an object is two words in the store. The driver
+holds two tables of handles: the first `n` it was given, which it keeps for good, and the live
+ones, from which it deletes by swapping the last into the hole, which is what makes the order of
+deletion random.
+
+| phase | what it does |
+|---|---|
+| `prep` | the driver alone: a permutation of `[0, n)` by Fisher-Yates, and the two tables |
+| `fill` | inserts `n` |
+| `read` | reads each of the `n` live handles once, in the permutation's order |
+| `delete` | deletes a random half, one at a time |
+| `stale` | probes each of the original `n` handles once, in the permutation's order: half are dead |
+| `refill` | inserts `n / 2`, each into a freed slot |
+| `mixed` | 16 rounds, each deleting `n / 32`, inserting `n / 32`, and making `n / 16` probes that read both fields and write one, half at a live handle and half at an original one |
+| `scan` | reads every live object through the driver's table of live handles |
+| `drop` | releases the whole structure |
+
+Why the phases are these:
+
+- **`prep` is not the structure's and is there to be subtracted.** `read` has to touch every
+  object once in an order that is not the order of allocation, which was the ring's order and is
+  the best case for any layout. A constant stride would do that and the prefetcher would follow
+  it, so the order is a permutation, and building it is kept out of the phases that use it. With
+  the driver subtracted `prep` is 0.01 to 0.19 ms for `churn-gen`, `churn-arena` and
+  `churn-tomb`, which is the check that the drivers are the same code, and 1.7 ms for
+  `churn-hashmap`, which makes its map with room for `n` there.
+- **`mixed` is sized like the phases before it**, `n / 2` deletions, `n / 2` insertions and `n`
+  probes over its 16 rounds, with the live set kept at `n` and about 3% of it turned over a
+  round. With `n` probes a round it would have been most of the run.
+- **A probe in `mixed` reads and writes**, so a setter is on the path and the checksum pins that
+  the write landed.
+
+Every contestant runs the same sequence, from one generator with a fixed seed. The checksum
+folds in every value read multiplied by its position among all the probes of the run, so reading
+the right objects in the wrong order changes it; the count of dead handles recognised; and the
+number of live objects at the end. `churn-gen`, `churn-hashmap`, `churn-arena` and `churn-tomb`
+print the same checksum at every `n`, and the script checks that on every run. `churn-null` reads
+no values and has a checksum of its own.
+
+**The contestants**, one variant and one process each:
+
+- **`churn-gen`** is the store `slot_schema` generates. `read` and `scan` use `get2`, one liveness
+  test for two fields; `stale` and `mixed` use `if h : alive s p then …` and the `U` accessors, one
+  test for two reads and a write.
+- **`churn-hashmap`** is `Std.HashMap Nat Rec` with an id counter, made with room for `n`. A
+  deletion is `erase`, and a stale id is a key the map does not hold, since an id is never used
+  twice. `read` and `scan` use `getD`. `stale` and `mixed` use `m[p]?`, which compiles to a call
+  that returns an `Option`, a heap cell on a hit; a record with a sentinel in it would spare
+  that, and is not what a user of the lookup writes.
+- **`churn-arena`** is a generational arena written by hand, the structure someone writes who
+  wants deletion, reuse and stale handles recognised without a library. A slot is one index into
+  four parallel arrays, `gens : Array Nat`, `links : Array Nat`, `keys : Array UInt32` and
+  `vals : Array UInt32`; the free list is threaded through `links`; a handle is the slot number
+  times 2³² plus the generation, in one `Nat`, as this library's handle is one `Nat`. Freeing a
+  slot bumps its generation, as Rust's `thunderdome` does. An element of each of those arrays is
+  a scalar and not a heap object (a `UInt32` in an `Array` is not boxed on a 64-bit machine; a
+  `UInt64` would be), so a slot is four words and an update is an array write. It has no case
+  for a slot whose generation runs out; the library retires such a slot and proves a retired
+  slot's handles stay dead. This is its second writing: see
+  [the arena was written twice](#the-arena-was-written-twice).
+- **`churn-tomb`** is `Array (Option Rec)`: a handle is an index, a deletion writes `none`, and
+  no slot is used twice. It recognises a stale handle without a generation. Its array grows with
+  the insertions ever made, `2n` entries here for a live set of `n`.
+- **`churn-null`** is the driver with every store operation removed: the generator, the two
+  tables, the swaps and the checksum arithmetic. It is subtracted from each phase of the others.
+  It is a lower bound on their drivers and not equal to them: it has no value to add up, so the
+  handle stands in for one, and nothing it probes is ever dead, so the branch on liveness is
+  missing.
+
+`arrayidx`, a plain `Array` under an index, is not a contestant: it cannot delete.
+
+**What each contestant allocates.** Calls to `lean_alloc_small_object_core` in each phase over
+`churn-null`'s, at n = 10⁵, counted exactly by callgrind, one `-p<k>` process per phase boundary
+(the table and how to read it are in the header of `Bench/Churn.lean`):
+
+| phase | operations | `churn-gen` | `churn-hashmap` | `churn-arena` | `churn-tomb` |
+|---|---|---|---|---|---|
+| `fill` | 10⁵ insertions | 3 | 200,001 | 5 | 200,001 |
+| `read` | 10⁵ reads | 0 | 0 | 0 | 1 |
+| `delete` | 5·10⁴ deletions | 1 | 2 | 2 | 2 |
+| `stale` | 10⁵ probes, half live | 2 | 50,003 | 3 | 3 |
+| `refill` | 5·10⁴ insertions into freed slots | 1 | 100,002 | 5 | 100,001 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,296 | 288,674 | 50,088 | 227,295 |
+| `scan` | 10⁵ reads | 0 | −1 | −1 | 1 |
+| `drop` | | −1 | −1 | 0 | 0 |
+
+Every row but `mixed` reads per operation: two cells for a hash-map insertion, one `Option` for
+a hash-map hit, an `Option` and a record for a tombstone insertion, and to within a handful a
+phase nothing anywhere else. The store and the arena allocate nothing to insert, delete, reuse
+or probe. **`mixed` does not compare across the columns**: `churn-null`'s `mixed` has no branch
+on liveness and no count of misses, so each contestant's loop carries a different state and
+allocates a different number of boxed `UInt64`s a round; the arena's 50,088 is one per pair of
+probes and none per store operation. Growing an array is not in the table, since a block that
+large does not come from the small-object allocator: over the whole workload at n = 10⁵ there
+are 55 such allocations for `churn-gen`, 24 for `churn-arena` and 19 for `churn-null`.
+
+### Time by phase
+
+`scripts/bench-cycles.sh --rounds 40 --variants "churn-gen churn-hashmap churn-arena churn-tomb
+churn-null"`: 40 processes per variant at each of three sizes, the order shuffled inside a round,
+the median. ms at n = 10⁶, each phase from the benchmark's own clock:
+
+| n = 10⁶, ms | `churn-gen` | `churn-hashmap` | `churn-arena` | `churn-tomb` | `churn-null` |
+|---|---|---|---|---|---|
+| `prep` | 16.34 | 18.00 | 16.52 | 16.39 | 16.33 |
+| `fill` | 33.12 | 25.31 | 26.56 | 19.30 | 6.44 |
+| `read` | 122.95 | 254.50 | 124.94 | 170.03 | 16.15 |
+| `delete` | 23.65 | 125.73 | 44.98 | 83.20 | 5.78 |
+| `stale` | 103.94 | 164.82 | 115.62 | 123.03 | 18.73 |
+| `refill` | 32.02 | 28.05 | 40.39 | 19.05 | 1.56 |
+| `mixed` | 241.40 | 433.86 | 256.80 | 285.48 | 27.53 |
+| `scan` | 61.91 | 150.06 | 58.19 | 97.51 | 13.55 |
+| `drop` | 2.68 | 104.31 | 3.13 | 54.69 | 1.35 |
+| the eight after `prep` | 621.66 | 1286.63 | 670.62 | 852.31 | 91.09 |
+| whole process, `task-clock` | 670.2 | 1338.4 | 718.5 | 907.0 | 136.9 |
+| whole process, cycles ×10⁹ | 2.849 | 5.713 | 3.062 | 3.868 | 0.574 |
+
+**The row of eight is the phases once each, and that weighting is this benchmark's.** The phases
+disagree about who is ahead, so no single figure stands for them; a reader has to weigh them by
+what their own program does.
+
+`churn-gen`'s time with `churn-null`'s taken off both sides, as a share of the other's, and in
+brackets the other's as a share of `churn-gen`'s:
+
+| `churn-gen`, of | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight |
+|---|---|---|---|---|---|---|---|---|---|
+| `churn-hashmap` | 141% (71%) | 45% (223%) | 15% (671%) | 58% (171%) | 115% (87%) | 53% (190%) | 35% (282%) | 1% | 44% (225%) |
+| `churn-arena` | 133% (75%) | 98% (102%) | 46% (219%) | 88% (114%) | 78% (127%) | 93% (107%) | 108% (92%) | 75% (134%) | 92% (109%) |
+| `churn-tomb` | 207% (48%) | 69% (144%) | 23% (433%) | 82% (122%) | 174% (57%) | 83% (121%) | 58% (174%) | 2% | 70% (143%) |
+
+`drop` with the driver off is 1.3 ms for the store and 1.8 for the arena, against 103.0 for the
+hash map and 53.3 for the tombstone array. Over the whole process, cycles with `churn-null`'s
+taken off, `churn-gen` takes 44% of `churn-hashmap`'s, 91% of `churn-arena`'s and 69% of
+`churn-tomb`'s, and they take 226%, 109% and 145% of its.
+
+**Against the arena the store is roughly level.** 92% of its time over the eight phases: less
+in `delete` (46%), `refill` (78%), `stale` (88%) and `mixed` (93%), the same in `read` (98%),
+more in `fill` (133%) and `scan` (108%). The two are one structure, flat arrays and a
+generation, one written by hand and one generated with its theorems.
+
+**One round.** These are 40 processes of one build. The ring's rows moved by about 5% between
+rounds with their code unchanged, so a churn share is good to no better than that, and nothing
+here says how much worse. A share of 92% or 98% is within that of 100%.
+
+### What the store loses, and what it lacks
+
+- **`fill`: 141% of the hash map's time, 133% of the arena's, 207% of the tombstone array's.**
+  All three were made with room for `n`. The store has no call that reserves, so each word of
+  each new slot is a write past the end of an array, which then grows (the growth path,
+  `Mem.putGrow`). The ring's `build` shows the same thing against the same kind of opponent.
+- **Peak memory.** `/usr/bin/time`, one run each at n = 10⁶, resident set at its peak: 94.2 MB
+  for `churn-null`, 143.7 for `churn-gen`, 159.7 for `churn-hashmap`, 149.5 for `churn-tomb`.
+  With the driver's taken off that is 50 MB for the store, 55 for the tombstone array and 65
+  for the hash map. `churn-arena` was 136.0, 42 with the driver's off, when it kept a record per
+  slot, and has not been measured since it became four arrays. The store's arrays grow by
+  doubling and can hold up to twice what is used; an array made with room for `n` holds what it
+  uses.
+- **`scan` is not the scan a slot map could have.** The library has no operation that visits
+  every live object of a kind, so `scan` follows the driver's table of live handles, which after
+  the churn is a random walk over the slots, for every contestant. A walk in slot order would be
+  one pass over two flat arrays.
+
+A way to reserve and a way to iterate are in [`TODO.md`](../../TODO.md). Neither is done.
+
+### Instructions by phase, and why they do not rank the contestants as time does
+
+`churn-X-p<k>` runs the first `k` phases of `X` and leaves the process without releasing
+anything; the difference between neighbours is the instructions of one phase. One run of each
+with `perf stat`, n = 10⁶, ×10⁶. The floor, a process that runs no phase, is 178.6. `churn-arena`
+is not in these tables: its chain was taken before it was rewritten and has not been taken
+again. Its whole process is in the paragraph after them.
+
+| instructions ×10⁶ | `prep` | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` |
+|---|---|---|---|---|---|---|---|---|---|
+| `churn-gen` | 232.3 | 438.4 | 311.7 | 184.2 | 303.1 | 169.0 | 831.8 | 303.6 | 36.0 |
+| `churn-hashmap` | 234.9 | 343.5 | 280.8 | 212.3 | 319.8 | 140.5 | 982.9 | 290.4 | 143.3 |
+| `churn-tomb` | 232.3 | 219.0 | 248.1 | 153.2 | 242.2 | 71.6 | 583.0 | 245.8 | 130.5 |
+| `churn-null` | 232.3 | 93.0 | 220.6 | 79.7 | 220.6 | 28.0 | 284.1 | 214.6 | 18.0 |
+
+**The driver is most of some of these.** In `read` it is 220.6 of `churn-gen`'s 311.7, 71%: its
+loops are `for`s whose `UInt64` state is allocated at every step. In time it is 16.2 ms of 123.0,
+13%. So an instruction figure means nothing until `churn-null`'s is taken off, and with it off:
+
+| instructions ×10⁶, driver off | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight |
+|---|---|---|---|---|---|---|---|---|---|
+| `churn-gen` | 345.4 | 91.0 | 104.5 | 82.5 | 141.0 | 547.7 | 89.0 | 18.0 | 1419.1 |
+| `churn-hashmap` | 250.5 | 60.2 | 132.6 | 99.2 | 112.5 | 698.7 | 75.7 | 125.3 | 1554.7 |
+| `churn-tomb` | 126.0 | 27.4 | 73.6 | 21.5 | 43.6 | 298.8 | 31.1 | 112.5 | 734.5 |
+
+| `churn-gen`'s instructions, of | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight |
+|---|---|---|---|---|---|---|---|---|---|
+| `churn-hashmap` | 138% (73%) | 151% (66%) | 79% (127%) | 83% (120%) | 125% (80%) | 78% (128%) | 118% (85%) | 14% (696%) | 91% (110%) |
+| `churn-tomb` | 274% (36%) | 332% (30%) | 142% (70%) | 383% (26%) | 323% (31%) | 183% (55%) | 286% (35%) | 16% (625%) | 193% (52%) |
+
+Over the whole process, median of the 40 processes with `churn-null`'s taken off, ×10⁹:
+`churn-tomb` 0.735, `churn-arena` 0.979, `churn-gen` 1.419, `churn-hashmap` 1.557. So `churn-gen`
+executes 145% of the arena's instructions, 193% of the tombstone array's and 91% of the hash
+map's, and they execute 69%, 52% and 110% of its.
+
+Set beside the table of times:
+
+- In `read` the store executes 151% of the hash map's instructions and takes 45% of its time;
+  332% of the tombstone array's and 69% of its time.
+- In `scan`, 118% and 286% of their instructions, and 35% and 58% of their time.
+- Over the whole process the store executes 145% of the arena's instructions and takes 91% of
+  its cycles; 193% of the tombstone array's and 69% of its cycles. The tombstone array executes
+  the fewest instructions of the four and is third in time.
+
+So instructions do not rank the four as time does. What can be said about why, without
+measuring more than was measured:
+
+- **Structure.** A live object of the store is two words in an array the store holds, and of
+  the arena it is four words in four arrays: both are flat, and neither allocates to delete or
+  to reuse. A live object of the hash map is a heap object of its own, reached through a pointer
+  in the container, and of the tombstone array it is two, the `Option` and the record.
+- **Order.** `read`, `stale`, `mixed` and `scan` visit objects in an order unrelated to the order
+  they were allocated in. The ring never did, and there this file withdrew the claim that the
+  store's layout showed in its instructions per cycle.
+- **One counter.** The script counts loads filled from DRAM
+  (`ls_refills_from_sys.ls_mabresp_lcl_dram`). Whole process, n = 10⁶, median of 40: 0.18·10⁶ for
+  `churn-null`, 7.27 for `churn-gen`, 9.44 for `churn-tomb`, 10.61 for `churn-arena`, 14.12 for
+  `churn-hashmap`. With the driver's off, the store has 51% of the hash map's, 77% of the
+  tombstone array's and 68% of the arena's, beside 44%, 69% and 91% of their cycles.
+
+For the hash map and the tombstone array the counter and the time move together and by similar
+amounts. For the arena they do not: it has about half again the store's fills from DRAM and
+takes about the same time. So that counter is not the account of the time, and nothing here
+takes apart the other ways the contestants differ, in allocation, in branches and in what they
+call.
+
+Instructions per object, from the three sizes: 2810.1 for `churn-gen` and 1391.0 for
+`churn-null`, the same on both stretches, so neither has a term that grows faster than `n`;
+2369.6 for `churn-arena` and 2124.9 for `churn-tomb`, straight as well; 2960 and then 3203 for
+`churn-hashmap`, which is not straight and is not growing like `n²` either.
+
+### Over `n`
+
+The eight phases with `churn-null`'s taken off, `churn-gen`'s time as a share of the other's,
+and in brackets the other's as a share of its:
+
+| the eight phases, driver off | n = 125000 | n = 10⁶ | n = 2·10⁶ |
+|---|---|---|---|
+| `churn-gen`, of `churn-hashmap` | 70% (143%) | 44% (225%) | 48% (206%) |
+| `churn-gen`, of `churn-arena` | 118% (85%) | 92% (109%) | 94% (106%) |
+| `churn-gen`, of `churn-tomb` | 105% (95%) | 70% (143%) | 72% (139%) |
+
+**At n = 125000 the picture is different.** The arena and the tombstone array are both ahead
+over the eight phases. The store's `read` takes 132% of the arena's time and 102% of the
+tombstone array's, where it takes 98% and 69% at 10⁶; its `scan` 128% and 111%; its `mixed` 119%
+and 114%. `delete` takes less than each of the others' at every size (51%, 84% and 63% of the
+hash map's, the arena's and the tombstone array's here; 33%, 74% and 46% at 2·10⁶), `drop` stays
+far below the hash map's and the tombstone array's, and `fill` stays behind. A phase at that
+size is 1 to 13 ms with a driver of 0.1 to 2.6 ms in it, so those shares are coarser than the
+ones at 10⁶. At 2·10⁶ the eight phases stand as at 10⁶.
+
+### The arena was written twice
+
+`churn-arena` first kept one record per slot, `Array Slot`, and updated a slot with
+`slots.modify i fun s => { s with … }`. That is the natural writing in Lean and it reads as an
+update in place. Counting allocations in a run showed it was not: over `churn-null`, the phase
+of 5·10⁴ deletions made 50,001 allocations and the phase of 5·10⁴ insertions into freed slots
+50,003, at n = 10⁵. Every deletion and every reuse allocated a record and released the old one.
+
+Why: `Array.modify` does write a placeholder into the array's cell before it calls the function
+it is given, so that the record has one reference left. But the compiler's reset/reuse pass
+places its test of the record's reference count as early as it can after the record's last
+read, and the write that empties the cell does not mention the record, so the test goes before
+it. At that point the array still holds the record and the test always reports it shared. The
+generated C has the branch that updates in place, and a first check that saw the branch there
+took the arena for correct; no run takes it. A probe file tried five writings: `modify`,
+reading the scalars out before `modify`, and emptying the cell by hand with `set!` all
+allocate; `Array.swapAt!` does not, because it hands the record over and empties the cell in
+one step. `Churn.Tomb.bump` was never affected, for a reason of its own: its function matches
+on the `Option` in two arms, which keeps the test after the write.
+
+Two repairs were measured, each the median of 7 processes at n = 10⁶ for the whole workload.
+Keeping `Array Slot` and using `swapAt!`: 928 ms. Four parallel arrays of scalars, no record at
+all: 686 ms, which is what `churn-arena` is now. Before either it was 1077 ms.
+
+What it did to the published shares, both from rounds of 40 processes with the driver's taken
+off: over the eight phases the store took about 56% of the first arena's time, and takes about
+92% of this one's. The first figure was the arena's allocation and not the store.
+
+It is worth knowing for anyone writing such a structure by hand in Lean: a record update inside
+`Array.modify` can allocate every time while looking in place, in the source and in the
+generated C, and the way to find out is to count allocations.
+
+### What this workload is not
+
+- **One kind, one size.** The store's size classes do nothing here.
+- **No object holds a handle to another.** In a program stale handles mostly come from objects
+  that refer to each other; here they come from the driver's table.
+- **The live set stays at `n`**, and **probes are uniform**. A program with a hot set keeps it in
+  cache under any of the four.
+- **`2n` insertions in all.** That is why the tombstone array, which never reuses a slot, does
+  well: it ends at `2n` entries. A program that runs long keeps every object it ever made in
+  that array, and nothing in these phases charges for it.
+- **`stale` and `drop` are the store's best cases by construction**, a compare of one word
+  against a failed lookup, and a few arrays against an object for every entry. **`fill` is its
+  worst.**
+- **A hash map is often not the alternative.** A cache with eviction is `mixed`, but it is looked
+  up by key, and a slot map does not do that; there the hash map is an index kept beside the
+  store.
+- **The owning schema is not in it**: with an own field `free` means something else, and that
+  is another workload.
+- **`drop` and the ring's `free` measure the release and nothing more.** `release`, the function
+  both hand the structure to, was checked for that: a probe that releases 3·10⁶ heap objects
+  executes the same instructions to within 1.2·10³ whether it uses `release`'s way or another,
+  and the `lean_mark_mt` a profile shows is 32,691,127 instructions at every `n` and in a process
+  that runs no workload, which is the runtime starting. The measurements are in `release`'s
+  docstring in `Bench/Bench.lean`.
+
 ## Variants
 
 `bench VARIANT N REPS` runs one variant in its own process. The published ones are above. The
@@ -333,8 +670,14 @@ probes, each with the axis along which it leaves a published row:
   per node, so every push finds the list empty; with `-0e` (`b-gen-0e`, `b-own-gen-0e`) only the
   nodes are allocated.
 
-And `model`, `hot-slotmap`, `hot-hand`, `hot-hashmap`, `churn-slotmap` (batched free and reuse),
-`words`. `build` is one function for every `gen` variant, so they differ in `bump` and `sum` only.
+- **`churn-gen`, `churn-hashmap`, `churn-arena`, `churn-tomb`, `churn-null`** are the contestants
+  of [the churn workload](#the-churn-workload), and `churn-X-p<k>` runs `X`'s first `k` phases and
+  leaves the process without releasing anything, for counting a phase's instructions by
+  difference.
+
+And `model`, `hot-slotmap`, `hot-hand`, `hot-hashmap`, `words`, and `churn-slotmap`, which frees
+64 slots in a row and takes them straight back, has no opponent and reads no stale handle; the
+churn workload replaces it, and it is kept so that old figures can be reproduced. `build` is one function for every `gen` variant, so they differ in `bump` and `sum` only.
 Run each variant in a separate process: one that runs after another in the same process reuses
 memory the first one mapped and is measured faster than it is.
 
@@ -371,7 +714,10 @@ those phases measure is `hand`'s loop and not a floor for anything. Earlier revi
 ./scripts/check-reuse.sh             # that a write still reuses the table's cell
 ./scripts/bench-cycles.sh            # cycles and instructions, 40 rounds, layout clusters split
 ./scripts/bench-cycles.sh --rounds 40 --variants "gen-proof own-gen hashmap arrayidx2 arrayidx"
-                                     # the five published rows; the last variant is the control
+                                     # the ring's five published rows; the last is the control
+./scripts/bench-cycles.sh --rounds 40 \
+    --variants "churn-gen churn-hashmap churn-arena churn-tomb churn-null"
+                                     # the churn's rows; the driver alone is the control
 ```
 
 ## Numbers (Lean v4.37.0-rc1)
@@ -415,7 +761,7 @@ round's and has every variant that ran in it.
 The `own-gen` and `own` columns were taken before the owning allocation became one pass, before
 the owning store's addresses became machine words, before the one-pass push and before the
 emptying of own fields became a straight line, and their `build` and `total` rows are too high by
-what those saved: over the whole process `own-gen` went from 4.884 to 3.765·10⁹ instructions at
+what those saved: over the whole process `own-gen` went from 4.884 to 3.690·10⁹ instructions at
 n = 10⁶ and `own`, which does not use the push or the generated emptying, from 6.159 to 5.384.
 Their `bump` and `sum` rows stand: none of those changed a walk.
 
@@ -462,47 +808,47 @@ The last column is the variant's cycles as a share of `gen-proof`'s, the publish
 
 | n = 10⁶ | ms | cycles 10⁹ | instr 10⁹ | IPC | cycles, of `gen-proof` |
 |---|---|---|---|---|---|
-| `gen-proof` | 279.6 | 1.172 | 3.352 | 2.86 | 100% |
-| `gen` | 268.2 | 1.124 | 3.049 | 2.71 | 96% |
-| `gen-proofmod` | 268.5 | 1.124 | 3.286 | 2.92 | 96% |
-| `gen-for` | 360.7 | 1.512 | 4.144 | 2.74 | 129% |
-| `own-gen` | 322.5 | 1.353 | 3.690 | 2.73 | 115% |
-| `own-gen3` | 392.7 | 1.650 | 4.014 | 2.43 | 141% |
-| `arrayidx` | 219.8 | 0.922 | 2.257 | 2.45 | 79% |
-| `arrayidx2` | 155.4 | 0.653 | 1.549 | 2.37 | 56% |
-| `hashmap` | 322.5 | 1.353 | 3.460 | 2.56 | 115% |
-| `hashmap-grow` | 395.2 | 1.659 | 4.098 | 2.47 | 142% |
-| `startup` | 29.4 | 0.124 | 0.178 | 1.44 | 11% |
+| `gen-proof` | 272.9 | 1.142 | 3.352 | 2.93 | 100% |
+| `gen` | 266.2 | 1.116 | 3.049 | 2.73 | 98% |
+| `gen-proofmod` | 265.6 | 1.110 | 3.286 | 2.96 | 97% |
+| `gen-for` | 361.0 | 1.511 | 4.144 | 2.74 | 132% |
+| `own-gen` | 315.8 | 1.323 | 3.690 | 2.79 | 116% |
+| `own-gen3` | 366.1 | 1.534 | 4.014 | 2.62 | 134% |
+| `arrayidx` | 216.9 | 0.909 | 2.257 | 2.48 | 80% |
+| `arrayidx2` | 155.6 | 0.653 | 1.549 | 2.37 | 57% |
+| `hashmap` | 330.6 | 1.385 | 3.460 | 2.50 | 121% |
+| `hashmap-grow` | 405.0 | 1.700 | 4.098 | 2.41 | 149% |
+| `startup` | 29.6 | 0.124 | 0.178 | 1.43 | 11% |
 
 - **Without the generated walks the store takes between a quarter and a third more cycles.**
-  `gen-for` is the same store walked with a cursor the user keeps, and it takes 129% of
-  `gen-proof`'s cycles (129%, 129% and 132% in the three rounds before) and 124% of its
+  `gen-for` is the same store walked with a cursor the user keeps, and it takes 132% of
+  `gen-proof`'s cycles (129%, 129%, 132% and 129% in the four rounds before) and 124% of its
   instructions. Two things differ:
   the pair a `for` allocates per step when a cursor sits beside the accumulator, and a liveness
   test per edge that the walk's proof makes unnecessary.
-- **Hand-optimizing the loops is worth another 4% to 7%.** `gen` takes 96% of `gen-proof`'s cycles
-  (95%, 95%, 96% and 93% in the four rounds before) on 91% of its instructions.
+- **Hand-optimizing the loops is worth another 2% to 7%.** `gen` takes 98% of `gen-proof`'s cycles
+  (95%, 95%, 96%, 93% and 96% in the five rounds before) on 91% of its instructions.
 - **`modifyLabel` saves instructions, and whether it saves cycles is not settled.** `gen-proofmod`
   executes 98% of `gen-proof`'s instructions. Of `gen-proof`'s cycles it took 102% in the first
   round (1.174 against 1.153), 97% in the second (1.100 against 1.134), 96% in the third (1.151
-  against 1.195), 97% in the fourth (1.146 against 1.187) and 96% in this one (1.124 against
-  1.172). A row moves by more than that between rounds, so the two are reported as level; four
-  rounds of five do lean one way.
-- **The one-pass push takes 82% of the three steps' cycles**, `own-gen` against `own-gen3`, on 92%
-  of their instructions.
+  against 1.195), 97% in the fourth (1.146 against 1.187), 96% in the fifth (1.124 against
+  1.172) and 97% in this one (1.110 against 1.142). A row moves by more than that between rounds,
+  so the two are reported as level; five rounds of six do lean one way.
+- **The one-pass push takes 86% of the three steps' cycles**, `own-gen` against `own-gen3`, on 92%
+  of their instructions; 82% the round before.
 - **Reserving takes the hash map to 82% of its cycles**, `hashmap` against `hashmap-grow`, on 84%
-  of the instructions. All of it is in `build`: 101.5 ms against 174.1, the other three phases
+  of the instructions. All of it is in `build`: 106.0 ms against 178.9, the other three phases
   within a millisecond.
-- **Same loops, `gen` against `arrayidx2`**: both walk by tail recursion, and `gen` takes 172% of
-  the array's cycles on 197% of its instructions. In the three rounds before it took 166%, 172%
-  and 168%, on the same instructions. With the startup taken off both it is 189% of the cycles on
-  209% of the instructions.
+- **Same loops, `gen` against `arrayidx2`**: both walk by tail recursion, and `gen` takes 171% of
+  the array's cycles on 197% of its instructions. In the four rounds before it took 166%, 172%,
+  168% and 172%, on the same instructions. With the startup taken off both it is 188% of the
+  cycles on 209% of the instructions.
 
 **An earlier round**, the one before the generated walks, has the four probes that were not run
 again. Its `arrayidx` was 0.932·10⁹ cycles, its `hashmap-grow` 1.688 and its `gen` 1.103, against
-0.922, 1.659 and 1.124 above, so the two rounds agree to within 2% on those; the rounds in
+0.909, 1.700 and 1.116 above, so the two rounds agree to within 3% on those; the rounds in
 between were up to 4% away from it, so read a figure from one round against a figure from another
-with that in mind. Its `own-gen` was 2.190 against 1.353 above, and that is not variation: the
+with that in mind. Its `own-gen` was 2.190 against 1.323 above, and that is not variation: the
 owning allocation, the owning store's addresses, the push, the emptying of own fields and the
 reuse of the table's cell all changed in between. `own` below was taken before those changes too.
 It executes 5.384·10⁹ instructions on today's code, where the table has 6.159; its cycles have
@@ -524,9 +870,9 @@ wrapping costs.
 **A whole-process ratio is a curve in `n`, and most of the curve is the startup.** The published
 rows' curves are in the table under [The published rows](#the-published-rows). For the two that
 walk by tail recursion, `gen` against `arrayidx2`, in this round: over the whole process `gen`
-takes 136% of the array's cycles at n = 125000, 172% at 10⁶ and 181% at 2·10⁶, on 154%, 197% and
-203% of its instructions. With the startup taken off both sides the cycles are 213%, 189% and
-191%, and the instructions 209% at all three. So the rise with `n` in the whole-process figures
+takes 135% of the array's cycles at n = 125000, 171% at 10⁶ and 179% at 2·10⁶, on 154%, 197% and
+203% of its instructions. With the startup taken off both sides the cycles are 211%, 188% and
+189%, and the instructions 209% at all three. So the rise with `n` in the whole-process figures
 is the fixed startup thinning out, which it does faster for the cheaper process. Earlier
 revisions of this file put that rise down to the store's working set leaving the L3 cache
 sooner; with the startup off there is no rise to explain, and that explanation is withdrawn.
@@ -537,10 +883,11 @@ Instructions are linear in `n` and a per-object slope is exact: 3174.4 for `gen-
 `hashmap-grow`. A slope has no startup in it. **Cycles need not be linear**, so no per-object
 cycle figure is quoted. In the earlier round `gen` cost about 964 cycles per object between
 n = 125000 and 10⁶ and about 1178 between 10⁶ and 2·10⁶, 22% apart, while `arrayidx2` stayed
-within 3%. In the second of the five rounds above `gen` cost 954 per object on both stretches and
+within 3%. In the second of the six rounds above `gen` cost 954 per object on both stretches and
 `arrayidx2` 534 and 500; in the third, 1021 and 1007 for `gen` and 547 and 515 for `arrayidx2`;
-in the fourth, 977 and 966 and 540 and 516; in the fifth, 1001 and 988 and 538 and 514. So `gen`
-has been straight in the last four rounds and its level has moved by up to 7% between them.
+in the fourth, 977 and 966 and 540 and 516; in the fifth, 1001 and 988 and 538 and 514; in the
+sixth, 993 and 971 and 538 and 511. So `gen` has been straight in the last five rounds and its
+level has moved by up to 7% between them.
 
 🔴 **`gen`'s cycle count is bimodal, and ASLR decides which mode a process gets.** About one process
 in three — 15% of the runs at n = 2·10⁶ in the earlier round, more on the other CCX — lands in a code
@@ -550,10 +897,10 @@ The mode is a property of the process, so repetitions inside one process are one
 `arrayidx2` is not bimodal. One consequence: a minimum over runs reports the cost of the luckiest
 layout and hides any change that only shifts how often the slow mode happens. Taking the median
 of the fast cluster, as the script does, leaves the slow mode out of the figure, which favours a
-variant that has one; the script prints how many runs each cluster had, and in the five rounds
+variant that has one; the script prints how many runs each cluster had, and in the six rounds
 above none had any in the slow one.
 
-What those five rounds show instead is the plain store's cycles moving by 5% to 6% from one
+What those six rounds show instead is the plain store's cycles moving by 5% to 6% from one
 build of the benchmark to the next with its instructions unchanged (the table under
 [The published rows](#the-published-rows)). That would be the same sensitivity to layout, seen
 between binaries rather than between processes, if layout is the cause there, and that has not
@@ -562,20 +909,20 @@ been checked.
 ### Time by phase (Ryzen 7 3700X, one core)
 
 The benchmark reads a clock around each phase and prints the four times; the script takes the
-median over the same 40 processes the cycles come from. ms at n = 10⁶, fifth round:
+median over the same 40 processes the cycles come from. ms at n = 10⁶, sixth round:
 
 | | `build` | `bump` | `sum` | `free` | the four |
 |---|---|---|---|---|---|
-| `gen-proof` | 146.8 | 59.8 | 37.8 | 5.4 | 249.7 |
-| `gen` | 146.9 | 54.2 | 32.2 | 5.3 | 238.6 |
-| `gen-proofmod` | 146.8 | 49.0 | 37.8 | 5.4 | 239.0 |
-| `gen-for` | 147.7 | 86.8 | 90.2 | 5.4 | 330.1 |
-| `own-gen` | 200.0 | 51.0 | 35.9 | 6.2 | 293.1 |
-| `own-gen3` | 269.4 | 51.4 | 36.5 | 6.3 | 363.6 |
-| `arrayidx` | 58.2 | 45.2 | 53.0 | 33.5 | 190.0 |
-| `arrayidx2` | 58.5 | 29.1 | 12.5 | 25.5 | 125.7 |
-| `hashmap` | 101.5 | 58.2 | 57.5 | 75.9 | 293.1 |
-| `hashmap-grow` | 174.1 | 58.0 | 57.2 | 76.1 | 365.4 |
+| `gen-proof` | 142.85 | 57.20 | 36.50 | 5.40 | 241.95 |
+| `gen` | 143.15 | 55.40 | 32.40 | 5.30 | 236.25 |
+| `gen-proofmod` | 143.50 | 49.50 | 36.40 | 5.30 | 234.70 |
+| `gen-for` | 143.15 | 95.95 | 86.65 | 5.30 | 331.05 |
+| `own-gen` | 193.80 | 52.90 | 33.50 | 6.20 | 286.40 |
+| `own-gen3` | 243.35 | 53.25 | 33.60 | 6.20 | 336.40 |
+| `arrayidx` | 57.35 | 47.35 | 48.40 | 33.75 | 186.85 |
+| `arrayidx2` | 57.65 | 29.80 | 12.60 | 25.45 | 125.50 |
+| `hashmap` | 105.95 | 59.10 | 59.45 | 75.95 | 300.45 |
+| `hashmap-grow` | 178.85 | 59.10 | 59.80 | 76.80 | 374.55 |
 
 These are wall-clock times inside a process pinned to a core, not counters, and a phase is
 counted from its own clock reads, so `free` is the release of the structure and nothing else.
@@ -584,32 +931,32 @@ processes, whose `sum` column also held the release (see the warning under
 [The published rows](#the-published-rows)). `hand`, `slotmap`, `direct` and `own` have not been
 timed by phase since.
 
-- **`build`: the store takes 251% of the `Array`'s time**, 146.8 ms against 58.2 to 58.5, and
+- **`build`: the store takes 249% of the `Array`'s time**, 142.9 ms against 57.4 to 57.7, and
   `build` is a `for` over a range in both and the same function for every `gen` variant. An
   allocation writes a header word and takes a slot off a free list, which is what buys freeing and
   a dead handle staying dead; `arrayidx` pushes a record into an array it made with room, and can
   do neither. The store cannot reserve, so its arrays grow as `build` goes. Against the hash map
-  that reserves the store takes 145%, and against the one that grows 84%.
-- **`bump`, same loops: `gen` takes 186% of `arrayidx2`'s time**, 54.2 ms against 29.1, on 0.65
+  that reserves the store takes 135%, and against the one that grows 80%.
+- **`bump`, same loops: `gen` takes 186% of `arrayidx2`'s time**, 55.4 ms against 29.8, on 0.65
   against 0.39·10⁹ instructions. Per edge walked (2·10⁶ of them, callgrind): the
   store's loop is 290 instructions, of which 79 are five out-of-line bounds-checked reads — a
   header and two fields of the edge, a header and the label of the node — 26 are `clearTab` taking
   the table out of the vector, and 185 are inline: the guard, two liveness compares, the address
   arithmetic, decoding tagged words, the write, and putting the table back. The array's loop is
   176, of which 71 are allocating a new node record and freeing the old one, once per edge.
-  `gen-proof`, with `label` and `setLabel` where `gen` has `modifyLabel`, takes 59.8 ms, and
-  `gen-proofmod` 49.0.
-- **`sum`, same loops: `gen` takes 258% of `arrayidx2`'s time**, 32.2 ms against 12.5, on 0.44
+  `gen-proof`, with `label` and `setLabel` where `gen` has `modifyLabel`, takes 57.2 ms, and
+  `gen-proofmod` 49.5.
+- **`sum`, same loops: `gen` takes 257% of `arrayidx2`'s time**, 32.4 ms against 12.6, on 0.44
   against 0.13·10⁹ instructions. Against `arrayidx`, whose `for` allocates a pair per step, `gen`
-  takes 61% and `gen-proof` 71%; `gen-for`, the store with that same `for`, takes 170% of
+  takes 67% and `gen-proof` 75%; `gen-for`, the store with that same `for`, takes 179% of
   `arrayidx`'s `sum`.
 - **`free`: the store takes 16% to 21% of the `Array`'s time and 7% of the hash map's.** 5.3 to
-  6.3 ms for every store variant, 25.5 and 33.5 for the two `Array` variants, 76 for the hash
+  6.2 ms for every store variant, 25.5 and 33.8 for the two `Array` variants, 76 for the hash
   map. The store is a few arrays of words and is released as that many objects; the others
   release a record per node and per edge.
-- **Same loops, three phases: `gen` takes 233% of `arrayidx2`'s time and 242% of its
-  instructions**, 233.3 ms against 100.1 for `build`, `bump` and `sum`, and 2.81 against
-  1.16·10⁹. With `free` it is 190%, 238.6 against 125.7. That is the price of the guarantees with
+- **Same loops, three phases: `gen` takes 231% of `arrayidx2`'s time and 242% of its
+  instructions**, 231.0 ms against 100.1 for `build`, `bump` and `sum`, and 2.81 against
+  1.16·10⁹. With `free` it is 188%, 236.3 against 125.5. That is the price of the guarantees with
   the loop taken out of it: freeing, a generation that makes a stale handle read as dead, size
   classes, and a theorem per operation. What a user sees is the published rows, where each side's
   loop is the one its user writes.
@@ -631,8 +978,10 @@ The counters do not show that. In this workload objects are visited in the order
 allocated, so the array's records are laid out nearly in order too, and a single run counted
 more DRAM refills for the store than for the array, 0.53·10⁶ for `gen-proof` against 0.22·10⁶ for
 `arrayidx2`. The two execute different mixes of instructions, and that is as much as the
-difference in instructions per cycle says. Whether the layout pays under an access order that is
-not the allocation order is not measured; a workload for it is in [`TODO.md`](../../TODO.md).
+difference in instructions per cycle says. In the sixth round, median of 40 processes, the same
+counter read 0.47·10⁶ for `gen-proof`, 0.20·10⁶ for `arrayidx2`, 0.55·10⁶ for `arrayidx` and
+1.08·10⁶ for `hashmap`. An access order that is not the allocation order is what
+[the churn workload](#the-churn-workload) has, and its counts are there.
 
 ### What the instructions show
 

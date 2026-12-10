@@ -82,19 +82,42 @@
 
 ## Layout and benchmarks
 
-- **Workloads that use what a slot map is for.** The one published workload, the ring, frees
-  nothing while it runs, so it prices the guarantees for a program that does not call on them. In
-  order of what they would tell a reader:
-  1. **Churn with deletion, and reads through stale handles.** Free and allocate in random order
-     for many rounds, look up a set of handles some of which have died, then walk what is left.
-     Against `Std.HashMap` with `erase`, and against an `Array` with a free list and a generation
-     written by hand. `churn-slotmap` is not it: it has no baseline, frees 64 in a row and takes
-     them back in the same order, and reads no stale handle.
-  2. **A hot loop under an access order that is not the allocation order**, at sizes on both
-     sides of a cache boundary. The `hot-*` variants are not it as they stand: `hot-slotmap` uses
-     the generic API, there is no `hot-arrayidx` and no generated store, and their loops are
-     `for`s with a cursor.
-  3. **Build once, walk `K` times**, the ring with a parameter, for the programs that read far
+- **Reserving a store's capacity.** Shown by the churn workload and by the ring's `build`, and
+  deferred by the owner for this round. A store starts empty and every word of a slot never used
+  before is a write past the end of an array (the growth path, `Mem.putGrow`), while the hash
+  map, the arena and the arrays it is measured against are made with room for `n`. It is why
+  `fill` is the churn's one phase the store loses to all three, 133% to 207% of the others' time,
+  and it bears on peak memory, 50 MB there with the driver's taken off: arrays that grow by
+  doubling hold up to twice what is used. The entry on reserving above is what was
+  tried inside `Mem` and did not pay; this one is the call a user would make.
+- **Visiting every live object of a kind.** Also shown by the churn workload and also deferred.
+  There is no such operation, in the generated API or below it, so the churn's `scan` goes
+  through the driver's table of handles, a random walk over the slots after the churn. A walk in
+  slot order is one pass over two flat arrays and is what a slot map's user expects to have.
+- **What the churn workload leaves out.** It is published, with a hash map, a generational arena
+  written by hand and an array of tombstones against it (`docs/slotmap/benchmarks.md`). Not in
+  it:
+  1. **The arena's per-phase instructions and its peak memory, taken again.** The arena was
+     rewritten after both were measured: its first writing, a record per slot updated through
+     `Array.modify`, allocated on every deletion and every reuse, which counting allocations
+     showed, and it is now four arrays of scalars (`docs/slotmap/benchmarks.md`, "The arena was
+     written twice"). Its times, cycles and whole-process instructions are from a round after
+     the rewrite; the `-p<k>` chain and `/usr/bin/time` are not.
+  2. **Objects that hold handles to each other**, more than one kind and size, a live set that
+     grows and shrinks, and probes with a hot set.
+  3. **A run long enough to charge the tombstone array** for never reusing a slot: the workload
+     makes `2n` insertions, so that array ends at `2n` entries.
+  4. **An owning schema**: build a tree or a chain, drop a root, and see what its children cost.
+  5. **The driver's loops as tail recursions.** They are `for`s whose `UInt64` state is
+     allocated at every step, which makes the driver 71% of the store's instructions in `read`.
+  6. **More than one round**, so that a churn percentage has a spread.
+- **Other workloads.** In order of what they would tell a reader:
+  1. **A hot loop under an access order that is not the allocation order**, at sizes on both
+     sides of a cache boundary, with the ring's opponents. The churn's `read` is this for the
+     structures that can delete; the `hot-*` variants are not it as they stand: `hot-slotmap`
+     uses the generic API, there is no `hot-arrayidx` and no generated store, and their loops
+     are `for`s with a cursor.
+  2. **Build once, walk `K` times**, the ring with a parameter, for the programs that read far
      more than they allocate.
 - **A baseline that is a structure of arrays.** `arrayidx` is an array of records, which is what
   one writes first. A user after speed would keep an `Array` per field; that is the flat layout
@@ -103,6 +126,6 @@
   start is spread over two.
 - **A checksum that depends on position.** The ring's checksum is the same for any graph with
   the same in-degrees, so a ring wired wrongly would pass.
-- **Rounds on one binary.** The spread of the published percentage, 122% to 130%, is over five
-  binaries. Repeating a round on an unchanged binary would say how much of it is the binary.
+- **Rounds on one binary.** The spread of the ring's published percentage, 122% to 130%, is over
+  six binaries. Repeating a round on an unchanged binary would say how much of it is the binary.
 - **Lean 4.37.0.** Move `lean-toolchain` from `v4.37.0-rc1` to the release when it is out.

@@ -15,21 +15,41 @@ memory changes it in place rather than copying it.
 On this memory FlatStore implements:
 
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
-  `slotmap`: create, read, write and free objects, with a theorem for every operation. One
-  benchmark is published so far, and it frees nothing: it builds a graph of 10⁶ nodes, writes along
-  every edge, reads along every edge and drops the whole structure. So it prices what the store's
-  guarantees cost a program that does not use them, and does not say which to reach for when
-  objects are deleted. On it, each library written the way its user would write it and the
-  process's startup taken off, FlatStore takes about **131% of the cycles** of records in an
-  `Array` under an index walked with `for` loops, and about **198%** of the same `Array` code with
+  `slotmap`: create, read, write and free objects, with a theorem for every operation. Two
+  benchmarks are published, and they answer different questions.
+
+  **The ring** builds a graph of 10⁶ nodes, writes along every edge, reads along every edge and
+  drops the whole structure, and frees nothing on the way. It prices what the store's guarantees
+  cost a program that does not use them. Each library written the way its user would write it and
+  the process's startup taken off, FlatStore takes about **130% of the cycles** of records in an
+  `Array` under an index walked with `for` loops, and about **193%** of the same `Array` code with
   its loops optimized by hand; neither `Array` version can free an object or tell a stale index
-  from a live one. It takes about **85% of the cycles** of a `Std.HashMap` that reserves its
-  capacity. Seen from the other side, the two `Array` versions take 76% and 50% of FlatStore's
-  cycles and the hash map 117%. A schema with a field that owns what it points at is level with
-  the hash map. Most of FlatStore's time is building the graph, 2.5 times the `Array`'s, and
-  dropping it is where it is cheapest, about 5 ms against the `Array`'s 34 and the hash map's 76.
-  A figure here moves by a few points from one round of measurement to the next. The tables, each
-  phase on its own, what each row is and how it was measured are in
+  from a live one. It takes about **81% of the cycles** of a `Std.HashMap` that reserves its
+  capacity. Seen from the other side, the two `Array` versions take 77% and 52% of FlatStore's
+  cycles and the hash map 124%. A schema with a field that owns what it points at is roughly
+  level with the hash map. Most of FlatStore's time is building the graph, 2.5 times the
+  `Array`'s, and dropping it is where it is cheapest, about 5 ms against the `Array`'s 34 and the
+  hash map's 76.
+
+  **The churn** inserts 10⁶ objects, reads them in random order, deletes half, probes handles of
+  which half have died, reuses the freed slots, and then mixes all of that, each phase timed on
+  its own. It prices a program that does use the guarantees, against a `Std.HashMap`, an array of
+  tombstones and a generational arena written by hand. With the driver's own time taken off,
+  over its eight phases added up FlatStore takes about **44% of the hash map's time** and about
+  **70% of the tombstone array's**, which take 225% and 143% of its; in the mixed phase, 53% and
+  83% of theirs, which take 190% and 121% of its; deleting, 15% and 23%, which take 671% and
+  433%. Against the arena it is roughly level: about **92% of its time** over the eight phases,
+  which takes 109% of FlatStore's, less when deleting and more when filling and scanning. The
+  two are the same structure, flat arrays and a generation; what the library offers beside that
+  speed is a theorem for every operation. Filling is the phase FlatStore loses to all three:
+  141% of the hash map's time, 133% of the arena's and 207% of the tombstone array's, which take
+  71%, 75% and 48% of its. All three were made with room for their entries and FlatStore has no
+  way to reserve. The phases do not add up to one figure a reader can use; how they weigh is the
+  reader's program's business.
+
+  A ring figure moves by a few points from one round of measurement to the next, and the churn
+  has been measured in one round. The tables, each phase on its own, what each row is, what each
+  workload leaves out and how it was measured are in
   [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it
