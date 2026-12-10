@@ -63,6 +63,9 @@
 #   # Anything else is named: a probe, at the one size its row is published at.
 #   scripts/bench-cycles.sh --ns 1000000 --variants "gen-for gen-proof"
 #   scripts/bench-cycles.sh --rounds 10 --variants "gen hand"
+#   # The last table is in the docs' terms, against `gen-proof` or `churn-gen` if the run has one;
+#   # `--base` names another.
+#   scripts/bench-cycles.sh --ns 1000000 --variants "gen-proof-grow gen-proof" --base gen-proof
 #   # Check that an unsupported event is skipped rather than fatal:
 #   scripts/bench-cycles.sh --rounds 1 --ns 125000 --dram-event no_such_event:u
 set -uo pipefail
@@ -81,6 +84,10 @@ OUT=""
 DRAM_EVENT=ls_refills_from_sys.ls_mabresp_lcl_dram:u
 # The variant that measures the per-process floor; one unit of it per round, per binary.
 STARTUP_VARIANT=startup
+# The row the docs' table is in percent of, `auto` being whichever of the two published FlatStore
+# rows the run has, and the churn's driver, whose phases every churn row also spends.
+BASE=auto
+DRIVER_VARIANT=churn-null
 
 ARGS=("$@")
 while [ $# -gt 0 ]; do
@@ -92,6 +99,7 @@ while [ $# -gt 0 ]; do
     --cpu)         CPU=$2; shift 2 ;;
     --out)         OUT=$2; shift 2 ;;
     --dram-event)  DRAM_EVENT=$2; shift 2 ;;
+    --base)        BASE=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -240,7 +248,7 @@ printf '\n' >&2
 rm -f "$tmp" "$sout"
 echo "raw: $OUT" >&2
 
-python3 - "$OUT" "$VARIANTS" "$STARTUP_VARIANT" <<'PY'
+python3 - "$OUT" "$VARIANTS" "$STARTUP_VARIANT" "$BASE" "$DRIVER_VARIANT" <<'PY'
 import csv, sys, statistics as st, random, collections, itertools
 startup_variant=sys.argv[3]
 rows=list(csv.DictReader(open(sys.argv[1])))
@@ -403,4 +411,51 @@ if len(bins) == 2:
         verdict='no difference' if lo<0<hi else ('faster' if hi<0 else 'slower')
         print(f"  {v:{vw}} {a0:>13,.0f} -> {b0:>13,.0f} cyc   "
               f"{100*(b0/a0-1):>+6.2f}%  [{lo:+.2f}%, {hi:+.2f}%]  {verdict}")
+
+# The table `docs/slotmap/benchmarks.md` prints: every row in percent of one FlatStore row, at each
+# n. A phase is the fast cluster's median time; when the run has the churn's driver, its time is
+# taken off both sides first, since it is the same loop for every contestant. `phases` adds up
+# every phase but `prep`, which builds the driver's own arrays: for the churn that is the docs'
+# "eight phases". `whole` is the process's cycles with the startup median taken off both sides.
+base=sys.argv[4]; driver=sys.argv[5]
+if base == 'auto':
+    base=next((v for v in ('gen-proof','churn-gen') if v in vars_), '')
+if base and base in vars_:
+    sub=driver if driver in vars_ and driver != base else None
+    shown=[v for v in vars_ if v not in (base, sub)]
+    print(f"\nin percent of `{base}`, as the docs print it"
+          + (f"; phases with `{sub}`'s time taken off" if sub else "")
+          + "; whole with startup taken off")
+    def phase_med(b, v, n):
+        f,_=cluster(cells[(b,v,n)])
+        cols=[dict(phase_pairs(x)) for x in f if x['phases']]
+        names=[nm for nm,_ in phase_pairs(f[0])] if f and f[0]['phases'] else []
+        return {nm: st.median(float(d[nm]) for d in cols if nm in d) for nm in names}
+    for b in bins:
+        f=floor.get(b)
+        for n in sorted({k[2] for k in cells if k[0]==b}):
+            if (b,base,n) not in fast: continue
+            bp=phase_med(b,base,n)
+            dp=phase_med(b,sub,n) if sub and (b,sub,n) in cells else {}
+            names=[nm for nm in bp if nm != 'prep']
+            def net(p, nm): return p[nm]-dp.get(nm, 0.0)
+            phdr=(f"\n  {b.split('/')[-1]+' n='+str(n):30} "
+                  + ' '.join(f'{nm:>7}' for nm in names) + f" {'phases':>7} {'whole':>7}")
+            print(phdr); print('  '+'-'*(len(phdr)-3))
+            for v in shown:
+                if (b,v,n) not in fast: continue
+                vp=phase_med(b,v,n)
+                if [nm for nm in vp if nm != 'prep'] != names: continue
+                pct=[]
+                for nm in names:
+                    d=net(bp,nm)
+                    pct.append(f"{100*net(vp,nm)/d:>6.0f}%" if d > 0 else f"{'—':>7}")
+                tb=sum(net(bp,nm) for nm in names); tv=sum(net(vp,nm) for nm in names)
+                pct.append(f"{100*tv/tb:>6.0f}%" if tb > 0 else f"{'—':>7}")
+                if f:
+                    w=(fast[(b,v,n)]-f['cyc'])/(fast[(b,base,n)]-f['cyc'])
+                    pct.append(f"{100*w:>6.0f}%")
+                else:
+                    pct.append(f"{'—':>7}")
+                print(f"  {v:30} " + ' '.join(pct))
 PY

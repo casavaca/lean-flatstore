@@ -250,7 +250,8 @@ probes are a second run at n = 10⁶, with the rows they are compared with measu
 
 ```
 lake build
-# the ring's rows, then the churn's: every published row, and nothing else
+# the ring's rows, then the churn's: every published row, and nothing else; each run's
+# last table is this page's table, in percent of the FlatStore row
 scripts/bench-cycles.sh
 # a probe, at the one size its row is published at, against the row it is compared with
 scripts/bench-cycles.sh --ns 1000000 --variants "gen-for gen-proof"
