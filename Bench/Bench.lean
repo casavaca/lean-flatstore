@@ -192,7 +192,29 @@ that walks the store and the node array runs *inside* this call. A version that 
 arguments was compiled to a call with no arguments at all, and then the whole release happened
 right after the last read of each value, which put it inside the `sum` phase: the `free` column
 read 0.0 and `sum` carried the cost of freeing about 3n objects. The two extra allocations here are
-once per run, not per object. -/
+once per run, not per object.
+
+Keep the structure on the `mkRef` side and the scalar on the `set` side. `IO.mkRef` is `ST.mkRef`
+is the `lean_st_mk_ref` extern, which stores what it is handed and marks nothing, while the
+`lean_st_ref_swap` that `IO.Ref.set` compiles to does call `lean_mark_mt` on the value it stores --
+a recursive walk of that value's whole object graph -- and what `set` is handed here is `none`. A
+reference created empty and then filled with the structure is the spelling to stay away from: it
+would risk putting a walk of the live set, which has nothing to do with freeing, inside the `free`
+and `drop` columns.
+
+Measured, because `perf report` on a `bench` run reads otherwise -- `lean_mark_mt` is 1.1% of
+`churn-gen` and 1.5% of `arrayidx`, which looks like the whole of their teardown:
+
+* under callgrind `lean_mark_mt` is 32,691,127 instructions in `churn-gen` at n = 10⁵, the same
+  32,691,127 at n = 3·10⁵, and the same number again in `startup`, which runs no workload. It is
+  the module initialization marking what it initializes, reached from `lean_st_ref_put`, and it is
+  that same constant whatever this function does.
+* a standalone probe that builds a 10⁶-node graph of 3·10⁶ heap objects and then releases it runs
+  546.028e6 instructions whether it hands both values to a `release` shaped like this one, to one
+  that pushes each into a one-element array instead, or to one that ignores them and so has them
+  freed before the call -- equal to within 1.2e3. This shape costs nothing per object.
+* the `drop` phase of `churn-gen` at n = 10⁶ is 36.0e6 instructions, `churn-gen-p9` minus `-p8`,
+  and that is the `lean_dec` and nothing else. -/
 @[noinline] def release {α β : Type} (a : α) (b : β) : IO Unit := do
   let r ← IO.mkRef (some (a, b))
   r.set none
