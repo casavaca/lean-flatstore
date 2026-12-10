@@ -51,6 +51,11 @@ difference: `b-gen` and `b-own-gen` build the whole ring; `-1e` hangs one edge p
 push finds the list empty; `-0e` only allocates the nodes. `b-own-gen3` and `b-own-gen3-1e` are the
 same for the three-step push.
 
+`startup` does nothing between its clock readings and reports a checksum of 0, so a process that
+runs it counts the Lean runtime's start and teardown and no workload. `scripts/bench-cycles.sh`
+runs it once a round and subtracts it, because that fixed cost is the same at every `n` and pushes
+every ratio towards 1.
+
 Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
 `churn-slotmap`. Memory layer alone: `words`.
 -/
@@ -416,6 +421,11 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     release s ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t1, t1, t4], 0)
+  | "startup" =>
+    -- Nothing at all, so that a process running this one counts the Lean runtime's start and
+    -- teardown and no workload. Its checksum is 0, which keeps it out of the checksum comparison.
+    let t1 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t1], 0)
   | _ => return none
 
 def single (variant : String) : Option (Nat → UInt64) :=

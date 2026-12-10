@@ -28,6 +28,17 @@
 # cycles are reported at each `n`, and so is the ratio against the control. A cycle slope would
 # read as precision that is not there.
 #
+# Every process pays for starting the Lean runtime before it reaches the workload: about 0.178e9
+# instructions and 0.12e9 cycles, the same at every `n`, which pushes every ratio towards 1. So
+# each round also runs the `startup` variant, which does nothing between its clock readings, and
+# the summary gives each variant twice: as the whole process, and with that median subtracted.
+# Subtract it before quoting a ratio; the whole-process figure is the one to compare against
+# `check-reuse.sh` and against anything measured with `perf stat` by hand.
+#
+# Each run's checksum is read back and compared: every variant that builds the ring has to arrive
+# at the same number at the same `n`, in every round. A variant that reports 0 built no ring --
+# the `b-*` build-only variants and `startup` -- and is left out of the comparison.
+#
 # The sibling thread has to be idle, which is what the check below is for. On this machine `cpu2`'s
 # sibling is `cpu10`; `--cpu 6` is on the other CCX, whose pair was free when these were taken.
 #
@@ -35,6 +46,12 @@
 #   scripts/bench-cycles.sh                                   # 40 rounds, gen vs arrayidx2
 #   scripts/bench-cycles.sh --rounds 10 --variants "gen hand"
 #   scripts/bench-cycles.sh --bins "a.bin b.bin"              # A/B two binaries, bootstrapped
+#   # The five published rows, at the three published sizes. The control is the last variant, so
+#   # `arrayidx` goes last and every ratio is against it:
+#   scripts/bench-cycles.sh --rounds 40 \
+#     --variants "gen-proof own-gen hashmap arrayidx2 arrayidx"
+#   # Check that an unsupported event is skipped rather than fatal:
+#   scripts/bench-cycles.sh --rounds 1 --ns 125000 --dram-event no_such_event:u
 set -uo pipefail
 
 ROUNDS=40
@@ -43,19 +60,21 @@ NS="125000 1000000 2000000"
 BINS=".lake/build/bin/bench"
 CPU=2
 OUT=""
-EVENTS=instructions:u,cycles:u,cycles:k,stalled-cycles-frontend:u
-EVENTS=$EVENTS,ls_refills_from_sys.ls_mabresp_lcl_dram:u
-# Wall time on the CPU, a software event: it takes no counter, so the others stay unmultiplexed.
-EVENTS=$EVENTS,task-clock
+# Local-DRAM refills, an AMD-only event: present on Zen, absent everywhere else, and the one event
+# here that is worth running without. `--dram-event` names it so that the skip path is testable.
+DRAM_EVENT=ls_refills_from_sys.ls_mabresp_lcl_dram:u
+# The variant that measures the per-process floor; one unit of it per round, per binary.
+STARTUP_VARIANT=startup
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rounds)   ROUNDS=$2; shift 2 ;;
-    --variants) VARIANTS=$2; shift 2 ;;
-    --ns)       NS=$2; shift 2 ;;
-    --bins)     BINS=$2; shift 2 ;;
-    --cpu)      CPU=$2; shift 2 ;;
-    --out)      OUT=$2; shift 2 ;;
+    --rounds)      ROUNDS=$2; shift 2 ;;
+    --variants)    VARIANTS=$2; shift 2 ;;
+    --ns)          NS=$2; shift 2 ;;
+    --bins)        BINS=$2; shift 2 ;;
+    --cpu)         CPU=$2; shift 2 ;;
+    --out)         OUT=$2; shift 2 ;;
+    --dram-event)  DRAM_EVENT=$2; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -93,57 +112,123 @@ m.close()'
     && echo "warning: still short of free memory; kernel cycles will be noise" >&2
 fi
 
-perf stat -x, -e "$EVENTS" true >/dev/null 2>/tmp/bc.probe \
-  || { echo "perf cannot count these events" >&2; exit 2; }
-grep -q 'not supported\|not counted' /tmp/bc.probe \
-  && { echo "some events are unsupported:" >&2; cat /tmp/bc.probe >&2; exit 2; }
+# Probe one event at a time, so that an event this PMU does not have costs its own column and
+# nothing else. `instructions` and `cycles` are the measurement and are fatal when missing; the
+# front-end stalls only feed the layout-mode clustering, and the DRAM refills are AMD-only.
+probe=$(mktemp)
+supported() {
+  timeout 60 perf stat -x, -e "$1" true >/dev/null 2>"$probe" || return 1
+  grep -q 'not supported\|not counted\|<not' "$probe" && return 1
+  return 0
+}
+EVENTS=""
+for ev in instructions:u cycles:u cycles:k; do
+  supported "$ev" || { echo "perf cannot count $ev; nothing to measure" >&2; exit 2; }
+  EVENTS=${EVENTS:+$EVENTS,}$ev
+done
+for ev in stalled-cycles-frontend:u "$DRAM_EVENT"; do
+  if supported "$ev"; then
+    EVENTS=$EVENTS,$ev
+  else
+    echo "note: $ev is not supported here; its column stays empty" >&2
+  fi
+done
+# Wall time on the CPU, a software event: it takes no counter, so the others stay unmultiplexed.
+EVENTS=$EVENTS,task-clock
+rm -f "$probe"
 
 for b in $BINS; do [ -x "$b" ] || { echo "not executable: $b" >&2; exit 2; }; done
 
-echo "bin,variant,n,round,instructions,cycles_u,cycles_k,frontend,dram,task_ms" > "$OUT"
+echo "bin,variant,n,round,instructions,cycles_u,cycles_k,frontend,dram,task_ms,build_ms,bump_ms,sum_ms,free_ms,checksum" > "$OUT"
 tmp=$(mktemp)
+sout=$(mktemp)
+# Every nonzero checksum seen, keyed by n and by cell, so that a mismatch can name both what it
+# disagrees with and where that came from.
+declare -A ck_at_n ck_at_n_src ck_at_cell ck_at_cell_src
 # One repetition per process, and the order inside a round is shuffled so that drift over the
 # sweep does not land on one cell.
 for round in $(seq 1 "$ROUNDS"); do
-  cells=$(for b in $BINS; do for v in $VARIANTS; do for n in $NS
-          do echo "$b|$v|$n"; done; done; done | shuf)
+  cells=$(for b in $BINS; do
+            echo "$b|$STARTUP_VARIANT|1"
+            for v in $VARIANTS; do for n in $NS; do echo "$b|$v|$n"; done; done
+          done | shuf)
   for cell in $cells; do
     IFS='|' read -r b v n <<< "$cell"
-    timeout 300 nice taskset -c "$CPU" perf stat -x, -o "$tmp" -e "$EVENTS" \
-      "$b" "$v" "$n" 1 >/dev/null 2>&1
-    awk -F, -v b="$b" -v v="$v" -v n="$n" -v r="$round" '
+    timeout 300 taskset -c "$CPU" perf stat -x, -o "$tmp" -e "$EVENTS" \
+      "$b" "$v" "$n" 1 >"$sout" 2>/dev/null
+    rc=$?
+    [ "$rc" -eq 0 ] || { echo "$b $v n=$n round $round exited $rc" >&2; exit 1; }
+    # `build|bump|sum|free|checksum`; a one-phase variant leaves the four phases empty, which is
+    # why the fields are separated by a character the output never contains.
+    IFS='|' read -r p_build p_bump p_sum p_free ck <<< "$(awk '
+      /checksum/ { b=""; u=""; s=""; f=""; c="";
+        for (i = 1; i <= NF; i++) {
+          if ($i == "build") b=$(i+1); else if ($i == "bump") u=$(i+1)
+          else if ($i == "sum") s=$(i+1); else if ($i == "free") f=$(i+1)
+          else if ($i == "(checksum") { c=$(i+1); gsub(/\)/, "", c) } }
+        printf "%s|%s|%s|%s|%s\n", b, u, s, f, c; exit }' "$sout")"
+    [ -n "${ck:-}" ] || { echo "$b $v n=$n round $round printed no checksum:" >&2
+                          cat "$sout" >&2; exit 1; }
+    # A checksum of 0 means the run built no ring (`b-*`, `startup`), so it compares with nothing.
+    if [ "$ck" != 0 ]; then
+      cellkey="$b|$v|$n"
+      if [ -n "${ck_at_cell[$cellkey]:-}" ] && [ "${ck_at_cell[$cellkey]}" != "$ck" ]; then
+        echo "checksum mismatch: $b $v n=$n round $round gave $ck, but round" \
+             "${ck_at_cell_src[$cellkey]} of the same variant gave ${ck_at_cell[$cellkey]}" >&2
+        exit 1
+      fi
+      if [ -n "${ck_at_n[$n]:-}" ] && [ "${ck_at_n[$n]}" != "$ck" ]; then
+        echo "checksum mismatch: $b $v n=$n round $round gave $ck, but" \
+             "${ck_at_n_src[$n]} gave ${ck_at_n[$n]} at the same n" >&2
+        exit 1
+      fi
+      ck_at_cell[$cellkey]=$ck; ck_at_cell_src[$cellkey]=$round
+      ck_at_n[$n]=$ck; ck_at_n_src[$n]="$b $v round $round"
+    fi
+    awk -F, -v b="$b" -v v="$v" -v n="$n" -v r="$round" \
+        -v pb="$p_build" -v pu="$p_bump" -v ps="$p_sum" -v pf="$p_free" -v ck="$ck" '
       $3 == "instructions:u" { i=$1; if ($5+0 != 100) bad=1 }
       $3 == "cycles:u"       { cu=$1; if ($5+0 != 100) bad=1 }
-      $3 == "cycles:k"       { ck=$1; if ($5+0 != 100) bad=1 }
+      $3 == "cycles:k"       { ck_=$1; if ($5+0 != 100) bad=1 }
       $3 ~ /stalled-cycles-frontend/ { f=$1; if ($5+0 != 100) bad=1 }
       $3 ~ /ls_refills_from_sys/     { d=$1; if ($5+0 != 100) bad=1 }
       $3 ~ /task-clock/              { ms=$1 }
       END { if (!bad && i != "" && cu != "")
-              printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n", b,v,n,r,i,cu,ck,f,d,ms }' "$tmp" >> "$OUT"
+              printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+                     b,v,n,r,i,cu,ck_,f,d,ms,pb,pu,ps,pf,ck }' "$tmp" >> "$OUT"
   done
   printf '\rround %d/%d' "$round" "$ROUNDS" >&2
 done
 printf '\n' >&2
-rm -f "$tmp"
+rm -f "$tmp" "$sout"
 echo "raw: $OUT" >&2
 
-python3 - "$OUT" "$VARIANTS" <<'PY'
+python3 - "$OUT" "$VARIANTS" "$STARTUP_VARIANT" <<'PY'
 import csv, sys, statistics as st, random, collections, itertools
+startup_variant=sys.argv[3]
 rows=list(csv.DictReader(open(sys.argv[1])))
+def num(s, default=0):
+    return int(s) if s not in ('', None) else default
 for r in rows:
-    for k in ('instructions','cycles_u','cycles_k','frontend','dram','n','round'):
+    for k in ('instructions','cycles_u','cycles_k','n','round'):
         r[k]=int(r[k])
+    # An absent event leaves its column empty; 0 keeps the clustering from splitting on it.
+    r['frontend']=num(r['frontend']); r['dram']=num(r['dram'])
     r['cyc']=r['cycles_u']+r['cycles_k']
     r['ms']=float(r['task_ms'])
 cells=collections.defaultdict(list)
-for r in rows: cells[(r['bin'],r['variant'],r['n'])].append(r)
+boot=collections.defaultdict(list)
+for r in rows:
+    (boot if r['variant']==startup_variant else cells)[
+        (r['bin'],r['variant'],r['n'])].append(r)
 
 # An instruction count that is off by more than 0.01% is a different program, not a slower one.
 dropped=0
-for k,v in cells.items():
-    med=st.median(x['instructions'] for x in v)
-    keep=[x for x in v if abs(x['instructions']-med) <= 1e-4*med]
-    dropped += len(v)-len(keep); cells[k]=keep
+for d in (cells, boot):
+    for k,v in d.items():
+        med=st.median(x['instructions'] for x in v)
+        keep=[x for x in v if abs(x['instructions']-med) <= 1e-4*med]
+        dropped += len(v)-len(keep); d[k]=keep
 
 def cluster(v):
     """Split on front-end stalls: the biggest relative gap, if it is wide enough to be the layout
@@ -157,21 +242,49 @@ def cluster(v):
     return s, []
 
 print(f"\n{len(rows)} runs kept, {dropped} dropped on instruction mismatch\n")
-hdr=(f"{'bin':28} {'variant':10} {'n':>8} {'N':>3} {'fast cyc':>13} "
+
+# The per-process floor, one unit a round: what every row above also paid before its workload.
+floor={}
+for b in sorted({k[0] for k in boot}):
+    v=[row for k,lst in boot.items() if k[0]==b for row in lst]
+    if not v: continue
+    floor[b]=dict(cyc=st.median(x['cyc'] for x in v),
+                  instructions=st.median(x['instructions'] for x in v),
+                  ms=st.median(x['ms'] for x in v), n=len(v))
+print(f"per-process startup, from `{startup_variant}` (subtracted in the last table)")
+for b,f in floor.items():
+    print(f"  {b.split('/')[-1]:28} {f['n']:>3} runs  {f['cyc']:>13,.0f} cyc  "
+          f"{f['instructions']:>14,.0f} instr  {f['ms']:>6.1f} ms")
+
+hdr=(f"\n{'bin':28} {'variant':12} {'n':>8} {'N':>3} {'fast cyc':>13} "
      f"{'slow cyc':>13} {'slow%':>6} {'instr':>14} {'fast ms':>8} {'GHz':>5}")
-print(hdr); print('-'*len(hdr))
-fast={}
+print(hdr); print('-'*(len(hdr)-1))
+fast={}; instr={}; wall={}
 for k in sorted(cells):
     v=cells[k]
     if not v: continue
     f,s=cluster(v)
     fm=st.median(x['cyc'] for x in f); fast[k]=fm
-    ms=st.median(x['ms'] for x in f)
+    ms=st.median(x['ms'] for x in f); wall[k]=ms
     sm=st.median(x['cyc'] for x in s) if s else None
-    im=st.median(x['instructions'] for x in v)
+    im=st.median(x['instructions'] for x in v); instr[k]=im
     b=k[0].split('/')[-1]
-    print(f"{b:28} {k[1]:10} {k[2]:>8} {len(v):>3} {fm:>13,.0f} "
+    print(f"{b:28} {k[1]:12} {k[2]:>8} {len(v):>3} {fm:>13,.0f} "
           f"{(f'{sm:,.0f}' if sm else '—'):>13} {100*len(s)/len(v):>5.0f}% {im:>14,.0f} {ms:>8.1f} {fm/ms/1e6:>5.2f}")
+
+# The phases, kept apart from the table above because they are wall time from the program's own
+# clock and the table above is the counters' view of the whole process.
+phz=[('build','build_ms'),('bump','bump_ms'),('sum','sum_ms'),('free','free_ms')]
+phdr=(f"\n{'bin':28} {'variant':12} {'n':>8} {'N':>3} "
+      + ' '.join(f'{name+" ms":>9}' for name,_ in phz) + f" {'sum of 4':>9}")
+print(phdr); print('-'*(len(phdr)-1))
+for k in sorted(cells):
+    v=[x for x in cells[k] if x['build_ms'] != '']
+    if not v: continue
+    meds=[st.median(float(x[col]) for x in v) for _,col in phz]
+    b=k[0].split('/')[-1]
+    print(f"{b:28} {k[1]:12} {k[2]:>8} {len(v):>3} "
+          + ' '.join(f'{m:>9.1f}' for m in meds) + f" {sum(meds):>9.1f}")
 
 def slope(pts):
     """Least squares through (n, y); the three n are chosen so the growth term is constant."""
@@ -182,7 +295,7 @@ def slope(pts):
 print("\nmarginal instructions per object  (cycles are not linear in n, see the table above)")
 print('-'*76)
 instr_slope={}
-bins=sorted({k[0] for k in cells}); vars_=sys.argv[2].split()
+bins=sorted({k[0] for k in cells}); vars_=[v for v in sys.argv[2].split() if v != startup_variant]
 for b in bins:
     for v in vars_:
         ns=sorted({k[2] for k in cells if k[0]==b and k[1]==v})
@@ -197,17 +310,27 @@ for b in bins:
 
 if len(vars_) >= 2:
     ctrl=vars_[-1]
-    print(f"\nratio against the control `{ctrl}`")
+    print(f"\nratio against the control `{ctrl}`, whole process and with startup subtracted")
+    rhdr=(f"  {'bin':20} {'variant':12} {'n':>8} {'cyc':>8} {'instr':>8}    "
+          f"{'cyc-s':>8} {'instr-s':>8}")
+    print(rhdr); print('  '+'-'*(len(rhdr)-3))
     for b in bins:
+        f=floor.get(b)
         for n in sorted({k[2] for k in cells if k[0]==b}):
             if (b,ctrl,n) not in fast: continue
             for v in vars_[:-1]:
                 if (b,v,n) not in fast: continue
                 rc=fast[(b,v,n)]/fast[(b,ctrl,n)]
-                ri=(st.median(x['instructions'] for x in cells[(b,v,n)])
-                    / st.median(x['instructions'] for x in cells[(b,ctrl,n)]))
-                print(f"  {b.split('/')[-1]:20} {v:10} n={n:<8} "
-                      f"{rc:.3f}x cycles   {ri:.3f}x instructions")
+                ri=instr[(b,v,n)]/instr[(b,ctrl,n)]
+                if f:
+                    sc=((fast[(b,v,n)]-f['cyc'])/(fast[(b,ctrl,n)]-f['cyc']))
+                    si=((instr[(b,v,n)]-f['instructions'])
+                        /(instr[(b,ctrl,n)]-f['instructions']))
+                    tail=f"{sc:>7.3f}x {si:>7.3f}x"
+                else:
+                    tail=f"{'—':>8} {'—':>8}"
+                print(f"  {b.split('/')[-1]:20} {v:12} {n:>8} "
+                      f"{rc:>7.3f}x {ri:>7.3f}x    {tail}")
 
 if len(bins) == 2:
     nmax=max({k[2] for k in cells})
@@ -229,6 +352,6 @@ if len(bins) == 2:
             if a and bb: ds.append(100*(bb/a-1))
         ds.sort(); lo,hi=ds[int(.025*len(ds))],ds[int(.975*len(ds))]
         verdict='no difference' if lo<0<hi else ('faster' if hi<0 else 'slower')
-        print(f"  {v:10} {a0:>13,.0f} -> {b0:>13,.0f} cyc   "
+        print(f"  {v:12} {a0:>13,.0f} -> {b0:>13,.0f} cyc   "
               f"{100*(b0/a0-1):>+6.2f}%  [{lo:+.2f}%, {hi:+.2f}%]  {verdict}")
 PY
