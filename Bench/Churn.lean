@@ -1,0 +1,714 @@
+import FlatStore
+
+/-!
+# A workload that adds **and** deletes
+
+The ring workload (`Bench/Workload.lean`) never frees an object, so nothing a slot map has over an
+`Array` — freeing, slot reuse, recognising a stale handle — is exercised by it. This file is the
+workload that does those things, and it is in phases, each timed on its own, so that a reader can
+weight them for their own program instead of taking the sum of mine.
+
+It replaces `churnSM`, the `churn-slotmap` variant of the ring file: that one had no opponent,
+freed 64 consecutive slots and allocated 64 straight back into them, so the free list was one
+contiguous run, the reuse was in place, the locality after the churn was the locality before it,
+and no stale handle was ever read. `churnSM` stays only because `docs/` quotes its name.
+
+## The object, and the four contestants
+
+One kind, two `UInt32` fields (`key`, `value`), so an object is two words. The driver holds a table
+of handles and deletes from it with a swap-remove, which is what makes the deletion order random.
+Each contestant is one variant and one process:
+
+* `churn-gen` — this library: the store and the API `slot_schema` emits.
+* `churn-hashmap` — `Std.HashMap Nat Rec` and an id counter. An insert takes a fresh id, a
+  deletion is `erase`, and a stale id is simply absent, because ids are never reused. Both the map
+  and the driver's arrays are reserved for `n`.
+* `churn-arena` — a generational arena written by hand, the thing a Lean user writes when they
+  want deletion, slot reuse and stale-handle detection and do not want a library: an `Array` of
+  slots, a free list threaded through them, and a handle that is a slot number and a generation.
+  This is the informative opponent; see `Slot` below for what it costs and what it skips.
+* `churn-null` — the driver and nothing else: the generator, the handle table's bookkeeping and
+  the checksum arithmetic, with every store operation removed. Subtract it from a phase before
+  quoting a ratio, or the ratio is pushed towards 1 by work that is not the store's.
+
+A plain `Array` under `Nat` indices (the ring workload's `arrayidx`) **is not a contestant**: it
+cannot delete. There is nothing to put in the `delete`, `stale` and `refill` phases, and a workload
+it can run is the ring workload.
+
+## The phases
+
+| | what it does |
+|---|---|
+| `prep` | driver only: the permutation that `read` and `stale` walk in, and the two handle tables |
+| `fill` | insert `n` |
+| `read` | read all `n` live handles once each, in a random order that is not the allocation order |
+| `delete` | delete a random half, one at a time |
+| `stale` | probe each of the original `n` handles once, in random order: half are dead and must be recognised |
+| `refill` | insert `n / 2`, every one of them down the slot-reuse path |
+| `mixed` | the steady state: `rounds` rounds of `delete` + `insert` + probe-and-write |
+| `scan` | walk every live object through the driver's table, after the churn has scrambled the slots |
+| `drop` | free the whole structure |
+
+`prep` is driver work and is there to be subtracted, not read. Two phases are the structure's best
+case by construction and two are not; `docs/` is where that belongs, and the scratch design note
+lists them.
+
+## What the checksum pins
+
+Each probe contributes `(value + 1) * position + key` to one accumulator, with `position` a counter
+over every probe of the whole run, so the fold is **not** invariant under permuting the reads: a
+contestant that read the right objects in the wrong order disagrees. Dead handles are counted in a
+second accumulator, so "recognised the dead one" and "did not call a live one dead" are both
+pinned, and the final live count pins the bookkeeping. Every contestant but `churn-null` must agree
+bit for bit at the same `n`; `churn-null` reads no values and cannot, so it gets its own checksum
+group in `scripts/bench-cycles.sh`.
+-/
+
+namespace Churn
+open FlatStore FlatStore.Schema
+
+/-! ## The schema -/
+
+slot_schema Flat where
+  ent where
+    key : UInt32
+    value : UInt32
+
+/-- Two `UInt32` fields, so an object is two words and a slot is those two plus its header. -/
+example : slotWidth Flat.Kind.ent = 2 := by decide
+
+/-! ## The driver
+
+Everything in this section is one definition called by every contestant, so the bookkeeping cannot
+drift between them; the phase bodies below have to be written out per contestant, because that is
+the only way the store's operations end up inlined into the loop instead of behind a dictionary.
+-/
+
+/-- The generator: one step of the multiplier `Bench/Workload.lean`'s `mix` uses. -/
+@[inline] def step (r : UInt64) : UInt64 := r * 6364136223846793005 + 1442695040888963407
+
+/-- An index below `m`, off the high bits, which are the ones an LCG gets right. -/
+@[inline] def pick (r : UInt64) (m : Nat) : Nat := (r >>> 33).toNat % m
+
+/-- The seed, so that every contestant and every process runs the same operations. -/
+def seed : UInt64 := 0x2545F4914F6CDD1D
+
+/-- Rounds of the `mixed` phase. -/
+def rounds : Nat := 16
+
+/-- Deletions, and insertions, per `mixed` round: `n / 32`, so the sixteen rounds turn over half
+of a live set that stays at `n`, about 3% of it per round. -/
+@[inline] def churnPer (n : Nat) : Nat := max 1 (n / 32)
+
+/-- Probe *pairs* per `mixed` round, one probe at a live handle and one at an original handle, so
+`n / 16` probes a round and `n` over the phase — the same order as the `read` phase rather than
+sixteen times it, which is what `q = n` a round would have made it. -/
+@[inline] def probePairs (n : Nat) : Nat := max 1 (n / 32)
+
+/-- Remove the element at `i` by moving the last one into its place: O(1), and it is what leaves
+the table in an order unrelated to the order the objects were allocated in. -/
+@[inline] def swapRemove {α : Type} [Inhabited α] (a : Array α) (i : Nat) : Array α :=
+  let last := a.size - 1
+  let v := a[last]!
+  (a.set! i v).pop
+
+/-- A permutation of `[0, n)` by Fisher-Yates, and the generator state after it.
+
+`read` and `stale` walk it so that each handle is touched exactly once in an order that is not the
+allocation order — the ring workload's access order *was* its allocation order, which is the best
+case for every layout. A multiplicative order (`i * stride % n`) would also touch each once, but it
+is a constant stride and the prefetcher follows it, so it is not a random access pattern at all;
+hence a real permutation, built once, in its own phase. -/
+def mkPerm (n : Nat) (r₀ : UInt64) : Array Nat × UInt64 := Id.run do
+  let mut a : Array Nat := Array.emptyWithCapacity n
+  for i in [:n] do
+    a := a.push i
+  let mut r := r₀
+  for i in [:n] do
+    r := step r
+    let j := i + pick r (n - i)
+    let x := a[i]!
+    a := a.set! i a[j]!
+    a := a.set! j x
+  return (a, r)
+
+/-- The three accumulators and the live count folded into the one number the driver prints. -/
+@[inline] def finish (acc miss pos : UInt64) (nlive : Nat) : UInt64 :=
+  acc * 1000003 + miss * 1000033 + pos * 31 + nlive.toUInt64
+
+/-- The phases, in order; a variant that stops early reports a prefix of these. -/
+def phaseNames : Array String :=
+  #["prep", "fill", "read", "delete", "stale", "refill", "mixed", "scan", "drop"]
+
+/-! ## This library
+
+Written the way `docs/slotmap/README.md` teaches: the generated `new`, `free` and `alive`, `get2`
+for two fields under one liveness check, and the `U` accessors where the caller already holds the
+proof — in `stale` and in `mixed` one `alive` covers two reads and a write back.
+-/
+
+namespace Gen
+
+/-- The store, the driver's two handle tables, the permutation, and the four scalars the
+checksum is folded from. One structure so that a phase is one call with one argument; every phase
+takes it apart in a `match` first, which is what makes the store exclusive inside the phase and
+keeps a write from copying the memory. -/
+structure St where
+  s : Flat.Store
+  hs0 : Array Flat.EntPtr
+  live : Array Flat.EntPtr
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨Flat.Store.empty, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- Phase `ph` of the workload at size `n`. Phase 9, the `drop`, is the driver's: it hands the
+whole state to `release`. -/
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨s, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
+    | 2 => Id.run do
+      let mut s := s; let mut hs0 := hs0; let mut live := live; let mut key := key
+      for _ in [:n] do
+        key := key + 1
+        let a := Flat.ent.new s key (key * 2654435761)
+        s := a.store
+        hs0 := hs0.push a.ptr
+        live := live.push a.ptr
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        let (k, v) : UInt32 × UInt32 := Flat.ent.get2 s p .key .value
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut s := s; let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        s := Flat.ent.free s live[i]!
+        live := swapRemove live i
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        pos := pos + 1
+        if h : Flat.ent.alive s p then
+          let k := Flat.ent.keyU s p h
+          let v := Flat.ent.valueU s p h
+          acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+        else
+          miss := miss + 1
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut s := s; let mut live := live; let mut key := key
+      for _ in [:n / 2] do
+        key := key + 1
+        let a := Flat.ent.new s key (key * 2654435761)
+        s := a.store
+        live := live.push a.ptr
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut s := s; let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          s := Flat.ent.free s live[i]!
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          let a := Flat.ent.new s key (key * 2654435761)
+          s := a.store
+          live := live.push a.ptr
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          pos := pos + 1
+          if h : Flat.ent.alive s p then
+            let k := Flat.ent.keyU s p h
+            let v := Flat.ent.valueU s p h
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            s := Flat.ent.setValueU s p (v + 1) h
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          if h : Flat.ent.alive s q then
+            let k := Flat.ent.keyU s q h
+            let v := Flat.ent.valueU s q h
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            s := Flat.ent.setValueU s q (v + 1) h
+          else
+            miss := miss + 1
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let p := live[j]!
+        let (k, v) : UInt32 × UInt32 := Flat.ent.get2 s p .key .value
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+
+/-- The checksum of a state. Taken owned, and the driver uses the state again afterwards, so the
+compiler puts an `inc` before the call and the callee's `dec` undoes it: one pair a run. -/
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Gen
+
+/-! ## A hash map and an id counter
+
+What a Lean user writes today. The handle is a `Nat` from a counter and is never handed out twice,
+so a stale handle is a key the map does not hold and no generation is needed. Both maps the ring
+workload reserved are one map here, reserved for `n`: the live set never exceeds `n`, so it does
+not rehash after `fill`.
+-/
+
+/-- The record the map holds: one heap object per live object, against two words in a flat
+array. -/
+structure Rec where
+  key : UInt32
+  value : UInt32
+  deriving Inhabited
+
+namespace Hash
+
+structure St where
+  m : Std.HashMap Nat Rec
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+  /-- The next id. A hash map user has to keep this; neither slot map does. -/
+  id : Nat
+
+def St.init : St := ⟨{}, #[], #[], #[], seed, 0, 0, 0, 0, 1⟩
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨Std.HashMap.emptyWithCapacity n, Array.emptyWithCapacity n, Array.emptyWithCapacity n,
+        perm, r, acc, miss, pos, key, id⟩
+    | 2 => Id.run do
+      let mut m := m; let mut hs0 := hs0; let mut live := live
+      let mut key := key; let mut id := id
+      for _ in [:n] do
+        key := key + 1
+        m := m.insert id ⟨key, key * 2654435761⟩
+        hs0 := hs0.push id
+        live := live.push id
+        id := id + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        let rc := m.getD p default
+        pos := pos + 1
+        acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 4 => Id.run do
+      let mut m := m; let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        m := m.erase live[i]!
+        live := swapRemove live i
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        pos := pos + 1
+        match m[p]? with
+        | some rc => acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+        | none => miss := miss + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 6 => Id.run do
+      let mut m := m; let mut live := live; let mut key := key; let mut id := id
+      for _ in [:n / 2] do
+        key := key + 1
+        m := m.insert id ⟨key, key * 2654435761⟩
+        live := live.push id
+        id := id + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 7 => Id.run do
+      let mut m := m; let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      let mut key := key; let mut id := id
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          m := m.erase live[i]!
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          m := m.insert id ⟨key, key * 2654435761⟩
+          live := live.push id
+          id := id + 1
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          pos := pos + 1
+          match m[p]? with
+          | some rc =>
+            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+            m := m.insert p ⟨rc.key, rc.value + 1⟩
+          | none => miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          match m[q]? with
+          | some rc =>
+            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+            m := m.insert q ⟨rc.key, rc.value + 1⟩
+          | none => miss := miss + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let rc := m.getD live[j]! default
+        pos := pos + 1
+        acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | _ => ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Hash
+
+/-! ## A generational arena, written by hand
+
+The structure a Lean user writes when they want what a slot map gives and do not want a library:
+`Array` of slots, a free list threaded through the slots, a handle that is a slot number and a
+generation. It is the port of Rust's `generational-arena` / `thunderdome`, with three decisions
+that a Lean port has to make and a Rust one does not:
+
+* **the handle is one `Nat`,** slot number times `2 ^ 32` plus generation, and not a structure of
+  two numbers. An `Array` of a two-field structure is a heap cell per handle, 10⁶ allocations that
+  neither of the other contestants pays, and `Array UInt64` is no better — an `Array` holds boxed
+  objects whatever the element type. A `Nat` under `2 ^ 62` is a tagged scalar in the array and
+  costs nothing, which is also what this library's `Ptr` compiles to.
+* **freeing is a generation bump and nothing else.** There is no live bit: a handle is live exactly
+  while the slot's generation equals the handle's, and the generation is bumped on the way out, so
+  no handle that was ever handed out names a free slot. `thunderdome` does the same.
+* **a write reads the slot's scalars out before it calls `Array.modify`.** `Array.modify` stores
+  `box(0)` into the cell before it calls the function, so the function gets the record exclusive
+  and `{ s with field := v }` updates it in place. Holding the record itself across the call
+  instead would make it shared and every write would copy the record. The `-p7` difference and
+  `.lake/build/ir/Bench/Churn.c` are where that is checked.
+
+What it skips that the library does not: a slot at its last generation has to be **retired** rather
+than freed, or a handle comes back to life. This arena has no such case — at these sizes a slot is
+taken about twice, so nothing reaches `2 ^ 32` — and that is one of the things the library's proofs
+are about and this benchmark does not price.
+
+A slot costs more memory than the library's: a heap object with its header, two `Nat` fields and
+two `UInt32`s, 32 bytes, plus the array's pointer to it, against this library's one header word and
+two field words.
+-/
+
+/-- One slot of the arena. -/
+structure Slot where
+  /-- The generation the slot is at; a handle is live exactly while it matches. -/
+  gen : Nat
+  /-- The next free slot while this one is free, `0` at the end of the list. -/
+  link : Nat
+  key : UInt32
+  value : UInt32
+  deriving Inhabited
+
+/-- A handle out of a slot number and a generation. Slot `0` is never handed out, so a handle is
+never `0` — the same hole this library leaves, for the same reason: `0` means "no slot" in the
+free list. -/
+@[inline] def hMake (i g : Nat) : Nat := i * 4294967296 + g
+@[inline] def hSlot (h : Nat) : Nat := h / 4294967296
+@[inline] def hGen (h : Nat) : Nat := h % 4294967296
+
+namespace Arena
+
+structure St where
+  slots : Array Slot
+  /-- The first free slot, `0` when the list is empty. -/
+  freeHead : Nat
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨#[], 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- A new object: off the free list if there is one, appended if there is not. -/
+@[inline] def ins (slots : Array Slot) (freeHead : Nat) (k v : UInt32) :
+    Nat × Array Slot × Nat :=
+  if freeHead == 0 then
+    (hMake slots.size 1, slots.push ⟨1, 0, k, v⟩, 0)
+  else
+    let sl := slots[freeHead]!
+    let g := sl.gen
+    let nxt := sl.link
+    (hMake freeHead g, slots.modify freeHead fun s => { s with link := 0, key := k, value := v },
+      nxt)
+
+/-- Free the object a handle names: bump the generation, which kills every handle to it, and push
+the slot on the free list. A handle that is already dead changes nothing. -/
+@[inline] def del (slots : Array Slot) (freeHead : Nat) (h : Nat) : Array Slot × Nat :=
+  let i := hSlot h
+  let g := (slots[i]!).gen
+  if g == hGen h then
+    (slots.modify i fun s => { s with gen := g + 1, link := freeHead }, i)
+  else (slots, freeHead)
+
+/-- Both fields of a live object, the arena's `get2`: one array read, one generation compare. -/
+@[inline] def get2 (slots : @& Array Slot) (h : Nat) : UInt32 × UInt32 :=
+  let sl := slots[hSlot h]!
+  if sl.gen == hGen h then (sl.key, sl.value) else (0, 0)
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      -- Slot 0 is a hole, so that `0` can mean "no slot" in the free list.
+      ⟨(Array.emptyWithCapacity (n + 1)).push default, freeHead,
+        Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
+    | 2 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut hs0 := hs0; let mut live := live; let mut key := key
+      for _ in [:n] do
+        key := key + 1
+        let (h, sl, fh) := ins slots freeHead key (key * 2654435761)
+        slots := sl; freeHead := fh
+        hs0 := hs0.push h
+        live := live.push h
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let (k, v) := get2 slots live[perm[j]!]!
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        let (sl, fh) := del slots freeHead live[i]!
+        slots := sl; freeHead := fh
+        live := swapRemove live i
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        let sl := slots[hSlot p]!
+        let g := sl.gen; let k := sl.key; let v := sl.value
+        pos := pos + 1
+        if g == hGen p then
+          acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+        else
+          miss := miss + 1
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut live := live; let mut key := key
+      for _ in [:n / 2] do
+        key := key + 1
+        let (h, sl, fh) := ins slots freeHead key (key * 2654435761)
+        slots := sl; freeHead := fh
+        live := live.push h
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          let (sl, fh) := del slots freeHead live[i]!
+          slots := sl; freeHead := fh
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          let (h, sl, fh) := ins slots freeHead key (key * 2654435761)
+          slots := sl; freeHead := fh
+          live := live.push h
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          -- The scalars come out of the slot before `modify` is called, so that the record is
+          -- exclusive inside it and the write lands in place.
+          let i := hSlot p
+          let sl := slots[i]!
+          let g := sl.gen; let k := sl.key; let v := sl.value
+          pos := pos + 1
+          if g == hGen p then
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            slots := slots.modify i fun s => { s with value := v + 1 }
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          let i := hSlot q
+          let sl := slots[i]!
+          let g := sl.gen; let k := sl.key; let v := sl.value
+          pos := pos + 1
+          if g == hGen q then
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            slots := slots.modify i fun s => { s with value := v + 1 }
+          else
+            miss := miss + 1
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let (k, v) := get2 slots live[j]!
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Arena
+
+/-! ## The driver alone
+
+The same loops with every store operation taken out: the generator, the two handle tables, the
+swap-removes and the checksum arithmetic. Subtract a phase of this from the same phase of a
+contestant to get what the structure cost.
+
+Two deliberate differences, both of which make this a *lower* bound on the driver rather than an
+estimate of it:
+
+* there is no value to accumulate, so the handle stands in for the key and the probe counter for
+  the value. The arithmetic is the same shape — one multiply and two adds — but the handle's
+  `Nat.toUInt64` is a cast where the contestants have a free zero-extension of a `UInt32`.
+* nothing is ever dead, so the liveness branch of `stale` and `mixed` is missing.
+
+Its checksum cannot match the others' and is not compared against them.
+-/
+
+namespace Null
+
+structure St where
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  /-- The id counter, as the hash map's driver keeps one. -/
+  id : Nat
+
+def St.init : St := ⟨#[], #[], #[], seed, 0, 0, 0, 1⟩
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨hs0, live, perm, r, acc, miss, pos, id⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, id⟩
+    | 2 => Id.run do
+      let mut hs0 := hs0; let mut live := live; let mut id := id
+      for _ in [:n] do
+        hs0 := hs0.push id
+        live := live.push id
+        id := id + 1
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        pos := pos + 1
+        acc := acc + (pos + 1) * pos + p.toUInt64
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | 4 => Id.run do
+      let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        live := swapRemove live i
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        pos := pos + 1
+        acc := acc + (pos + 1) * pos + p.toUInt64
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | 6 => Id.run do
+      let mut live := live; let mut id := id
+      for _ in [:n / 2] do
+        live := live.push id
+        id := id + 1
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | 7 => Id.run do
+      let mut live := live; let mut r := r
+      let mut acc := acc; let mut pos := pos; let mut id := id
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          live := live.push id
+          id := id + 1
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          pos := pos + 1
+          acc := acc + (pos + 1) * pos + p.toUInt64
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          acc := acc + (pos + 1) * pos + q.toUInt64
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let p := live[j]!
+        pos := pos + 1
+        acc := acc + (pos + 1) * pos + p.toUInt64
+      return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+    | _ => ⟨hs0, live, perm, r, acc, miss, pos, id⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Null
+
+end Churn
