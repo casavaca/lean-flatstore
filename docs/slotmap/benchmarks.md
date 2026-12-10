@@ -14,12 +14,17 @@ reserves its capacity. Phase by phase it is behind on building, two and a half t
 `Array`'s time, and far ahead on dropping the structure. A schema with an own field pays again
 when it hangs an object on an owned list, and is roughly level with the hash map.
 
-**The churn** adds, deletes, reuses slots and reads stale handles, in phases. With the driver's
-own time taken off, at n = 10⁶ and in the phase that mixes all of it FlatStore takes about half
-the hash map's time, 83% of a tombstone array's and 93% of a hand-written generational arena's;
-deleting, 15%, 23% and 46% of theirs; and filling, 141%, 207% and 133% of theirs, where they had
-their room reserved and the store cannot reserve. Against the arena, which is the same structure
-written by hand, it is roughly level over the eight phases, 92% of its time.
+**The churn** adds, deletes, reuses slots and reads stale handles, in phases. A structure is
+compared in it only if it gives memory back when an object is deleted. Two are: **Build your
+own**, the same structure written by hand without the library in the best layout we know how to
+write (`churn-arena1l`), and a `Std.HashMap`. With the driver's own time taken off, at n = 10⁶
+and over the eight phases added up, FlatStore takes about 108% of Build your own's time, which
+takes 92% of FlatStore's, and about 47% of the hash map's, which takes 214% of its. Against Build
+your own it takes 54% of the time to delete and about 150% to fill and to read in random order;
+at n = 125000 it takes 128% over the eight phases and at 2·10⁶ 113%. The aim is to be level with
+Build your own, and that is the distance. Filling is behind both, where they had their room
+reserved and the store cannot reserve. A flat array of tombstones, which never reuses a slot, is
+timed beside them for reference and not compared.
 [The churn workload](#the-churn-workload) has the phases, the contestants and what the workload
 leaves out.
 
@@ -322,10 +327,15 @@ cannot leave an own field holding a dead object.
 be written on. This workload adds objects, deletes them, reuses their slots and reads through
 handles that have died, in phases that are each timed on their own.
 
-One kind of object, two `UInt32` fields, so an object is two words in the store. The driver
-holds two tables of handles: the first `n` it was given, which it keeps for good, and the live
-ones, from which it deletes by swapping the last into the hole, which is what makes the order of
-deletion random.
+**Who is compared.** A structure is compared only if it gives memory back when an object is
+deleted: the slot or the entry has to be usable by a later insertion. One that does not is doing
+less and does not pay for what it leaves out. Its times are printed for reference, and no share
+is taken of them.
+
+One kind of object, two `UInt32` fields, so an object is two words of fields in the store. The
+driver holds two tables of handles: the first `n` it was given, which it keeps for good, and the
+live ones, from which it deletes by swapping the last into the hole, which is what makes the
+order of deletion random.
 
 | phase | what it does |
 |---|---|
@@ -345,8 +355,8 @@ Why the phases are these:
   object once in an order that is not the order of allocation, which was the ring's order and is
   the best case for any layout. A constant stride would do that and the prefetcher would follow
   it, so the order is a permutation, and building it is kept out of the phases that use it. With
-  the driver subtracted `prep` is 0.01 to 0.19 ms for `churn-gen`, `churn-arena` and
-  `churn-tomb`, which is the check that the drivers are the same code, and 1.7 ms for
+  the driver subtracted `prep` is under 0.1 ms for `churn-gen`, `churn-arena1l` and
+  `churn-tomb-flat`, which is the check that the drivers are the same code, and 1.6 ms for
   `churn-hashmap`, which makes its map with room for `n` there.
 - **`mixed` is sized like the phases before it**, `n / 2` deletions, `n / 2` insertions and `n`
   probes over its 16 rounds, with the live set kept at `n` and about 3% of it turned over a
@@ -354,208 +364,234 @@ Why the phases are these:
 - **A probe in `mixed` reads and writes**, so a setter is on the path and the checksum pins that
   the write landed.
 
-Every contestant runs the same sequence, from one generator with a fixed seed. The checksum
-folds in every value read multiplied by its position among all the probes of the run, so reading
-the right objects in the wrong order changes it; the count of dead handles recognised; and the
-number of live objects at the end. `churn-gen`, `churn-hashmap`, `churn-arena` and `churn-tomb`
-print the same checksum at every `n`, and the script checks that on every run. `churn-null` reads
-no values and has a checksum of its own.
+Every contestant runs the same sequence, from one generator with a fixed seed. An object's key
+is the count of insertions and its value is drawn from the generator, so a value cannot be
+computed from a handle: a contestant that kept no data would have to replay the generator in
+insertion order to print the checksum. (An earlier revision made the value a fixed multiple of
+the key, and a review pointed out that most of what was read could then be computed.) The
+checksum folds in every value read multiplied by its position among all the probes of the run,
+so reading the right objects in the wrong order changes it; the count of dead handles
+recognised; and the number of live objects at the end. The ten structures print the same
+checksum at every `n`, 12358545911671685627 at n = 10⁶, and the script checks that on every run.
+`churn-null` reads no values and has a checksum of its own.
 
-**The contestants**, one variant and one process each:
+**The published rows**, one variant and one process each:
 
-- **`churn-gen`** is the store `slot_schema` generates. `read` and `scan` use `get2`, one liveness
-  test for two fields; `stale` and `mixed` use `if h : alive s p then …` and the `U` accessors, one
-  test for two reads and a write.
-- **`churn-hashmap`** is `Std.HashMap Nat Rec` with an id counter, made with room for `n`. A
-  deletion is `erase`, and a stale id is a key the map does not hold, since an id is never used
-  twice. `read` and `scan` use `getD`. `stale` and `mixed` use `m[p]?`, which compiles to a call
-  that returns an `Option`, a heap cell on a hit; a record with a sentinel in it would spare
-  that, and is not what a user of the lookup writes.
-- **`churn-arena`** is a generational arena written by hand, the structure someone writes who
-  wants deletion, reuse and stale handles recognised without a library. A slot is one index into
-  four parallel arrays, `gens : Array Nat`, `links : Array Nat`, `keys : Array UInt32` and
-  `vals : Array UInt32`; the free list is threaded through `links`; a handle is the slot number
-  times 2³² plus the generation, in one `Nat`, as this library's handle is one `Nat`. Freeing a
-  slot bumps its generation, as Rust's `thunderdome` does. An element of each of those arrays is
-  a scalar and not a heap object (a `UInt32` in an `Array` is not boxed on a 64-bit machine; a
-  `UInt64` would be), so a slot is four words and an update is an array write. It has no case
-  for a slot whose generation runs out; the library retires such a slot and proves a retired
-  slot's handles stay dead. This is its second writing: see
-  [the arena was written twice](#the-arena-was-written-twice).
-- **`churn-tomb`** is `Array (Option Rec)`: a handle is an index, a deletion writes `none`, and
-  no slot is used twice. It recognises a stale handle without a generation. Its array grows with
-  the insertions ever made, `2n` entries here for a live set of `n`.
+- **`churn-gen`, FlatStore**: the store `slot_schema` generates. `read` and `scan` use `get2`,
+  one liveness test for two fields; `stale` and `mixed` use `if h : alive s p then …` and the
+  `U` accessors, one test for two reads and a write. Both are taught in
+  [the slot map's page](README.md#one-liveness-test-for-several-accesses).
+- **`churn-arena1l`, Build your own**: the structure someone writes who wants deletion, reuse
+  and stale handles recognised without a library. It is a slot map written by hand, with no
+  theorem. Rust's `thunderdome` and `generational-arena` are this, and that is where the
+  variant's name comes from; it frees and reuses single objects and is not an arena in the
+  sense of an allocator that only grows. **This row's standard is the best we know how to
+  write**, because whoever builds their own chooses the layout, and the aim is for the library
+  to be level with it. A slot is three consecutive `UInt32`s in one `Array UInt32`: the
+  generation, the key and the value. The free list is a second array. A handle is the slot
+  number times 2³² plus the generation, in one `Nat`, as this library's handle is one `Nat`.
+  Freeing a slot bumps its generation, as `thunderdome` does. An element of those arrays is a
+  scalar and not a heap object (a `UInt32` in an `Array` is not boxed on a 64-bit machine; a
+  `UInt64` would be), so an update is an array write and nothing is allocated to insert, delete,
+  reuse or probe, which was counted. It holds any two `UInt32`s. It has no case for a slot whose
+  generation runs out; the library retires such a slot and proves a retired slot's handles stay
+  dead. It is this structure's fourth writing:
+  [Build your own, in four writings](#build-your-own-in-four-writings).
+- **`churn-hashmap`, `Std.HashMap`**: `Std.HashMap Nat Rec` with an id counter, made with room
+  for `n`. A deletion is `erase`, which gives the entry's memory back, and a stale id is a key
+  the map does not hold, since an id is never used twice. `read` and `scan` use `getD`. `stale`
+  and `mixed` use `m[p]?`, which compiles to a call that returns an `Option`, a heap cell on a
+  hit. Its capacity is enough at all three sizes: a review worked out the bucket count and the
+  threshold, and the map does not rehash. This row is the container as its user writes it, and
+  an entry in it is two heap objects, the bucket's list cell and the record.
+- **`churn-tomb-flat`, a flat array of tombstones, not compared**: three `UInt32`s to a slot in
+  one array, a word that says alive or dead and the two fields. A handle is an index, a
+  deletion writes the word, and no slot is used twice, so it recognises a stale handle without a
+  generation and never gives memory back: the array has `2n` slots here for a live set of `n`.
+  It is `churn-arena1l` with the generation made a flag and the free list and the reuse taken
+  out. It is printed beside the others to show what reclaiming costs on this workload.
 - **`churn-null`** is the driver with every store operation removed: the generator, the two
   tables, the swaps and the checksum arithmetic. It is subtracted from each phase of the others.
-  It is a lower bound on their drivers and not equal to them: it has no value to add up, so the
-  handle stands in for one, and nothing it probes is ever dead, so the branch on liveness is
-  missing.
+  It is a lower bound on their drivers and not equal to them: nothing it probes is ever dead,
+  so the branch on liveness and the count of misses are missing, and an insertion steps the
+  generator without shifting a value out of it. One difference goes the other way and is small:
+  it has no value to add up and folds the handle in instead, which costs it a conversion the
+  others do not make.
 
-`arrayidx`, a plain `Array` under an index, is not a contestant: it cannot delete.
-
-**What each contestant allocates.** Calls to `lean_alloc_small_object_core` in each phase over
-`churn-null`'s, at n = 10⁵, counted exactly by callgrind, one `-p<k>` process per phase boundary
-(the table and how to read it are in the header of `Bench/Churn.lean`):
-
-| phase | operations | `churn-gen` | `churn-hashmap` | `churn-arena` | `churn-tomb` |
-|---|---|---|---|---|---|
-| `fill` | 10⁵ insertions | 3 | 200,001 | 5 | 200,001 |
-| `read` | 10⁵ reads | 0 | 0 | 0 | 1 |
-| `delete` | 5·10⁴ deletions | 1 | 2 | 2 | 2 |
-| `stale` | 10⁵ probes, half live | 2 | 50,003 | 3 | 3 |
-| `refill` | 5·10⁴ insertions into freed slots | 1 | 100,002 | 5 | 100,001 |
-| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,296 | 288,674 | 50,088 | 227,295 |
-| `scan` | 10⁵ reads | 0 | −1 | −1 | 1 |
-| `drop` | | −1 | −1 | 0 | 0 |
-
-Every row but `mixed` reads per operation: two cells for a hash-map insertion, one `Option` for
-a hash-map hit, an `Option` and a record for a tombstone insertion, and to within a handful a
-phase nothing anywhere else. The store and the arena allocate nothing to insert, delete, reuse
-or probe. **`mixed` does not compare across the columns**: `churn-null`'s `mixed` has no branch
-on liveness and no count of misses, so each contestant's loop carries a different state and
-allocates a different number of boxed `UInt64`s a round; the arena's 50,088 is one per pair of
-probes and none per store operation. Growing an array is not in the table, since a block that
-large does not come from the small-object allocator: over the whole workload at n = 10⁵ there
-are 55 such allocations for `churn-gen`, 24 for `churn-arena` and 19 for `churn-null`.
+`arrayidx`, a plain `Array` under an index, is not here: it cannot delete.
 
 ### Time by phase
 
-`scripts/bench-cycles.sh --rounds 40 --variants "churn-gen churn-hashmap churn-arena churn-tomb
-churn-null"`: 40 processes per variant at each of three sizes, the order shuffled inside a round,
-the median. ms at n = 10⁶, each phase from the benchmark's own clock:
+`scripts/bench-cycles.sh --rounds 40 --variants "churn-gen churn-arena1l churn-hashmap
+churn-tomb-flat churn-null"` takes the published rows; the round below ran those with the six
+probes beside them, 40 processes per variant at each of three sizes, the order shuffled inside a
+round, the median. ms at n = 10⁶, each phase from the benchmark's own clock:
 
-| n = 10⁶, ms | `churn-gen` | `churn-hashmap` | `churn-arena` | `churn-tomb` | `churn-null` |
-|---|---|---|---|---|---|
-| `prep` | 16.34 | 18.00 | 16.52 | 16.39 | 16.33 |
-| `fill` | 33.12 | 25.31 | 26.56 | 19.30 | 6.44 |
-| `read` | 122.95 | 254.50 | 124.94 | 170.03 | 16.15 |
-| `delete` | 23.65 | 125.73 | 44.98 | 83.20 | 5.78 |
-| `stale` | 103.94 | 164.82 | 115.62 | 123.03 | 18.73 |
-| `refill` | 32.02 | 28.05 | 40.39 | 19.05 | 1.56 |
-| `mixed` | 241.40 | 433.86 | 256.80 | 285.48 | 27.53 |
-| `scan` | 61.91 | 150.06 | 58.19 | 97.51 | 13.55 |
-| `drop` | 2.68 | 104.31 | 3.13 | 54.69 | 1.35 |
-| the eight after `prep` | 621.66 | 1286.63 | 670.62 | 852.31 | 91.09 |
-| whole process, `task-clock` | 670.2 | 1338.4 | 718.5 | 907.0 | 136.9 |
-| whole process, cycles ×10⁹ | 2.849 | 5.713 | 3.062 | 3.868 | 0.574 |
+| n = 10⁶ | `prep` | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight after `prep` | whole process, `task-clock` ms | whole process, cycles ×10⁹ |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `churn-gen` | 17.23 | 42.35 | 143.77 | 40.20 | 124.48 | 42.64 | 277.21 | 70.45 | 2.75 | 743.86 | 790.7 | 3.344 |
+| `churn-arena1l` | 17.12 | 32.94 | 101.49 | 68.72 | 131.83 | 44.81 | 251.87 | 60.76 | 3.19 | 695.59 | 744.7 | 3.145 |
+| `churn-hashmap` | 18.74 | 35.98 | 278.62 | 141.20 | 187.47 | 34.33 | 482.55 | 165.10 | 117.72 | 1442.96 | 1488.5 | 6.304 |
+| *below this line: not compared* | | | | | | | | | | | | |
+| *`churn-tomb-flat`: does not reclaim; shown for reference, not compared* | 17.20 | 23.27 | 116.51 | 35.39 | 111.23 | 12.07 | 197.05 | 44.73 | 4.18 | 544.44 | 588.0 | 2.485 |
+| *`churn-null`: the baseline, not a contestant* | 17.15 | 14.36 | 19.69 | 6.24 | 20.38 | 4.83 | 48.89 | 13.88 | 1.39 | 129.66 | 177.1 | 0.740 |
 
-**The row of eight is the phases once each, and that weighting is this benchmark's.** The phases
-disagree about who is ahead, so no single figure stands for them; a reader has to weigh them by
-what their own program does.
+`churn-tomb-flat` deletes by writing one word, never reuses a slot and only grows. The workload
+makes `2n` insertions in all, so that array stops at `2n` slots and is charged nothing for it; a
+program that runs long keeps every object it ever made there.
+
+**The column of eight is the phases once each, and that weighting is this benchmark's.** The
+phases disagree about who is ahead, so no single figure stands for them; a reader has to weigh
+them by what their own program does.
 
 `churn-gen`'s time with `churn-null`'s taken off both sides, as a share of the other's, and in
-brackets the other's as a share of `churn-gen`'s:
+brackets the other's as a share of `churn-gen`'s. No share is taken of `churn-tomb-flat`:
 
 | `churn-gen`, of | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight |
 |---|---|---|---|---|---|---|---|---|---|
-| `churn-hashmap` | 141% (71%) | 45% (223%) | 15% (671%) | 58% (171%) | 115% (87%) | 53% (190%) | 35% (282%) | 1% | 44% (225%) |
-| `churn-arena` | 133% (75%) | 98% (102%) | 46% (219%) | 88% (114%) | 78% (127%) | 93% (107%) | 108% (92%) | 75% (134%) | 92% (109%) |
-| `churn-tomb` | 207% (48%) | 69% (144%) | 23% (433%) | 82% (122%) | 174% (57%) | 83% (121%) | 58% (174%) | 2% | 70% (143%) |
+| `churn-arena1l` | 151% (66%) | 152% (66%) | 54% (184%) | 93% (107%) | 95% (106%) | 112% (89%) | 121% (83%) | 76% (132%) | 108% (92%) |
+| `churn-hashmap` | 129% (77%) | 48% (209%) | 25% (397%) | 62% (161%) | 128% (78%) | 53% (190%) | 37% (267%) | 1% | 47% (214%) |
 
-`drop` with the driver off is 1.3 ms for the store and 1.8 for the arena, against 103.0 for the
-hash map and 53.3 for the tombstone array. Over the whole process, cycles with `churn-null`'s
-taken off, `churn-gen` takes 44% of `churn-hashmap`'s, 91% of `churn-arena`'s and 69% of
-`churn-tomb`'s, and they take 226%, 109% and 145% of its.
+Over the whole process, cycles with `churn-null`'s taken off, `churn-gen` takes 108% of
+`churn-arena1l`'s and 47% of `churn-hashmap`'s, and they take 92% and 214% of its, which is what
+the phases added up say.
 
-**Against the arena the store is roughly level.** 92% of its time over the eight phases: less
-in `delete` (46%), `refill` (78%), `stale` (88%) and `mixed` (93%), the same in `read` (98%),
-more in `fill` (133%) and `scan` (108%). The two are one structure, flat arrays and a
-generation, one written by hand and one generated with its theorems.
+**Against Build your own the store is about a tenth slower at this size.** It takes 108% of
+`churn-arena1l`'s time over the eight phases: much less in `delete` (54%), a little less in
+`stale` (93%) and `refill` (95%), and more in `read` (152%), `fill` (151%), `scan` (121%) and
+`mixed` (112%). The aim for this row is to be level, and this is the distance from it. The two
+are one kind of structure, flat arrays and a generation, one written by hand and one generated
+with its theorems.
 
-**One round.** These are 40 processes of one build. The ring's rows moved by about 5% between
-rounds with their code unchanged, so a churn share is good to no better than that, and nothing
-here says how much worse. A share of 92% or 98% is within that of 100%.
+**One round.** These are 40 processes of one build, and the only round on this code: the driver
+and the way a value is made changed in the commit that added the probes, so no earlier round's
+times stand beside these. The ring's rows moved by about 5% between rounds with their code
+unchanged, so a churn share is good to no better than that, and nothing here says how much
+worse.
 
 ### What the store loses, and what it lacks
 
-- **`fill`: 141% of the hash map's time, 133% of the arena's, 207% of the tombstone array's.**
-  All three were made with room for `n`. The store has no call that reserves, so each word of
-  each new slot is a write past the end of an array, which then grows (the growth path,
-  `Mem.putGrow`). The ring's `build` shows the same thing against the same kind of opponent.
-- **Peak memory.** `/usr/bin/time`, one run each at n = 10⁶, resident set at its peak: 94.2 MB
-  for `churn-null`, 143.7 for `churn-gen`, 159.7 for `churn-hashmap`, 149.5 for `churn-tomb`.
-  With the driver's taken off that is 50 MB for the store, 55 for the tombstone array and 65
-  for the hash map. `churn-arena` was 136.0, 42 with the driver's off, when it kept a record per
-  slot, and has not been measured since it became four arrays. The store's arrays grow by
-  doubling and can hold up to twice what is used; an array made with room for `n` holds what it
-  uses.
+- **`fill`: 151% of Build your own's time and 129% of the hash map's.** Both were made with room
+  for `n`. The store has no call that reserves, so each word of each new slot is a write past
+  the end of an array, which then grows (the growth path, `Mem.putGrow`). The ring's `build`
+  shows the same thing against the same kind of opponent. How much of the 151% is the growth
+  and how much is the rest of an allocation has not been separated.
+- **`read` and `scan`: 152% and 121% of Build your own's time.** See the counts below.
 - **`scan` is not the scan a slot map could have.** The library has no operation that visits
   every live object of a kind, so `scan` follows the driver's table of live handles, which after
   the churn is a random walk over the slots, for every contestant. A walk in slot order would be
   one pass over two flat arrays.
+- **Peak memory has not been measured on this code.** An earlier measurement was of earlier
+  writings of the opponents and is withdrawn.
 
 A way to reserve and a way to iterate are in [`TODO.md`](../../TODO.md). Neither is done.
 
-### Instructions by phase, and why they do not rank the contestants as time does
+### Instructions, cycles and one cache counter
 
-`churn-X-p<k>` runs the first `k` phases of `X` and leaves the process without releasing
-anything; the difference between neighbours is the instructions of one phase. One run of each
-with `perf stat`, n = 10⁶, ×10⁶. The floor, a process that runs no phase, is 178.6. `churn-arena`
-is not in these tables: its chain was taken before it was rewritten and has not been taken
-again. Its whole process is in the paragraph after them.
+Whole process at n = 10⁶, median of the 40 processes, with `churn-null`'s taken off (its own are
+1.803·10⁹ instructions, 0.740·10⁹ cycles and 0.58·10⁶ loads filled from DRAM, the script's
+`ls_refills_from_sys.ls_mabresp_lcl_dram`):
 
-| instructions ×10⁶ | `prep` | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` |
-|---|---|---|---|---|---|---|---|---|---|
-| `churn-gen` | 232.3 | 438.4 | 311.7 | 184.2 | 303.1 | 169.0 | 831.8 | 303.6 | 36.0 |
-| `churn-hashmap` | 234.9 | 343.5 | 280.8 | 212.3 | 319.8 | 140.5 | 982.9 | 290.4 | 143.3 |
-| `churn-tomb` | 232.3 | 219.0 | 248.1 | 153.2 | 242.2 | 71.6 | 583.0 | 245.8 | 130.5 |
-| `churn-null` | 232.3 | 93.0 | 220.6 | 79.7 | 220.6 | 28.0 | 284.1 | 214.6 | 18.0 |
+| driver off, whole process | instructions ×10⁹ | cycles ×10⁹ | loads filled from DRAM ×10⁶ |
+|---|---|---|---|
+| `churn-gen` | 1.419 | 2.603 | 8.75 |
+| `churn-arena1l` | 1.091 | 2.404 | 7.52 |
+| `churn-hashmap` | 1.550 | 5.563 | 15.39 |
+| *`churn-tomb-flat`, not compared* | 0.697 | 1.745 | 5.66 |
 
-**The driver is most of some of these.** In `read` it is 220.6 of `churn-gen`'s 311.7, 71%: its
-loops are `for`s whose `UInt64` state is allocated at every step. In time it is 16.2 ms of 123.0,
-13%. So an instruction figure means nothing until `churn-null`'s is taken off, and with it off:
+- Against `churn-arena1l` the store executes 130% of its instructions, takes 108% of its cycles
+  and has 116% of its fills from DRAM.
+- Against `churn-hashmap` the store executes 92% of its instructions, takes 47% of its cycles
+  and has 57% of its fills from DRAM.
 
-| instructions ×10⁶, driver off | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight |
-|---|---|---|---|---|---|---|---|---|---|
-| `churn-gen` | 345.4 | 91.0 | 104.5 | 82.5 | 141.0 | 547.7 | 89.0 | 18.0 | 1419.1 |
-| `churn-hashmap` | 250.5 | 60.2 | 132.6 | 99.2 | 112.5 | 698.7 | 75.7 | 125.3 | 1554.7 |
-| `churn-tomb` | 126.0 | 27.4 | 73.6 | 21.5 | 43.6 | 298.8 | 31.1 | 112.5 | 734.5 |
-
-| `churn-gen`'s instructions, of | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | the eight |
-|---|---|---|---|---|---|---|---|---|---|
-| `churn-hashmap` | 138% (73%) | 151% (66%) | 79% (127%) | 83% (120%) | 125% (80%) | 78% (128%) | 118% (85%) | 14% (696%) | 91% (110%) |
-| `churn-tomb` | 274% (36%) | 332% (30%) | 142% (70%) | 383% (26%) | 323% (31%) | 183% (55%) | 286% (35%) | 16% (625%) | 193% (52%) |
-
-Over the whole process, median of the 40 processes with `churn-null`'s taken off, ×10⁹:
-`churn-tomb` 0.735, `churn-arena` 0.979, `churn-gen` 1.419, `churn-hashmap` 1.557. So `churn-gen`
-executes 145% of the arena's instructions, 193% of the tombstone array's and 91% of the hash
-map's, and they execute 69%, 52% and 110% of its.
-
-Set beside the table of times:
-
-- In `read` the store executes 151% of the hash map's instructions and takes 45% of its time;
-  332% of the tombstone array's and 69% of its time.
-- In `scan`, 118% and 286% of their instructions, and 35% and 58% of their time.
-- Over the whole process the store executes 145% of the arena's instructions and takes 91% of
-  its cycles; 193% of the tombstone array's and 69% of its cycles. The tombstone array executes
-  the fewest instructions of the four and is third in time.
-
-So instructions do not rank the four as time does. What can be said about why, without
+So instructions do not rank the contestants as time does. What can be said about why, without
 measuring more than was measured:
 
-- **Structure.** A live object of the store is two words in an array the store holds, and of
-  the arena it is four words in four arrays: both are flat, and neither allocates to delete or
-  to reuse. A live object of the hash map is a heap object of its own, reached through a pointer
-  in the container, and of the tombstone array it is two, the `Option` and the record.
+- **Structure.** The store keeps a class's objects in two arrays, `hdr` and `fld` of a `Table`
+  (`FlatStore/MemPrim/Store.lean`): one access reads one word of `hdr`, which holds the
+  generation, and two consecutive words of `fld`. `churn-arena1l` keeps the generation beside
+  the fields and one access reads three consecutive `UInt32`s of one array. Both are flat, and
+  neither allocates to delete or to reuse. A live object of the hash map is a record of its own
+  on the heap, reached from a list cell in a bucket.
 - **Order.** `read`, `stale`, `mixed` and `scan` visit objects in an order unrelated to the order
   they were allocated in. The ring never did, and there this file withdrew the claim that the
   store's layout showed in its instructions per cycle.
-- **One counter.** The script counts loads filled from DRAM
-  (`ls_refills_from_sys.ls_mabresp_lcl_dram`). Whole process, n = 10⁶, median of 40: 0.18·10⁶ for
-  `churn-null`, 7.27 for `churn-gen`, 9.44 for `churn-tomb`, 10.61 for `churn-arena`, 14.12 for
-  `churn-hashmap`. With the driver's off, the store has 51% of the hash map's, 77% of the
-  tombstone array's and 68% of the arena's, beside 44%, 69% and 91% of their cycles.
+- **The counter.** For the hash map the fills from DRAM and the cycles move the same way and by
+  similar amounts. Across the hand-written layouts they move the same way too: the four-array
+  writing has 12.14·10⁶ with the driver's off, the two-array one 9.72 and the one-array one
+  7.52, in the order of their times (below). It is one counter on one machine, and nothing here
+  takes apart the other ways the contestants differ, in instructions, in branches and in what
+  they call. Putting the store's header word in its field array is the experiment that would
+  say whether that is the distance to `churn-arena1l`, and it has not been made.
 
-For the hash map and the tombstone array the counter and the time move together and by similar
-amounts. For the arena they do not: it has about half again the store's fills from DRAM and
-takes about the same time. So that counter is not the account of the time, and nothing here
-takes apart the other ways the contestants differ, in allocation, in branches and in what they
-call.
+**Instructions by phase have not been retaken.** `churn-X-p<k>` runs the first `k` phases of `X`
+and leaves the process without releasing anything, so the difference between neighbours is one
+phase's instructions. The tables an earlier revision had here were of the driver and the
+writings before this round and are withdrawn rather than left beside times they do not match.
+The driver is a large part of any such count: its loops are `for`s whose `UInt64` state is
+allocated at every step, and `churn-null` executes 1.80 of `churn-gen`'s 3.22·10⁹ instructions
+over the whole process, so an instruction figure means nothing until `churn-null`'s is taken
+off.
 
-Instructions per object, from the three sizes: 2810.1 for `churn-gen` and 1391.0 for
-`churn-null`, the same on both stretches, so neither has a term that grows faster than `n`;
-2369.6 for `churn-arena` and 2124.9 for `churn-tomb`, straight as well; 2960 and then 3203 for
-`churn-hashmap`, which is not straight and is not growing like `n²` either.
+Instructions per object, from the three sizes: 3043.7 for `churn-gen`, 2715.9 for
+`churn-arena1l`, 2321.9 for `churn-tomb-flat` and 1624.7 for `churn-null`, each the same on both
+stretches, so none of them has a term that grows faster than `n`. `churn-hashmap`'s is 3185 from
+125000 to 10⁶ and 3569 from there to 2·10⁶, which is not straight and is not growing like `n²`
+either.
+
+### What each contestant allocates
+
+Calls to `lean_alloc_small_object_core` in each phase over `churn-null`'s, at n = 10⁵, counted
+exactly by callgrind (`scripts/alloc-count.sh --phases "…" --minus churn-null 100000`). A cell is
+good to about ±4, for the reason in that script's header. The published rows:
+
+| phase | operations | `churn-gen` | `churn-arena1l` | `churn-hashmap` | *`churn-tomb-flat`* |
+|---|---|---|---|---|---|
+| `fill` | 10⁵ insertions | 1 | 4 | 200,003 | 2 |
+| `read` | 10⁵ reads | 1 | 0 | −1 | 3 |
+| `delete` | 5·10⁴ deletions | 1 | 2 | 1 | 1 |
+| `stale` | 10⁵ probes, half live | −1 | 0 | 50,001 | −1 |
+| `refill` | 5·10⁴ insertions into freed slots | 2 | 6 | 100,003 | 4 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,089 | 50,071 | 288,571 | 50,036 |
+| `scan` | 10⁵ reads | 1 | 0 | 1 | 3 |
+| `drop` | | −1 | −1 | −1 | 0 |
+
+The probes:
+
+| phase | operations | `churn-gen-naive` | `churn-arena-rec` | `churn-arena` | `churn-arena2l` | `churn-hashmap-pack` | `churn-tomb` |
+|---|---|---|---|---|---|---|---|
+| `fill` | 10⁵ insertions | 3 | 100,001 | 5 | 4 | 100,001 | 200,001 |
+| `read` | 10⁵ reads | −1 | 1 | 0 | 0 | 0 | 2 |
+| `delete` | 5·10⁴ deletions | 1 | 50,002 | 3 | 2 | 2 | 2 |
+| `stale` | 10⁵ probes, half live | 100,000 | −1 | −1 | 1 | 50,000 | 0 |
+| `refill` | 5·10⁴ insertions into freed slots | 3 | 50,003 | 7 | 4 | 50,002 | 100,001 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,087 | 296,372 | 50,088 | 50,072 | 169,305 | 227,089 |
+| `scan` | 10⁵ reads | 1 | 1 | 0 | 1 | 1 | 2 |
+| `drop` | | −1 | 0 | 0 | −1 | −1 | 0 |
+
+Every row but `mixed` reads per operation: two cells for a hash-map insertion, one `Option` for
+a hash-map hit, a record for every insertion, deletion and reuse of `churn-arena-rec`, and to
+within a handful a phase nothing for the store or for any of the flat hand-written layouts.
+
+**The `mixed` row is not a count of what the structures allocate.** Each contestant's loop
+carries a different state, so it boxes a different number of `UInt64`s. A review counted, by
+caller, 3.00 per pair of probes for `churn-null`, 4.00 for `churn-arena`, 5.39 for
+`churn-hashmap` and 5.55 for `churn-gen`, and no function of the store is among the callers; the
+flat layouts' 50,0xx is that one extra box per pair and nothing per store operation. So the
+times of `mixed` do compare across the columns, with this left in them: `churn-gen` makes 1.55
+more allocations per pair than a flat hand-written layout, 7.75·10⁵ at n = 10⁶, estimated at 1%
+to 2% of `churn-gen`'s `mixed` and against it. The estimate is the count times an assumed 15 to
+25 cycles for an allocation and its release, not a measurement. `churn-arena-rec`'s 296,372 says
+its write-back in a probe allocates as well; how many per write has not been taken apart.
+
+`churn-gen-naive`'s 100,000 in `stale` is one small object per probe more than `churn-gen`. The
+store's read path cannot allocate, since `alive` is a `Bool` and a getter returns a `UInt32`, and
+callgrind puts the allocation in the loop's own body; which value it is has not been pinned down.
+
+Growing an array is not in these tables, since a block that large does not come from the
+small-object allocator: over the eight phases at n = 10⁵ and over `churn-null`'s, there are 36
+such allocations for `churn-gen`, 34 of them in `fill`, against 2 for `churn-arena1l` and 4 for
+`churn-tomb-flat`.
 
 ### Over `n`
 
@@ -564,26 +600,36 @@ and in brackets the other's as a share of its:
 
 | the eight phases, driver off | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| `churn-gen`, of `churn-hashmap` | 70% (143%) | 44% (225%) | 48% (206%) |
-| `churn-gen`, of `churn-arena` | 118% (85%) | 92% (109%) | 94% (106%) |
-| `churn-gen`, of `churn-tomb` | 105% (95%) | 70% (143%) | 72% (139%) |
+| `churn-gen`, of `churn-arena1l` | 128% (78%) | 108% (92%) | 113% (88%) |
+| `churn-gen`, of `churn-hashmap` | 60% (168%) | 47% (214%) | 49% (205%) |
 
-**At n = 125000 the picture is different.** The arena and the tombstone array are both ahead
-over the eight phases. The store's `read` takes 132% of the arena's time and 102% of the
-tombstone array's, where it takes 98% and 69% at 10⁶; its `scan` 128% and 111%; its `mixed` 119%
-and 114%. `delete` takes less than each of the others' at every size (51%, 84% and 63% of the
-hash map's, the arena's and the tombstone array's here; 33%, 74% and 46% at 2·10⁶), `drop` stays
-far below the hash map's and the tombstone array's, and `fill` stays behind. A phase at that
-size is 1 to 13 ms with a driver of 0.1 to 2.6 ms in it, so those shares are coarser than the
-ones at 10⁶. At 2·10⁶ the eight phases stand as at 10⁶.
+**At n = 125000 the store is further behind Build your own**, and why has not been looked into.
+Its `read` takes 188% of `churn-arena1l`'s time there and its `scan` 196%, where they take 152%
+and 121% at 10⁶ and 170% and 123% at 2·10⁶; its `mixed` 118%, 112% and 113%. `delete` takes less
+than `churn-arena1l`'s at every size, 83%, 54% and 78%, and `fill` more, 190%, 151% and 155%.
+Against the hash map `fill` and `refill` are the phases it loses at 10⁶ and 2·10⁶, and `fill`
+alone at 125000. A phase at the smallest size is 2 to 10 ms, `drop` aside, with a driver of 0.6
+to 3 ms in it, so those shares are coarser than the ones at 10⁶.
 
-### The arena was written twice
+### Build your own, in four writings
 
-`churn-arena` first kept one record per slot, `Array Slot`, and updated a slot with
+The published row is the fourth way this structure was written here, and each is a variant.
+One round, n = 10⁶, the eight phases with `churn-null`'s taken off:
+
+| Build your own's layout | variant | what one access reads | ms | `churn-gen`'s time, of its | its time, of `churn-gen`'s |
+|---|---|---|---|---|---|
+| a record per slot, `Array Slot`, updated with `modify` | `churn-arena-rec` | a pointer, then a record | 1105.7 | 56% | 180% |
+| four parallel arrays of scalars | `churn-arena` | one word from each of three arrays | 650.5 | 94% | 106% |
+| generations in one array, key and value interleaved in a second | `churn-arena2l` | one word and two consecutive words | 582.1 | 106% | 95% |
+| generation, key and value in one array, three to a slot | `churn-arena1l` | three consecutive words | 565.9 | 108% | 92% |
+| (`churn-gen`, for reference) | | one word and two consecutive words | 614.2 | | |
+
+**The first writing** kept one record per slot and updated a slot with
 `slots.modify i fun s => { s with … }`. That is the natural writing in Lean and it reads as an
 update in place. Counting allocations in a run showed it was not: over `churn-null`, the phase
-of 5·10⁴ deletions made 50,001 allocations and the phase of 5·10⁴ insertions into freed slots
-50,003, at n = 10⁵. Every deletion and every reuse allocated a record and released the old one.
+of 5·10⁴ deletions makes 50,002 allocations and the phase of 5·10⁴ insertions into freed slots
+50,003, at n = 10⁵. Every deletion and every reuse allocates a record and releases the old one,
+and its count in `mixed` says a probe's write-back allocates too.
 
 Why: `Array.modify` does write a placeholder into the array's cell before it calls the function
 it is given, so that the record has one reference left. But the compiler's reset/reuse pass
@@ -591,23 +637,54 @@ places its test of the record's reference count as early as it can after the rec
 read, and the write that empties the cell does not mention the record, so the test goes before
 it. At that point the array still holds the record and the test always reports it shared. The
 generated C has the branch that updates in place, and a first check that saw the branch there
-took the arena for correct; no run takes it. A probe file tried five writings: `modify`,
+took the structure for correct; no run takes it. A probe file tried five writings: `modify`,
 reading the scalars out before `modify`, and emptying the cell by hand with `set!` all
 allocate; `Array.swapAt!` does not, because it hands the record over and empties the cell in
-one step. `Churn.Tomb.bump` was never affected, for a reason of its own: its function matches
-on the `Option` in two arms, which keeps the test after the write.
+one step.
 
-Two repairs were measured, each the median of 7 processes at n = 10⁶ for the whole workload.
-Keeping `Array Slot` and using `swapAt!`: 928 ms. Four parallel arrays of scalars, no record at
-all: 686 ms, which is what `churn-arena` is now. Before either it was 1077 ms.
+Its instructions are not straight in `n` either: 3460 per object from 125000 to 10⁶ and 3380
+from there to 2·10⁶, and from n = 5·10⁵ to 10⁶ its `delete`, `refill` and `mixed` were measured
+at 2.5 to 2.6 times the instructions where its other phases take 2.0. That has not been
+explained.
 
-What it did to the published shares, both from rounds of 40 processes with the driver's taken
-off: over the eight phases the store took about 56% of the first arena's time, and takes about
-92% of this one's. The first figure was the arena's allocation and not the store.
+**The second** has no record: a slot is one index into `gens`, `links`, `keys` and `vals`. It
+allocates nothing to delete or to reuse. **The third and the fourth** move what one access reads
+closer together, to two arrays and then to one. The fourth is the store's own way of keeping a
+kind's fields next to each other with the header word moved in beside them; the store keeps the
+header in a second array. None of the four depends on what the data is. A layout that packs key
+and value into one `Nat` was timed in a review and is faster still, and it works only while the
+key stays below 2³⁰, as it does here; it is not counted as a way to write the structure and is
+not in the repository.
 
-It is worth knowing for anyone writing such a structure by hand in Lean: a record update inside
-`Array.modify` can allocate every time while looking in place, in the source and in the
-generated C, and the way to find out is to count allocations.
+So written by hand, the version that comes to mind first takes 180% of the library's time and
+nothing in its source or in the generated C says so; three changes of layout later the best one
+takes 92%. It is worth knowing for anyone writing such a structure in Lean: a record update
+inside `Array.modify` can allocate every time while looking in place, and the way to find out is
+to count allocations (`scripts/alloc-count.sh`).
+
+### The churn's probes
+
+Six variants that are not published rows. Each differs from one of them along one axis. Shares
+are of the same round, n = 10⁶, the eight phases with `churn-null`'s taken off.
+
+- **`churn-gen-naive`** is `churn-gen` with only what a first reading of the slot map's page
+  gives: a checked getter per field, `alive` as a plain `Bool`, a checked setter. A probe that
+  may be dead tests liveness four times where `churn-gen` tests once. It takes 107% of
+  `churn-gen`'s time over the eight phases, 655.8 ms against 614.2, and 125% in `stale`, with
+  `fill`, `read` and `refill` within 2% either way.
+- **`churn-arena-rec`**, **`churn-arena`** and **`churn-arena2l`** are Build your own's first
+  three writings, [above](#build-your-own-in-four-writings).
+- **`churn-hashmap-pack`** is `churn-hashmap` with the record packed into one `Nat`, so the map
+  is `Std.HashMap Nat Nat` and an entry is one heap object and not two; `m[p]?` is left as it
+  is. 843.7 ms against 1313.3, and `churn-gen` takes 73% of its time where it takes 47% of the
+  plain one's. It says how much of the hash map's time is the second object of an entry. It is
+  not what a user of the container writes, and it works only while the key stays at or below
+  2³¹ − 1, since the packed value has to stay under 2⁶³ not to become a big number (the bignum
+  path). A hash map of `UInt64` would hold any value and box every one.
+- **`churn-tomb`** is the tombstone array as `Array (Option Rec)`, a deletion writing `none`: the
+  type a user reaches for first. Like `churn-tomb-flat` it reclaims nothing and is not compared.
+  933.8 ms against `churn-tomb-flat`'s 414.8; a live entry in it is two heap objects, the
+  `Option` and the record, and that is the difference between the two.
 
 ### What this workload is not
 
@@ -615,13 +692,27 @@ generated C, and the way to find out is to count allocations.
 - **No object holds a handle to another.** In a program stale handles mostly come from objects
   that refer to each other; here they come from the driver's table.
 - **The live set stays at `n`**, and **probes are uniform**. A program with a hot set keeps it in
-  cache under any of the four.
-- **`2n` insertions in all.** That is why the tombstone array, which never reuses a slot, does
-  well: it ends at `2n` entries. A program that runs long keeps every object it ever made in
-  that array, and nothing in these phases charges for it.
-- **`stale` and `drop` are the store's best cases by construction**, a compare of one word
-  against a failed lookup, and a few arrays against an object for every entry. **`fill` is its
-  worst.**
+  cache under any of the contestants.
+- **`2n` insertions in all.** That is why a structure that never reuses a slot is charged
+  nothing here: it ends at `2n` slots.
+- **`stale` and `drop` are the store's best cases against the hash map by construction**, a
+  compare of one word against a failed lookup, and a few arrays against two objects for every
+  entry. **`fill` is its worst.**
+- **`stale` never probes a slot that has been reused.** It runs before `refill`, so the slot
+  behind each dead handle is on the free list and holds no other object. A stale handle to a
+  slot that another object now has is probed only in `mixed`, by its probes at original handles.
+  In time the two are one compare of a word either way.
+- **`mixed` reuses what it just freed.** The free list is empty when a round starts, each round
+  deletes `n / 32` and then inserts `n / 32`, so an insertion gets a slot that round freed, about
+  750 KB of slots at n = 10⁶ and most likely still in cache. That is a free list's best case, and
+  it favours `churn-gen` and `churn-arena1l` over the hash map, whose new id lands wherever it
+  hashes. This is read off the code; no run with another order was made.
+- **`read` and `stale` use one permutation**, so they walk the slots in the same order and are
+  not two independent samples of a random order.
+- **The driver that is subtracted is an estimate, and `delete` leans on it most.** `churn-null`'s
+  `delete` is 6.24 ms of `churn-gen`'s 40.20. A review found the same driver source in two
+  binaries 4 ms apart in `mixed`, with every other phase equal; that is what a different link
+  does to it.
 - **A hash map is often not the alternative.** A cache with eviction is `mixed`, but it is looked
   up by key, and a slot map does not do that; there the hash map is an index kept beside the
   store.
@@ -670,10 +761,12 @@ probes, each with the axis along which it leaves a published row:
   per node, so every push finds the list empty; with `-0e` (`b-gen-0e`, `b-own-gen-0e`) only the
   nodes are allocated.
 
-- **`churn-gen`, `churn-hashmap`, `churn-arena`, `churn-tomb`, `churn-null`** are the contestants
-  of [the churn workload](#the-churn-workload), and `churn-X-p<k>` runs `X`'s first `k` phases and
-  leaves the process without releasing anything, for counting a phase's instructions by
-  difference.
+- **`churn-gen`, `churn-arena1l`, `churn-hashmap`, `churn-tomb-flat`, `churn-null`** are the rows
+  of [the churn workload](#the-churn-workload), the fourth shown and not compared and the fifth
+  the driver alone. **`churn-gen-naive`, `churn-arena-rec`, `churn-arena`, `churn-arena2l`,
+  `churn-hashmap-pack`, `churn-tomb`** are [its probes](#the-churns-probes). `churn-X-p<k>` runs
+  `X`'s first `k` phases and leaves the process without releasing anything, for counting a
+  phase's allocations or instructions by difference.
 
 And `model`, `hot-slotmap`, `hot-hand`, `hot-hashmap`, `words`, and `churn-slotmap`, which frees
 64 slots in a row and takes them straight back, has no opponent and reads no stale handle; the
@@ -716,8 +809,13 @@ those phases measure is `hand`'s loop and not a floor for anything. Earlier revi
 ./scripts/bench-cycles.sh --rounds 40 --variants "gen-proof own-gen hashmap arrayidx2 arrayidx"
                                      # the ring's five published rows; the last is the control
 ./scripts/bench-cycles.sh --rounds 40 \
-    --variants "churn-gen churn-hashmap churn-arena churn-tomb churn-null"
+    --variants "churn-gen churn-arena1l churn-hashmap churn-tomb-flat churn-null"
                                      # the churn's rows; the driver alone is the control
+./scripts/bench-cycles.sh --rounds 40 --variants "churn-gen churn-gen-naive churn-hashmap \
+    churn-hashmap-pack churn-arena churn-arena-rec churn-arena2l churn-arena1l churn-tomb \
+    churn-tomb-flat churn-null"      # the same with the six probes, about 25 minutes
+./scripts/alloc-count.sh --phases "churn-gen churn-arena1l churn-hashmap churn-tomb-flat" \
+    --minus churn-null 100000        # allocations per phase, counted
 ```
 
 ## Numbers (Lean v4.37.0-rc1)

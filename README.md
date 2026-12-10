@@ -33,19 +33,25 @@ On this memory FlatStore implements:
 
   **The churn** inserts 10⁶ objects, reads them in random order, deletes half, probes handles of
   which half have died, reuses the freed slots, and then mixes all of that, each phase timed on
-  its own. It prices a program that does use the guarantees, against a `Std.HashMap`, an array of
-  tombstones and a generational arena written by hand. With the driver's own time taken off,
-  over its eight phases added up FlatStore takes about **44% of the hash map's time** and about
-  **70% of the tombstone array's**, which take 225% and 143% of its; in the mixed phase, 53% and
-  83% of theirs, which take 190% and 121% of its; deleting, 15% and 23%, which take 671% and
-  433%. Against the arena it is roughly level: about **92% of its time** over the eight phases,
-  which takes 109% of FlatStore's, less when deleting and more when filling and scanning. The
-  two are the same structure, flat arrays and a generation; what the library offers beside that
-  speed is a theorem for every operation. Filling is the phase FlatStore loses to all three:
-  141% of the hash map's time, 133% of the arena's and 207% of the tombstone array's, which take
-  71%, 75% and 48% of its. All three were made with room for their entries and FlatStore has no
-  way to reserve. The phases do not add up to one figure a reader can use; how they weigh is the
-  reader's program's business.
+  its own. It prices a program that does use the guarantees. A structure is compared in it only
+  if it gives memory back when an object is deleted, so that a later insertion can use the room;
+  one that does not is doing less and is not compared. Two are: **Build your own**, the same
+  structure written by hand without the library, a slot array, a free list and a generation in
+  every handle, with no theorem about any of it, in the best layout we know how to write; and a
+  `Std.HashMap`. (Rust's crates for the first are called generational arenas. It frees and
+  reuses single objects; it is not an allocator that only grows.)
+
+  With the driver's own time taken off, at n = 10⁶ and over the eight phases added up, FlatStore
+  takes about **108% of Build your own's time**, which takes about 92% of FlatStore's. It is
+  about 113% at n = 2·10⁶ and about 128% at n = 125000, so the library is a tenth or so slower
+  than the best hand-written structure we could write and further behind when the structure is
+  small. The aim is to be level with it. What the library offers beside a speed of that order is
+  a theorem for every operation, and the first version of Build your own that comes to mind, a
+  record per slot, takes 180% of the library's time. FlatStore takes about **47% of the hash
+  map's time**, which takes about 214% of FlatStore's. Filling is the phase it loses to both,
+  151% and 129% of their time, partly because they reserve their room and FlatStore has no way
+  to. The phases do not add up to one figure a reader can use; how they weigh is the reader's
+  program's business.
 
   A ring figure moves by a few points from one round of measurement to the next, and the churn
   has been measured in one round. The tables, each phase on its own, what each row is, what each

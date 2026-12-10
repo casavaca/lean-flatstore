@@ -85,39 +85,51 @@
 - **Reserving a store's capacity.** Shown by the churn workload and by the ring's `build`, and
   deferred by the owner for this round. A store starts empty and every word of a slot never used
   before is a write past the end of an array (the growth path, `Mem.putGrow`), while the hash
-  map, the arena and the arrays it is measured against are made with room for `n`. It is why
-  `fill` is the churn's one phase the store loses to all three, 133% to 207% of the others' time,
-  and it bears on peak memory, 50 MB there with the driver's taken off: arrays that grow by
-  doubling hold up to twice what is used. The entry on reserving above is what was
-  tried inside `Mem` and did not pay; this one is the call a user would make.
+  map and Build your own are made with room for `n`. It is part of why `fill` is the churn's
+  phase the store loses to both, 151% and 129% of their time; how much of that it is has not
+  been separated. It bears on peak memory as well: arrays that grow by doubling hold up to twice
+  what is used. The entry on reserving above is what was tried inside `Mem` and did not pay;
+  this one is the call a user would make.
 - **Visiting every live object of a kind.** Also shown by the churn workload and also deferred.
   There is no such operation, in the generated API or below it, so the churn's `scan` goes
   through the driver's table of handles, a random walk over the slots after the churn. A walk in
   slot order is one pass over two flat arrays and is what a slot map's user expects to have.
-- **What the churn workload leaves out.** It is published, with a hash map, a generational arena
-  written by hand and an array of tombstones against it (`docs/slotmap/benchmarks.md`). Not in
-  it:
-  1. **The arena's per-phase instructions and its peak memory, taken again.** The arena was
-     rewritten after both were measured: its first writing, a record per slot updated through
-     `Array.modify`, allocated on every deletion and every reuse, which counting allocations
-     showed, and it is now four arrays of scalars (`docs/slotmap/benchmarks.md`, "The arena was
-     written twice"). Its times, cycles and whole-process instructions are from a round after
-     the rewrite; the `-p<k>` chain and `/usr/bin/time` are not.
-  2. **Objects that hold handles to each other**, more than one kind and size, a live set that
+- **The header word beside the fields.** A candidate for the distance left to Build your own,
+  not tested, and a large change. The store reads a slot's header from one array and its fields
+  from another; the best hand-written layout (`churn-arena1l`) keeps generation and fields in
+  consecutive words of one array, and the store takes 108% of its time over the churn's eight
+  phases at n = 10⁶, 152% in `read`. Moving the header into the field array is the experiment
+  that would say whether that is the cause, and it touches the layout every law is proved over.
+- **What the churn workload leaves out.** It is published (`docs/slotmap/benchmarks.md`), with
+  Build your own, the same structure written by hand in the best layout we know
+  (`churn-arena1l`), and a hash map compared against the store, a flat array of tombstones
+  shown beside them and not compared because it reclaims nothing, and six probes. Not in it:
+  1. **Why the smallest size is the worst.** At n = 125000 the store takes 128% of Build your
+     own's time over the eight phases, against 108% at 10⁶ and 113% at 2·10⁶, with `read` at
+     188% and `scan` at 196%. Not looked into.
+  2. **Instructions by phase and peak memory, on this code.** The `-p<k>` chains and
+     `/usr/bin/time` were last taken before the driver changed and before Build your own had
+     its present layout, and the docs withdrew those tables.
+  3. **What `churn-gen-naive` allocates in `stale`**, one small object per probe more than
+     `churn-gen`, in the loop's own body; and what `churn-arena-rec`'s write-back allocates.
+  4. **Objects that hold handles to each other**, more than one kind and size, a live set that
      grows and shrinks, and probes with a hot set.
-  3. **A run long enough to charge the tombstone array** for never reusing a slot: the workload
-     makes `2n` insertions, so that array ends at `2n` entries.
-  4. **An owning schema**: build a tree or a chain, drop a root, and see what its children cost.
-  5. **The driver's loops as tail recursions.** They are `for`s whose `UInt64` state is
-     allocated at every step, which makes the driver 71% of the store's instructions in `read`.
-  6. **More than one round**, so that a churn percentage has a spread.
+  5. **A run long enough to charge a structure that never reuses a slot**: the workload makes
+     `2n` insertions, so the tombstone arrays end at `2n` slots.
+  6. **An owning schema**: build a tree or a chain, drop a root, and see what its children cost.
+  7. **The driver's loops as tail recursions.** They are `for`s whose `UInt64` state is
+     allocated at every step, which makes the driver 1.80 of the store's 3.22·10⁹ instructions,
+     and the contestants' loops in `mixed` box different numbers of them.
+  8. **A `mixed` that does not hand an insertion the slot the same round freed**, and a `stale`
+     that probes slots already reused: both are how the phases happen to be ordered.
+  9. **More than one round**, so that a churn percentage has a spread.
 - **Other workloads.** In order of what they would tell a reader:
-  1. **A hot loop under an access order that is not the allocation order**, at sizes on both
+  10. **A hot loop under an access order that is not the allocation order**, at sizes on both
      sides of a cache boundary, with the ring's opponents. The churn's `read` is this for the
      structures that can delete; the `hot-*` variants are not it as they stand: `hot-slotmap`
      uses the generic API, there is no `hot-arrayidx` and no generated store, and their loops
      are `for`s with a cursor.
-  2. **Build once, walk `K` times**, the ring with a parameter, for the programs that read far
+  11. **Build once, walk `K` times**, the ring with a parameter, for the programs that read far
      more than they allocate.
 - **A baseline that is a structure of arrays.** `arrayidx` is an array of records, which is what
   one writes first. A user after speed would keep an `Array` per field; that is the flat layout
