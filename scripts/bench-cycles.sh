@@ -52,23 +52,26 @@
 # sibling is `cpu10`; `--cpu 6` is on the other CCX, whose pair was free when these were taken.
 #
 # Usage:
-#   scripts/bench-cycles.sh                                   # 40 rounds, gen vs arrayidx2
+#   # With no `--variants`: the rows `docs/slotmap/benchmarks.md` publishes, 40 rounds at the
+#   # three published sizes, as two runs one after the other. First the ring's five rows
+#   # ($RING_ROWS), then the churn's ($CHURN_ROWS). The control is the last variant of a run, so
+#   # the ring's ratios are against `arrayidx` and the churn's against the driver-only
+#   # `churn-null`. Every other option is handed to both runs; `--out x.csv` becomes `x.ring.csv`
+#   # and `x.churn.csv`.
+#   scripts/bench-cycles.sh
+#   scripts/bench-cycles.sh --bins "a.bin b.bin"              # the same, A/B, bootstrapped
+#   # Anything else is named: a probe, at the one size its row is published at.
+#   scripts/bench-cycles.sh --ns 1000000 --variants "gen-for gen-proof"
 #   scripts/bench-cycles.sh --rounds 10 --variants "gen hand"
-#   scripts/bench-cycles.sh --bins "a.bin b.bin"              # A/B two binaries, bootstrapped
-#   # The five published rows, at the three published sizes. The control is the last variant, so
-#   # `arrayidx` goes last and every ratio is against it:
-#   scripts/bench-cycles.sh --rounds 40 \
-#     --variants "gen-proof own-gen hashmap arrayidx2 arrayidx"
-#   # The churn workload, with the driver-only contestant as the control so that every ratio is
-#   # against it:
-#   scripts/bench-cycles.sh --rounds 40 \
-#     --variants "churn-gen churn-hashmap churn-arena churn-null"
 #   # Check that an unsupported event is skipped rather than fatal:
 #   scripts/bench-cycles.sh --rounds 1 --ns 125000 --dram-event no_such_event:u
 set -uo pipefail
 
 ROUNDS=40
-VARIANTS="gen arrayidx2"
+VARIANTS=""
+# The published rows of each workload, control last.
+RING_ROWS="gen-proof own-gen hashmap arrayidx2 arrayidx"
+CHURN_ROWS="churn-gen churn-arena1l churn-hashmap churn-tomb-flat churn-null"
 NS="125000 1000000 2000000"
 BINS=".lake/build/bin/bench"
 CPU=2
@@ -79,6 +82,7 @@ DRAM_EVENT=ls_refills_from_sys.ls_mabresp_lcl_dram:u
 # The variant that measures the per-process floor; one unit of it per round, per binary.
 STARTUP_VARIANT=startup
 
+ARGS=("$@")
 while [ $# -gt 0 ]; do
   case "$1" in
     --rounds)      ROUNDS=$2; shift 2 ;;
@@ -91,6 +95,17 @@ while [ $# -gt 0 ]; do
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+# No variants named: the published rows, one run per workload, since a run has one control. A later
+# option overrides an earlier one, so the `--out` appended here is the one the run reads.
+if [ -z "$VARIANTS" ]; then
+  ring_out=(); churn_out=()
+  if [ -n "$OUT" ]; then
+    ring_out=(--out "${OUT%.csv}.ring.csv"); churn_out=(--out "${OUT%.csv}.churn.csv")
+  fi
+  "$0" "${ARGS[@]}" --variants "$RING_ROWS" "${ring_out[@]}" || exit $?
+  exec "$0" "${ARGS[@]}" --variants "$CHURN_ROWS" "${churn_out[@]}"
+fi
 
 [ -n "$OUT" ] || OUT=$(mktemp -t bench-cycles.XXXXXX.csv)
 

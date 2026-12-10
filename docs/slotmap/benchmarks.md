@@ -241,11 +241,10 @@ between 77% and 82% of FlatStore's cycles. The churn has been measured in one ru
 
 ```
 lake build
-# the ring's rows
-scripts/bench-cycles.sh --rounds 40 --variants "gen-proof own-gen hashmap arrayidx2 arrayidx"
-# the churn's rows
-scripts/bench-cycles.sh --rounds 40 \
-  --variants "churn-gen churn-arena1l churn-hashmap churn-tomb-flat churn-null"
+# the ring's rows, then the churn's: every published row, and nothing else
+scripts/bench-cycles.sh
+# a probe, at the one size its row is published at, against the row it is compared with
+scripts/bench-cycles.sh --ns 1000000 --variants "gen-for gen-proof"
 # one variant, n = 10⁶, six runs in one process, timed per phase
 .lake/build/bin/bench gen-proof 1000000 6
 # allocations per phase, counted exactly under callgrind
