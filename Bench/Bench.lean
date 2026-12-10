@@ -1,4 +1,5 @@
 import Bench.Workload
+import Bench.Churn
 import Bench.Hand
 import Test.OwnGraph
 
@@ -6,10 +7,17 @@ import Test.OwnGraph
 # Benchmark driver
 
 `bench VARIANT [N] [REPS]` runs one variant `REPS` times in this process and prints the time of
-each run, split into phases for the ring workload. Run each variant in its own process: a variant
-that runs after another one in the same process starts with memory the first one already mapped
-and freed, and is measured faster than it is. The first run of a process pays for mapping fresh
-memory; later runs reuse it.
+each run, split into phases for the ring and churn workloads. Run each variant in its own process:
+a variant that runs after another one in the same process starts with memory the first one already
+mapped and freed, and is measured faster than it is. The first run of a process pays for mapping
+fresh memory; later runs reuse it.
+
+There are two workloads. The **ring** builds a graph, writes it, reads it and drops it, and never
+frees an object while it runs; its phases are `build`, `bump`, `sum`, `free`. The **churn**
+workload (`Bench/Churn.lean`) inserts, deletes, reuses slots and reads stale handles, in nine
+phases. A line of either carries its phase times and a checksum; a churn line also carries
+`group=`, which is what `scripts/bench-cycles.sh` compares checksums within. A line with no
+`group=` is the ring's.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
 `hashmap`, `hashmap-grow`, `arrayidx`, `arrayidx2`, `hand`, `model`, `direct`, and the `gen-*` ones
@@ -56,8 +64,23 @@ runs it counts the Lean runtime's start and teardown and no workload. `scripts/b
 runs it once a round and subtracts it, because that fixed cost is the same at every `n` and pushes
 every ratio towards 1.
 
-Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Free and allocate in batches:
-`churn-slotmap`. Memory layer alone: `words`.
+Hot variants (one phase): `hot-slotmap`, `hot-hashmap`, `hot-hand`. Memory layer alone: `words`.
+
+`churn-slotmap` is **superseded** by the churn workload below and is kept because `docs/` quotes
+its name: it frees and allocates 64 consecutive slots in batches, which fragments nothing, has no
+opponent and reads no stale handle.
+
+## The churn workload
+
+`churn-gen`, `churn-hashmap`, `churn-arena`, `churn-null` — this library, a `Std.HashMap` with an
+id counter, a generational arena written by hand, and the driver with every store operation taken
+out. The nine phases are `prep`, `fill`, `read`, `delete`, `stale`, `refill`, `mixed`, `scan`,
+`drop`, in that order, and `Bench/Churn.lean` says what each does and why.
+
+`churn-X-p<k>` runs the first `k` phases and then leaves the process **without tearing anything
+down**, so that `instructions(p k) - instructions(p (k-1))` is phase `k` and not phase `k` plus the
+difference between two teardowns. `-p0` runs no phase and is the floor. Those are diagnostics; the
+rows to publish are the four with no suffix, which end with the real `drop` phase.
 -/
 
 open Example FlatStore FlatStore.MemPrim
@@ -428,6 +451,126 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     return some (#[t0, t1, t1, t1, t1], 0)
   | _ => return none
 
+/-- Milliseconds to two places. The churn workload has nine phases where the ring has four, so its
+short ones — the `drop` of the generated store is under 3 ms at n = 10⁶ — need the second place. -/
+def ms2 (t0 t1 : Nat) : String :=
+  let us := (t1 - t0) / 1000
+  let f := us % 1000 / 10
+  s!"{us / 1000}.{if f < 10 then "0" else ""}{f}"
+
+/-! ## The churn workload's driver
+
+What the driver needs of a contestant, as three fields rather than four copies of the loop below:
+`phase` and `ck` are called nine and one times a run, so going through a closure costs ten indirect
+calls a process and nothing that is being measured. The phases themselves cannot be shared —
+inlining the store's operations into the loop is the whole point — and they are written out per
+contestant in `Bench/Churn.lean`.
+-/
+structure ChurnOps (σ : Type) where
+  init : σ
+  /-- `phase n k st`: phase `k` of the workload at size `n`. -/
+  phase : Nat → Nat → σ → σ
+  ck : σ → UInt64
+
+/-- Not inlined, so that the phase's work happens between the two clock readings around the call,
+for the same reason the ring's phases are wrapped. -/
+@[noinline] def runChurnPhase {σ : Type} (ops : ChurnOps σ) (n ph : Nat) (st : σ) : IO σ :=
+  pure (ops.phase n ph st)
+
+@[noinline] def churnCk {σ : Type} (ops : ChurnOps σ) (st : σ) : IO UInt64 := pure (ops.ck st)
+
+/-- Print, flush and leave the process without tearing anything down.
+
+A `-p` variant's instruction count is read as a difference against the run that stopped one phase
+earlier, and that difference is the phase alone only if both runs end identically — which they do
+not if either frees what it holds, one tearing down `n` objects where the other tears down `n / 2`.
+So neither does. `IO.Process.exit` is C's `exit`, nothing below it runs, and the kernel takes the
+pages back.
+
+Getting the state *not* to be freed took three tries, and the two that failed are worth the lines:
+
+* a **borrowed** argument the callee never reads is erased from the specialized call altogether,
+  and the caller's `lean_dec` then lands before the call. The chain measured teardowns.
+* **parking it in a module-level `IO.Ref`** keeps it alive, but `IO.Ref.set` calls `lean_mark_mt`,
+  which walks the whole object graph marking it thread-shared: 86·10⁶ instructions at n = 10⁶ for
+  this state, 13 per array element, and it grows with the live set, so the chain measured mark
+  walks instead. `perf report` on `churn-gen-p8` is where that showed up.
+* what is written below: the state is **used after the exit**, so its `lean_dec` is placed after a
+  call that never returns, and the use itself never runs. `.lake/build/ir/Bench/Bench.c` is where
+  to check that it still is: `leaveHolding___redArg` has to take two arguments, and the branch that
+  calls it must not `lean_dec` the state first. -/
+@[noinline] def leaveHolding {σ : Type} (st : σ) (line : String) : IO UInt32 := do
+  IO.println line
+  (← IO.getStdout).flush
+  let code : UInt32 ← IO.Process.exit 0
+  -- Never reached, and that is what it is for: `st` is *used* here, so its `lean_dec` is placed
+  -- after a call that does not return. A function that took the state and ignored it had the
+  -- parameter removed by the compiler instead, which put the `lean_dec` back at the call site.
+  let _ ← IO.mkRef st
+  return code
+
+/-- One line: the total, every phase that ran, the checksum group and the checksum. -/
+def churnLine (variant : String) (n i : Nat) (grp : String) (ts : Array Nat) (ck : UInt64) :
+    String := Id.run do
+  let mut out := s!"{variant} n={n} run {i}: total {ms2 ts[0]! ts[ts.size - 1]!} ms"
+  for j in [:ts.size - 1] do
+    out := out ++ s!"  {Churn.phaseNames[j]!} {ms2 ts[j]! ts[j + 1]!}"
+  return out ++ s!"  group={grp}  (checksum {ck})"
+
+/-- One run of a churn contestant: the clock readings around the phases it runs, the checksum, and
+the line. The ninth phase, the `drop`, is here and not in `Bench/Churn.lean` because it is
+`release`, which has to consume the state inside its own call. -/
+def churnRun {σ : Type} (ops : ChurnOps σ) (variant grp : String) (n upto i : Nat) : IO UInt32 := do
+  let mut st := ops.init
+  let mut ts : Array Nat := Array.emptyWithCapacity 10
+  ts := ts.push (← IO.monoNanosNow)
+  -- The eight phases that are the workload. The `drop` is below and **outside** the loop: a
+  -- `release` inside it frees nothing, because the loop's own state holds the second reference to
+  -- the structure and the `drop` column then reads 0.00.
+  for ph in [1:min upto 8 + 1] do
+    st ← runChurnPhase ops n ph st
+    ts := ts.push (← IO.monoNanosNow)
+  let ck ← churnCk ops st
+  if upto == 9 then
+    release st ()
+    ts := ts.push (← IO.monoNanosNow)
+    IO.println (churnLine variant n i grp ts ck)
+    return 0
+  leaveHolding st (churnLine variant n i grp ts ck)
+
+/-- `churn-<contestant>`, or `churn-<contestant>-p<k>` for the one that stops after phase `k`. -/
+def parseChurn (v : String) : Option (String × Nat) :=
+  if !"churn-".isPrefixOf v then none
+  else match (v.drop 6).toString.splitOn "-p" with
+    | [c] => some (c, 9)
+    | [c, k] => k.toNat?.map fun i => (c, min i 9)
+    | _ => none
+
+/-- The contestants that agree on a checksum are one group, and `churn-null` reads no value so it
+is its own; a variant that stops early agrees only with the others that stop there. -/
+def churnGroup (contestant : String) (upto : Nat) : String :=
+  (if contestant == "null" then "churn-null" else "churn")
+    ++ (if upto == 9 then "" else s!"-p{upto}")
+
+def churnDispatch (variant contestant : String) (n upto i : Nat) : IO UInt32 := do
+  let grp := churnGroup contestant upto
+  match contestant with
+  | "gen" =>
+    churnRun ⟨Churn.Gen.St.init, Churn.Gen.phase, Churn.Gen.St.ck⟩
+      variant grp n upto i
+  | "hashmap" =>
+    churnRun ⟨Churn.Hash.St.init, Churn.Hash.phase, Churn.Hash.St.ck⟩
+      variant grp n upto i
+  | "arena" =>
+    churnRun ⟨Churn.Arena.St.init, Churn.Arena.phase, Churn.Arena.St.ck⟩
+      variant grp n upto i
+  | "null" =>
+    churnRun ⟨Churn.Null.St.init, Churn.Null.phase, Churn.Null.St.ck⟩
+      variant grp n upto i
+  | _ => do
+    IO.eprintln s!"unknown churn contestant {contestant}"
+    return 2
+
 def single (variant : String) : Option (Nat → UInt64) :=
   match variant with
   | "hot-slotmap" => some hotSM
@@ -449,6 +592,11 @@ def main (args : List String) : IO UInt32 := do
       let r ← runOne f n
       let t1 ← IO.monoNanosNow
       IO.println s!"{variant} n={n} run {i}: total {ms t0 t1} ms  (checksum {r})"
+    else if let some (c, upto) := parseChurn variant then
+      -- A `-p` variant leaves the process at the end of its first run, so `REPS` is one for it
+      -- whatever is asked for.
+      let rc ← churnDispatch variant c n upto i
+      if rc != 0 then return rc
     else
       IO.eprintln s!"unknown variant {variant}"
       return 2
