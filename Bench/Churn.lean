@@ -604,6 +604,139 @@ def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
 
 end Arena
 
+/-! ## An array of tombstones, which never reuses anything
+
+The naive writing: `Array (Option Rec)`, a handle is an index, a deletion writes `none` and the
+slot is never handed out again. It needs no generation and it recognises a stale handle perfectly,
+because an index is handed out once — and it is O(1) in every phase, so **it should win this
+benchmark**. That is why it is here: it is the floor under what a generation and a free list cost,
+and it is the reminder of what this workload is too short to punish. The array grows with the
+number of insertions ever made, not with the live set — `2n` entries here against a live set of
+`n` — so a program that runs for a day holds every object it ever made. Its `Array` is reserved
+for `n` like everyone else's and pays one doubling when it passes that, which is part of the same
+story and not a handicap.
+
+A live object is two heap cells, the `Option` and the record, against the arena's one and this
+library's none.
+-/
+
+namespace Tomb
+
+structure St where
+  slots : Array (Option Rec)
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨#[], #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- Bump the value of a live slot in place: the `Option` cell and the record are both exclusive
+inside `Array.modify`, so neither is reallocated. -/
+@[inline] def bump (slots : Array (Option Rec)) (i : Nat) (v : UInt32) : Array (Option Rec) :=
+  slots.modify i fun o => match o with
+    | some rc => some { rc with value := v + 1 }
+    | none => none
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨Array.emptyWithCapacity n, Array.emptyWithCapacity n, Array.emptyWithCapacity n,
+        perm, r, acc, miss, pos, key⟩
+    | 2 => Id.run do
+      let mut slots := slots; let mut hs0 := hs0; let mut live := live; let mut key := key
+      for _ in [:n] do
+        key := key + 1
+        let h := slots.size
+        slots := slots.push (some ⟨key, key * 2654435761⟩)
+        hs0 := hs0.push h
+        live := live.push h
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      -- `miss` cannot move here, every handle in `live` is live; the branch is what reading an
+      -- `Option` out of the array costs, and it is the cost this writing has and the others do not.
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        pos := pos + 1
+        match slots[live[perm[j]!]!]! with
+        | some rc => acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+        | none => miss := miss + 1
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut slots := slots; let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        slots := slots.set! live[i]! none
+        live := swapRemove live i
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        pos := pos + 1
+        match slots[hs0[perm[j]!]!]! with
+        | some rc => acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+        | none => miss := miss + 1
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut slots := slots; let mut live := live; let mut key := key
+      for _ in [:n / 2] do
+        key := key + 1
+        live := live.push slots.size
+        slots := slots.push (some ⟨key, key * 2654435761⟩)
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut slots := slots; let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          slots := slots.set! live[i]! none
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          live := live.push slots.size
+          slots := slots.push (some ⟨key, key * 2654435761⟩)
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          pos := pos + 1
+          match slots[p]! with
+          | some rc =>
+            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+            slots := bump slots p rc.value
+          | none => miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          match slots[q]! with
+          | some rc =>
+            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+            slots := bump slots q rc.value
+          | none => miss := miss + 1
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:live.size] do
+        pos := pos + 1
+        match slots[live[j]!]! with
+        | some rc => acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
+        | none => miss := miss + 1
+      return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Tomb
+
 /-! ## The driver alone
 
 The same loops with every store operation taken out: the generator, the two handle tables, the
@@ -651,7 +784,9 @@ def phase (n ph : Nat) (st : St) : St :=
         id := id + 1
       return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
     | 3 => Id.run do
-      let mut acc := acc; let mut pos := pos
+      -- `miss` cannot move here, every handle in `live` is live; the branch is what reading an
+      -- `Option` out of the array costs, and it is the cost this writing has and the others do not.
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
       for j in [:n] do
         let p := live[perm[j]!]!
         pos := pos + 1
@@ -699,7 +834,7 @@ def phase (n ph : Nat) (st : St) : St :=
           acc := acc + (pos + 1) * pos + q.toUInt64
       return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
     | 8 => Id.run do
-      let mut acc := acc; let mut pos := pos
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
       for j in [:live.size] do
         let p := live[j]!
         pos := pos + 1

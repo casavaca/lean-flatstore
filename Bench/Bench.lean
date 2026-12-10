@@ -72,8 +72,9 @@ opponent and reads no stale handle.
 
 ## The churn workload
 
-`churn-gen`, `churn-hashmap`, `churn-arena`, `churn-null` — this library, a `Std.HashMap` with an
-id counter, a generational arena written by hand, and the driver with every store operation taken
+`churn-gen`, `churn-hashmap`, `churn-arena`, `churn-tomb`, `churn-null` — this library, a
+`Std.HashMap` with an id counter, a generational arena written by hand, an `Array (Option Rec)`
+that writes a tombstone and never reuses a slot, and the driver with every store operation taken
 out. The nine phases are `prep`, `fill`, `read`, `delete`, `stale`, `refill`, `mixed`, `scan`,
 `drop`, in that order, and `Bench/Churn.lean` says what each does and why.
 
@@ -563,6 +564,9 @@ def churnDispatch (variant contestant : String) (n upto i : Nat) : IO UInt32 := 
       variant grp n upto i
   | "arena" =>
     churnRun ⟨Churn.Arena.St.init, Churn.Arena.phase, Churn.Arena.St.ck⟩
+      variant grp n upto i
+  | "tomb" =>
+    churnRun ⟨Churn.Tomb.St.init, Churn.Tomb.phase, Churn.Tomb.St.ck⟩
       variant grp n upto i
   | "null" =>
     churnRun ⟨Churn.Null.St.init, Churn.Null.phase, Churn.Null.St.ck⟩
