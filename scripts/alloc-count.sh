@@ -4,11 +4,10 @@
 #
 # Reading the C is what this script exists to replace. `.lake/build/ir/**/*.c` is full of
 # `lean_is_exclusive` branches, and seeing one is not evidence that the fast side of it was taken:
-# whether a store operation updates in place depends on the refcount at run time, and a handle
-# table, a closure or a boxed accumulator the loop is still holding keeps the count above one and
-# sends every iteration down the copying side. Two "confirmed in place, allocates nothing" claims
-# in this repository came from reading that branch and were wrong; both were caught by the counts
-# below. So count the calls.
+# which side runs depends on the reference count at that moment. The hand-written arena of
+# `Bench/Churn.lean` was called in place on that reading, and it allocated on every delete and
+# every reuse, because the test ran while the array still held the record. A count of calls found
+# it. So count the calls.
 #
 # Call counts, not instructions. `scripts/check-reuse.sh` and the CI gate measure `Ir`, which is
 # the right quantity for "how much work", but an allocation is small in it: `churn-gen` at
@@ -18,8 +17,10 @@
 # are 100000 apart and cannot be confused with each other or with anything else.
 #
 # What it counts, as the names exist in this binary (checked against the callgrind output; Lean
-# 4.x with mimalloc, no `lean_alloc_small_object` or `lean_free_small_object` symbol of its own --
-# the inline fast path is compiled into each caller and its out-of-line body is `_core`):
+# 4.x with mimalloc). There is no `lean_alloc_small_object` symbol: in `lean.h` it is a
+# `static inline` that calls `lean_alloc_small_object_core` for every object up to
+# `MI_SMALL_SIZE_MAX` and `mi_malloc` directly above it, so `_core` is entered once per small
+# object and none is missed:
 #
 #   small   lean_alloc_small_object_core   every object up to the small allocator's size class:
 #                                          store records, `Option`s, boxed `UInt64`s, cons cells.
@@ -97,8 +98,10 @@
 #   # nothing per node. The tolerance is for the one call above, not for slack.
 #   scripts/alloc-count.sh --diff b-own-gen-1e b-gen-1e 100000 --expect 1 --tolerance 50
 #
-#   # The same two with every edge pushed: measured `small=100001` at n = 100000, which is 1.00000
-#   # per node, so `pushFirstEdge` onto a **non-empty** list does allocate, once each.
+#   # The same two with both of a node's edges pushed: measured `small=100001` at n = 100000, one
+#   # more per node than the plain store. The plain store's own loop also allocates once per node
+#   # when it pushes twice (`--diff b-gen b-gen-0e` measures 100002, `--diff b-gen-1e b-gen-0e`
+#   # measures 1), so the owning store's is two per node and neither is zero.
 #   scripts/alloc-count.sh --diff b-own-gen b-gen 100000 --expect 100001 --tolerance 50
 #
 #   # A budget that fails, to see what that looks like (exit 1):
@@ -151,7 +154,8 @@ case $MODE in
   single) [ ${#positional[@]} -ge 1 ] || die "usage: alloc-count.sh <variant> [n]"
           VARIANTS=${positional[0]}; N=${positional[1]:-100000}
           RUNS=${RUNS:-2} ;;
-  phases) N=${positional[0]:-100000}; RUNS=${RUNS:-1} ;;
+  phases) N=${positional[0]:-100000}; RUNS=${RUNS:-1}
+          [ -z "$EXPECT" ] || die "--expect checks one number; use it with a variant or with --diff, not with --phases" ;;
   diff)   N=${positional[0]:-100000}; RUNS=${RUNS:-1} ;;
 esac
 
@@ -349,7 +353,8 @@ phases)
   jobs_list=
   for v in $all; do
     for k in 1 2 3 4 5 6 7 8 9; do
-      # There is no `-p9`: the ninth boundary is the whole variant, which ends with `drop`.
+      # The ninth boundary is the whole variant and not `-p9`, so that the `drop` row counts the
+      # frees of a run that ends the way a user's does.
       if [ "$k" = 9 ]; then jv=$v; else jv=$v-p$k; fi
       jobs_list+="${v}_p${k} $jv"$'\n'
     done
