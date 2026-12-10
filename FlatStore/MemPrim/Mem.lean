@@ -193,12 +193,12 @@ The same read as `read`, with the address a machine word rather than a `Nat`, so
 computed above this one stays in a register: `readAt_eq` is the bridge, and no law is stated about
 `readAt` itself. What it buys is the arithmetic, not the load -- the bounds compare still crosses
 the tagged boundary once. -/
-def readAt (m : @& Mem) (a : USize) : Nat :=
+@[inline] def readAt (m : @& Mem) (a : USize) : Nat :=
   Quotient.lift (fun arr => getAt arr a) (fun _ _ h => by
     rw [getAt_eq_getD, getAt_eq_getD]; exact getD_of_equiv h a.toNat) m
 
 /-- The value at the machine-word address `a`, as a word. -/
-def readAtU64 (m : @& Mem) (a : USize) : UInt64 := (m.readAt a).toUInt64
+@[inline] def readAtU64 (m : @& Mem) (a : USize) : UInt64 := (m.readAt a).toUInt64
 
 /-- The memory with `v` at the address `a`, which is a machine word.
 
