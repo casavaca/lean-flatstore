@@ -35,9 +35,18 @@
 # Subtract it before quoting a ratio; the whole-process figure is the one to compare against
 # `check-reuse.sh` and against anything measured with `perf stat` by hand.
 #
-# Each run's checksum is read back and compared: every variant that builds the ring has to arrive
-# at the same number at the same `n`, in every round. A variant that reports 0 built no ring --
-# the `b-*` build-only variants and `startup` -- and is left out of the comparison.
+# Each run's checksum is read back and compared, within the **group** the line names: every
+# variant that builds the ring has to arrive at the same number at the same `n`, in every round,
+# and so does every churn contestant. The group is the `group=` token the churn workload prints;
+# a line without one, which is every ring line, is group `ring`. That is what keeps the two
+# workloads' checksums from being compared against each other, and what puts `churn-null` -- which
+# reads no value out of any store and cannot agree with the contestants -- in a group of its own.
+# A variant that reports 0 built nothing -- the `b-*` build-only variants, `startup`, and a churn
+# variant stopped before it has read anything -- and is left out of the comparison.
+#
+# The per-phase table is read off the line generically, as every `<name> <number>` pair, so a
+# workload with its own phase names needs no change here; one table is printed per set of phase
+# names, which is one for the ring's four and one for the churn's nine.
 #
 # The sibling thread has to be idle, which is what the check below is for. On this machine `cpu2`'s
 # sibling is `cpu10`; `--cpu 6` is on the other CCX, whose pair was free when these were taken.
@@ -50,6 +59,10 @@
 #   # `arrayidx` goes last and every ratio is against it:
 #   scripts/bench-cycles.sh --rounds 40 \
 #     --variants "gen-proof own-gen hashmap arrayidx2 arrayidx"
+#   # The churn workload, with the driver-only contestant as the control so that every ratio is
+#   # against it:
+#   scripts/bench-cycles.sh --rounds 40 \
+#     --variants "churn-gen churn-hashmap churn-arena churn-null"
 #   # Check that an unsupported event is skipped rather than fatal:
 #   scripts/bench-cycles.sh --rounds 1 --ns 125000 --dram-event no_such_event:u
 set -uo pipefail
@@ -139,12 +152,15 @@ rm -f "$probe"
 
 for b in $BINS; do [ -x "$b" ] || { echo "not executable: $b" >&2; exit 2; }; done
 
-echo "bin,variant,n,round,instructions,cycles_u,cycles_k,frontend,dram,task_ms,build_ms,bump_ms,sum_ms,free_ms,checksum" > "$OUT"
+echo "bin,variant,n,round,instructions,cycles_u,cycles_k,frontend,dram,task_ms,phases,grp,checksum" > "$OUT"
 tmp=$(mktemp)
 sout=$(mktemp)
-# Every nonzero checksum seen, keyed by n and by cell, so that a mismatch can name both what it
-# disagrees with and where that came from.
-declare -A ck_at_n ck_at_n_src ck_at_cell ck_at_cell_src
+# Every nonzero checksum seen, keyed by cell and by (checksum group, n), so that a mismatch can
+# name both what it disagrees with and where that came from. The group is the `group=` token on the
+# line, which is what says who has to agree with whom: the churn contestants agree among
+# themselves, the ones that stop at the same phase agree among themselves, `churn-null` reads no
+# value and so is its own group, and a ring line has no token and is group `ring`.
+declare -A ck_at_grp ck_at_grp_src ck_at_cell ck_at_cell_src
 # One repetition per process, and the order inside a round is shuffled so that drift over the
 # sweep does not land on one cell.
 for round in $(seq 1 "$ROUNDS"); do
@@ -158,15 +174,20 @@ for round in $(seq 1 "$ROUNDS"); do
       "$b" "$v" "$n" 1 >"$sout" 2>/dev/null
     rc=$?
     [ "$rc" -eq 0 ] || { echo "$b $v n=$n round $round exited $rc" >&2; exit 1; }
-    # `build|bump|sum|free|checksum`; a one-phase variant leaves the four phases empty, which is
-    # why the fields are separated by a character the output never contains.
-    IFS='|' read -r p_build p_bump p_sum p_free ck <<< "$(awk '
-      /checksum/ { b=""; u=""; s=""; f=""; c="";
+    # `phases|group|checksum`, the fields separated by a character the output never contains.
+    # The phases are read generically, as every `<name> <number>` pair on the line: a workload with
+    # its own phase names needs nothing here, and `total`, which is also a name and a number, is
+    # the one pair that is skipped. A one-phase variant leaves the list empty.
+    IFS='|' read -r phases grp ck <<< "$(awk '
+      /checksum/ { ph=""; g=""; c="";
         for (i = 1; i <= NF; i++) {
-          if ($i == "build") b=$(i+1); else if ($i == "bump") u=$(i+1)
-          else if ($i == "sum") s=$(i+1); else if ($i == "free") f=$(i+1)
-          else if ($i == "(checksum") { c=$(i+1); gsub(/\)/, "", c) } }
-        printf "%s|%s|%s|%s|%s\n", b, u, s, f, c; exit }' "$sout")"
+          if ($i ~ /^group=/) { g = substr($i, 7); continue }
+          if ($i == "(checksum") { c=$(i+1); gsub(/\)/, "", c); continue }
+          if ($i == "total") { i++; continue }
+          if ($i ~ /^[a-z][a-z0-9-]*$/ && $(i+1) ~ /^[0-9]+\.[0-9]+$/) {
+            ph = ph (ph == "" ? "" : ";") $i "=" $(i+1); i++ } }
+        if (g == "") g = "ring"
+        printf "%s|%s|%s\n", ph, g, c; exit }' "$sout")"
     [ -n "${ck:-}" ] || { echo "$b $v n=$n round $round printed no checksum:" >&2
                           cat "$sout" >&2; exit 1; }
     # A checksum of 0 means the run built no ring (`b-*`, `startup`), so it compares with nothing.
@@ -177,16 +198,17 @@ for round in $(seq 1 "$ROUNDS"); do
              "${ck_at_cell_src[$cellkey]} of the same variant gave ${ck_at_cell[$cellkey]}" >&2
         exit 1
       fi
-      if [ -n "${ck_at_n[$n]:-}" ] && [ "${ck_at_n[$n]}" != "$ck" ]; then
+      grpkey="$grp|$n"
+      if [ -n "${ck_at_grp[$grpkey]:-}" ] && [ "${ck_at_grp[$grpkey]}" != "$ck" ]; then
         echo "checksum mismatch: $b $v n=$n round $round gave $ck, but" \
-             "${ck_at_n_src[$n]} gave ${ck_at_n[$n]} at the same n" >&2
+             "${ck_at_grp_src[$grpkey]} gave ${ck_at_grp[$grpkey]} at the same n in group $grp" >&2
         exit 1
       fi
       ck_at_cell[$cellkey]=$ck; ck_at_cell_src[$cellkey]=$round
-      ck_at_n[$n]=$ck; ck_at_n_src[$n]="$b $v round $round"
+      ck_at_grp[$grpkey]=$ck; ck_at_grp_src[$grpkey]="$b $v round $round"
     fi
     awk -F, -v b="$b" -v v="$v" -v n="$n" -v r="$round" \
-        -v pb="$p_build" -v pu="$p_bump" -v ps="$p_sum" -v pf="$p_free" -v ck="$ck" '
+        -v ph="$phases" -v grp="$grp" -v ck="$ck" '
       $3 == "instructions:u" { i=$1; if ($5+0 != 100) bad=1 }
       $3 == "cycles:u"       { cu=$1; if ($5+0 != 100) bad=1 }
       $3 == "cycles:k"       { ck_=$1; if ($5+0 != 100) bad=1 }
@@ -194,8 +216,8 @@ for round in $(seq 1 "$ROUNDS"); do
       $3 ~ /ls_refills_from_sys/     { d=$1; if ($5+0 != 100) bad=1 }
       $3 ~ /task-clock/              { ms=$1 }
       END { if (!bad && i != "" && cu != "")
-              printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
-                     b,v,n,r,i,cu,ck_,f,d,ms,pb,pu,ps,pf,ck }' "$tmp" >> "$OUT"
+              printf "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+                     b,v,n,r,i,cu,ck_,f,d,ms,ph,grp,ck }' "$tmp" >> "$OUT"
   done
   printf '\rround %d/%d' "$round" "$ROUNDS" >&2
 done
@@ -256,7 +278,10 @@ for b,f in floor.items():
     print(f"  {b.split('/')[-1]:28} {f['n']:>3} runs  {f['cyc']:>13,.0f} cyc  "
           f"{f['instructions']:>14,.0f} instr  {f['ms']:>6.1f} ms")
 
-hdr=(f"\n{'bin':28} {'variant':12} {'n':>8} {'N':>3} {'fast cyc':>13} "
+# Wide enough for the longest variant name in this run, and never narrower than it was, so a run
+# of ring variants prints the columns it always did.
+vw=max(12, max((len(k[1]) for k in cells), default=12))
+hdr=(f"\n{'bin':28} {'variant':{vw}} {'n':>8} {'N':>3} {'fast cyc':>13} "
      f"{'slow cyc':>13} {'slow%':>6} {'instr':>14} {'fast ms':>8} {'GHz':>5}")
 print(hdr); print('-'*(len(hdr)-1))
 fast={}; instr={}; wall={}
@@ -269,22 +294,31 @@ for k in sorted(cells):
     sm=st.median(x['cyc'] for x in s) if s else None
     im=st.median(x['instructions'] for x in v); instr[k]=im
     b=k[0].split('/')[-1]
-    print(f"{b:28} {k[1]:12} {k[2]:>8} {len(v):>3} {fm:>13,.0f} "
+    print(f"{b:28} {k[1]:{vw}} {k[2]:>8} {len(v):>3} {fm:>13,.0f} "
           f"{(f'{sm:,.0f}' if sm else '—'):>13} {100*len(s)/len(v):>5.0f}% {im:>14,.0f} {ms:>8.1f} {fm/ms/1e6:>5.2f}")
 
 # The phases, kept apart from the table above because they are wall time from the program's own
-# clock and the table above is the counters' view of the whole process.
-phz=[('build','build_ms'),('bump','bump_ms'),('sum','sum_ms'),('free','free_ms')]
-phdr=(f"\n{'bin':28} {'variant':12} {'n':>8} {'N':>3} "
-      + ' '.join(f'{name+" ms":>9}' for name,_ in phz) + f" {'sum of 4':>9}")
-print(phdr); print('-'*(len(phdr)-1))
+# clock and the table above is the counters' view of the whole process. One table per set of phase
+# names, so that two workloads in one run are two tables and neither has the other's columns: the
+# names come off the line itself and nothing here knows them.
+def phase_pairs(row):
+    return [p.split('=',1) for p in row['phases'].split(';')] if row['phases'] else []
+byshape=collections.OrderedDict()
 for k in sorted(cells):
-    v=[x for x in cells[k] if x['build_ms'] != '']
+    v=[x for x in cells[k] if x['phases']]
     if not v: continue
-    meds=[st.median(float(x[col]) for x in v) for _,col in phz]
-    b=k[0].split('/')[-1]
-    print(f"{b:28} {k[1]:12} {k[2]:>8} {len(v):>3} "
-          + ' '.join(f'{m:>9.1f}' for m in meds) + f" {sum(meds):>9.1f}")
+    names=tuple(nm for nm,_ in phase_pairs(v[0]))
+    byshape.setdefault(names, []).append((k,v))
+for names, items in byshape.items():
+    phdr=(f"\n{'bin':28} {'variant':{vw}} {'n':>8} {'N':>3} "
+          + ' '.join(f'{nm+" ms":>9}' for nm in names) + f" {'sum of '+str(len(names)):>9}")
+    print(phdr); print('-'*(len(phdr)-1))
+    for k,v in items:
+        cols=[dict(phase_pairs(x)) for x in v]
+        meds=[st.median(float(d[nm]) for d in cols if nm in d) for nm in names]
+        b=k[0].split('/')[-1]
+        print(f"{b:28} {k[1]:{vw}} {k[2]:>8} {len(v):>3} "
+              + ' '.join(f'{m:>9.2f}' for m in meds) + f" {sum(meds):>9.2f}")
 
 def slope(pts):
     """Least squares through (n, y); the three n are chosen so the growth term is constant."""
@@ -311,7 +345,7 @@ for b in bins:
 if len(vars_) >= 2:
     ctrl=vars_[-1]
     print(f"\nratio against the control `{ctrl}`, whole process and with startup subtracted")
-    rhdr=(f"  {'bin':20} {'variant':12} {'n':>8} {'cyc':>8} {'instr':>8}    "
+    rhdr=(f"  {'bin':20} {'variant':{vw}} {'n':>8} {'cyc':>8} {'instr':>8}    "
           f"{'cyc-s':>8} {'instr-s':>8}")
     print(rhdr); print('  '+'-'*(len(rhdr)-3))
     for b in bins:
@@ -329,7 +363,7 @@ if len(vars_) >= 2:
                     tail=f"{sc:>7.3f}x {si:>7.3f}x"
                 else:
                     tail=f"{'—':>8} {'—':>8}"
-                print(f"  {b.split('/')[-1]:20} {v:12} {n:>8} "
+                print(f"  {b.split('/')[-1]:20} {v:{vw}} {n:>8} "
                       f"{rc:>7.3f}x {ri:>7.3f}x    {tail}")
 
 if len(bins) == 2:
@@ -352,6 +386,6 @@ if len(bins) == 2:
             if a and bb: ds.append(100*(bb/a-1))
         ds.sort(); lo,hi=ds[int(.025*len(ds))],ds[int(.975*len(ds))]
         verdict='no difference' if lo<0<hi else ('faster' if hi<0 else 'slower')
-        print(f"  {v:12} {a0:>13,.0f} -> {b0:>13,.0f} cyc   "
+        print(f"  {v:{vw}} {a0:>13,.0f} -> {b0:>13,.0f} cyc   "
               f"{100*(b0/a0-1):>+6.2f}%  [{lo:+.2f}%, {hi:+.2f}%]  {verdict}")
 PY
