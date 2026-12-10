@@ -13,24 +13,41 @@ freed 64 consecutive slots and allocated 64 straight back into them, so the free
 contiguous run, the reuse was in place, the locality after the churn was the locality before it,
 and no stale handle was ever read. `churnSM` stays only because `docs/` quotes its name.
 
-## The object, and the four contestants
+## The object, and the contestants
 
 One kind, two `UInt32` fields (`key`, `value`), so an object is two words. The driver holds a table
 of handles and deletes from it with a swap-remove, which is what makes the deletion order random.
-Each contestant is one variant and one process:
+Each contestant is one variant and one process.
 
-* `churn-gen` — this library: the store and the API `slot_schema` emits.
-* `churn-hashmap` — `Std.HashMap Nat Rec` and an id counter. An insert takes a fresh id, a
-  deletion is `erase`, and a stale id is simply absent, because ids are never reused. Both the map
-  and the driver's arrays are reserved for `n`.
-* `churn-arena` — a generational arena written by hand, the thing a Lean user writes when they
-  want deletion, slot reuse and stale-handle detection and do not want a library: slots in
-  parallel arrays, a free list threaded through them, and a handle that is a slot number and a
-  generation. This is the informative opponent; its own section below is what it costs and what
-  it skips.
-* `churn-null` — the driver and nothing else: the generator, the handle table's bookkeeping and
-  the checksum arithmetic, with every store operation removed. Subtract it from a phase before
-  quoting a ratio, or the ratio is pushed towards 1 by work that is not the store's.
+Every structure is here **twice**: once as its user writes it the first time, and once as someone
+writes it who has measured it. Without both tiers the comparison is whichever tier each opponent
+happened to be in, and that is what it was — `churn-arena` had been tuned into parallel arrays of
+scalars *because* its record-per-slot writing allocated on every delete, while the hash map and the
+tombstone array were still paying two heap objects per live entry. The two tiers differ from each
+other on one axis apiece, named in each section below.
+
+| contestant | tier | what it is |
+|---|---|---|
+| `churn-gen` | tuned | this library: `get2` for two fields under one liveness test, and the `U` accessors where the caller already holds the proof |
+| `churn-gen-naive` | naive | the same store through the API `docs/slotmap/README.md` shows: a checked getter per field, `alive` as a `Bool`, the checked setter |
+| `churn-hashmap` | naive | `Std.HashMap Nat Rec` and an id counter: two heap objects per live entry |
+| `churn-hashmap-pack` | tuned | `Std.HashMap Nat Nat`, both fields in one tagged-scalar `Nat`: one heap object per live entry, and it needs `key < 2 ^ 31` |
+| `churn-arena` | tuned | a generational arena by hand, a slot spread over four parallel arrays of scalars |
+| `churn-arena-rec` | naive | the same arena with a slot as one record in an `Array Slot`, which is how it was first written here |
+| `churn-arena2l` | tuned | that arena with `key` and `value` interleaved, stride 2: two cache lines a probe |
+| `churn-arena1l` | tuned | generation, key and value in one stride-3 array: one line a probe, and FlatStore's own slot layout written by hand |
+| `churn-tomb` | naive | `Array (Option Rec)`, a tombstone on delete and no reuse: two heap objects per live entry |
+| `churn-tomb-flat` | tuned | the same structure flat: a liveness word and the two fields in one stride-3 array, no heap object per entry |
+| `churn-null` | — | the driver and nothing else |
+
+`churn-hashmap` and its packed form take a fresh id per insert, `erase` to delete, and a stale id
+is simply absent, because ids are never reused; both maps are reserved for `n`, as the driver's
+arrays are. The arenas thread a free list through their slots and carry a handle that is a slot
+number and a generation; `churn-arena`'s section below is what that costs and what it skips.
+
+`churn-null` is the generator, the handle table's bookkeeping and the checksum arithmetic, with
+every store operation removed. Subtract it from a phase before quoting a ratio, or the ratio is
+pushed towards 1 by work that is not the store's.
 
 A plain `Array` under `Nat` indices (the ring workload's `arrayidx`) **is not a contestant**: it
 cannot delete. There is nothing to put in the `delete`, `stale` and `refill` phases, and a workload
@@ -62,31 +79,66 @@ An allocation is *not* the cost of the phase, but it is the one cost that a read
 against what the writing has to do, and a contestant that allocates per operation where another
 does not is the thing this table is for.
 
-| phase | ops | `gen` | `hashmap` | `arena` | `tomb` |
+The tuned tier:
+
+| phase | ops | `gen` | `hashmap-pack` | `arena` | `arena2l` | `arena1l` | `tomb-flat` |
+|---|---|---|---|---|---|---|---|
+| `fill` | 10⁵ insertions | 1 | 100,001 | 5 | 4 | 4 | 2 |
+| `read` | 10⁵ reads | 1 | 0 | 0 | 0 | 0 | 3 |
+| `delete` | 5·10⁴ deletions | 1 | 2 | 3 | 2 | 2 | 1 |
+| `stale` | 10⁵ probes, half live | −1 | 50,000 | −1 | 1 | 0 | −1 |
+| `refill` | 5·10⁴ reuse insertions | 2 | 50,002 | 7 | 4 | 6 | 4 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,089 | 169,305 | 50,088 | 50,072 | 50,071 | 50,036 |
+| `scan` | 10⁵ reads | 1 | 1 | 0 | 1 | 0 | 3 |
+| `drop` | | −1 | 0 | −1 | −1 | −1 | 0 |
+
+The naive tier, the same run:
+
+| phase | ops | `gen-naive` | `hashmap` | `arena-rec` | `tomb` |
 |---|---|---|---|---|---|
-| `fill` | 10⁵ insertions | 3 | 200,001 | 5 | 200,001 |
-| `read` | 10⁵ reads | 0 | 0 | 0 | 1 |
-| `delete` | 5·10⁴ deletions | 1 | 2 | 2 | 2 |
-| `stale` | 10⁵ probes, half live | 2 | 50,003 | 3 | 3 |
-| `refill` | 5·10⁴ reuse insertions | 1 | 100,002 | 5 | 100,001 |
-| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,296 | 288,674 | 50,088 | 227,295 |
-| `scan` | 10⁵ reads | 0 | −1 | −1 | 1 |
+| `fill` | 10⁵ insertions | 3 | 200,003 | 100,001 | 200,001 |
+| `read` | 10⁵ reads | −1 | −1 | 1 | 2 |
+| `delete` | 5·10⁴ deletions | 1 | 1 | 50,002 | 2 |
+| `stale` | 10⁵ probes, half live | 100,000 | 50,001 | −1 | 0 |
+| `refill` | 5·10⁴ reuse insertions | 3 | 100,003 | 50,003 | 100,001 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,087 | 288,571 | 296,372 | 227,089 |
+| `scan` | 10⁵ reads | 1 | 1 | 1 | 2 |
 | `drop` | | −1 | −1 | 0 | 0 |
 
-Read every row but `mixed` as "per operation": two words per hash-map insertion, one `Option` per
-hash-map hit, one `Option` plus one record per tombstone insertion, and nothing at all, to within
-a handful of allocations a phase, anywhere else. **`mixed` is not comparable across the columns**,
-because `churn-null`'s `mixed` body has no liveness branch and no `miss` accumulator, so each
-contestant's loop carries a different state and boxes a different number of `UInt64`s per round:
-`arena`'s residual is 50,088, one per probe pair and none per store operation. Compare `mixed`
-between two writings of the *same* contestant, which is what the arena's section below does, and
-not down the row.
+Read every row but `mixed` as "per operation", and every cell as ±4 (`alloc-count.sh`'s header
+says why):
 
-Growing an array does not appear in that table: a block that large comes from `mi_malloc` and not
-from the small-object allocator. Counted there, the whole workload at n = 10⁵ is 55 `mi_malloc`
-calls for `churn-gen`, 24 for `churn-arena` and 19 for `churn-null` — about three dozen doublings
-for the store against five for four slot arrays whose handle tables are reserved — which is the
-whole of the growth path and three orders of magnitude below any row above.
+* **two heap objects per hash-map insertion, one once the fields are packed.** `hashmap` pays
+  200,003 in `fill` for 10⁵ inserts — the `Rec` and the bucket's list cell — and `hashmap-pack`
+  pays 100,001, the list cell alone. That is the measurement that the packed `Nat` is a tagged
+  scalar and not a bignum here. The `Option` of `m[p]?` is unavoidable in both: `stale` probes 10⁵
+  handles of which half are live, and both pay almost exactly 50,000.
+* **two heap objects per tombstone insertion, none when it is flat.** 200,001 in `fill` against
+  `tomb-flat`'s 2; 100,001 in `refill` against 4.
+* **one heap object per `Array Slot` update.** `arena-rec`'s `delete` is 50,002 for 50,000
+  deletions and its `refill` 50,003 for 50,000 slot-reuse insertions, where every other writing of
+  the arena is under ten a phase. The section on that writing below is why `Array.modify` does not
+  avoid it, and it is why `churn-arena` was changed.
+* **nothing per operation** anywhere else, to within a handful a phase: `gen`, `arena`, `arena2l`,
+  `arena1l` and `tomb-flat` allocate single digits in every phase but `mixed`.
+
+Two cells need a word. `gen-naive`'s `stale` is 100,000, one object per probe that neither
+`churn-gen`'s loop nor the driver's pays; callgrind attributes all three of its allocations a probe
+to the loop body itself, and nothing on a FlatStore read path can allocate — `alive` is a `Bool`
+and the getters return `UInt32` — so this is the loop's own accumulator boxing changing with the
+shape of the branch, a cost of that writing rather than of the API. And **`mixed` is not comparable
+across the columns**, because `churn-null`'s `mixed` body has no liveness branch and no `miss`
+accumulator, so each contestant's loop carries a different state and boxes a different number of
+`UInt64`s per round: `arena`'s residual is 50,088, one per probe pair and none per store operation,
+and `tomb-flat`'s 50,036 is the same thing. Compare `mixed` between two writings of the *same*
+contestant and not down the row.
+
+Growing an array does not appear in those tables: a block that large comes from `mi_malloc` and not
+from the small-object allocator. Counted there, over `churn-null`, the same run gives 36 grown
+blocks for `churn-gen` over the eight phases, 34 of them in `fill`, against 5 for `churn-arena`,
+2 for `churn-arena1l` and 4 for `churn-tomb-flat` — about three dozen doublings for the store
+against a handful for arrays whose handle tables are reserved, which is the whole of the growth
+path and three orders of magnitude below any row above.
 
 ## What the checksum pins
 
@@ -97,6 +149,18 @@ second accumulator, so "recognised the dead one" and "did not call a live one de
 pinned, and the final live count pins the bookkeeping. Every contestant but `churn-null` must agree
 bit for bit at the same `n`; `churn-null` reads no values and cannot, so it gets its own checksum
 group in `scripts/bench-cycles.sh`.
+
+It also pins **that the data was stored**. `value` comes off the generator (`mkVal`), not out of
+the key, so a contestant that kept only a liveness bit cannot reach the number: it would have to
+reproduce the generator's stream per handle in insertion order, and the `mixed` phase's write backs
+move each value again. Before this the value was `key * 2654435761` and every value in the run
+could be computed from the key alone, which is the one thing a slot map's checksum should not
+allow.
+
+The numbers, measured on this binary: `6275136315705823779` at n = 125000,
+`12358545911671685627` at n = 10⁶, `10224861380822776290` at n = 2·10⁶, each shared by all ten
+contestants; `churn-null`, in its own group, prints `12340629999586709258`,
+`15078023970834821129` and `7683907874113651721`.
 -/
 
 namespace Churn
@@ -127,6 +191,20 @@ the only way the store's operations end up inlined into the loop instead of behi
 
 /-- The seed, so that every contestant and every process runs the same operations. -/
 def seed : UInt64 := 0x2545F4914F6CDD1D
+
+/-- The `value` field an insertion stores: the high half of the generator's next state, taken by
+one `step` of the stream that also picks what to delete and what to probe.
+
+It is **not** a function of the key, of the handle or of the insertion's position, and that is the
+point: every phase that reads folds the value it read into the checksum, so a contestant that
+answers "live" without having kept the value cannot reach the number — it would have to replay the
+generator in insertion order *per handle*, which is keeping the data by another name. The `mixed`
+phase writes `value + 1` back, so the value also stops being a function of the insertion alone.
+Before this, `value` was `key * 2654435761` and the whole of it could be recomputed from the key.
+
+Only the contestants compute it; `churn-null` takes the `step` and not the shift, which is one more
+reason it is a lower bound on the driver rather than an estimate of it. -/
+@[inline] def mkVal (r : UInt64) : UInt32 := (r >>> 32).toUInt32
 
 /-- Rounds of the `mixed` phase. -/
 def rounds : Nat := 16
@@ -177,9 +255,17 @@ def phaseNames : Array String :=
 
 /-! ## This library
 
-Written the way `docs/slotmap/README.md` teaches: the generated `new`, `free` and `alive`, `get2`
-for two fields under one liveness check, and the `U` accessors where the caller already holds the
-proof — in `stale` and in `mixed` one `alive` covers two reads and a write back.
+The whole API: the generated `new`, `free` and `alive`, `get2` for two fields under one liveness
+check, and the `U` accessors where the caller already holds the proof — in `stale` and in `mixed`
+one `alive` covers two reads and a write back.
+
+Two of those are **not** in `docs/slotmap/README.md`. `get2` does not occur in that file at all; it
+is documented in `docs/slotmap/design.md`. The README's `U` accessors come with a proof that a
+generated walk hands the body, and this workload has no list to walk, so the `if h : alive s p`
+that manufactures one here is an idiom the README shows only where it describes *this benchmark*.
+So this contestant is the store at its best and not the store as a first reading of the README
+leaves it; `churn-gen-naive`, the next section, is the second of those, and the gap between them is
+this library's naive-to-tuned span.
 -/
 
 namespace Gen
@@ -212,9 +298,11 @@ def phase (n ph : Nat) (st : St) : St :=
       ⟨s, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
     | 2 => Id.run do
       let mut s := s; let mut hs0 := hs0; let mut live := live; let mut key := key
+      let mut r := r
       for _ in [:n] do
         key := key + 1
-        let a := Flat.ent.new s key (key * 2654435761)
+        r := step r
+        let a := Flat.ent.new s key (mkVal r)
         s := a.store
         hs0 := hs0.push a.ptr
         live := live.push a.ptr
@@ -249,9 +337,11 @@ def phase (n ph : Nat) (st : St) : St :=
       return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
     | 6 => Id.run do
       let mut s := s; let mut live := live; let mut key := key
+      let mut r := r
       for _ in [:n / 2] do
         key := key + 1
-        let a := Flat.ent.new s key (key * 2654435761)
+        r := step r
+        let a := Flat.ent.new s key (mkVal r)
         s := a.store
         live := live.push a.ptr
       return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
@@ -266,7 +356,8 @@ def phase (n ph : Nat) (st : St) : St :=
           live := swapRemove live i
         for _ in [:churnPer n] do
           key := key + 1
-          let a := Flat.ent.new s key (key * 2654435761)
+          r := step r
+          let a := Flat.ent.new s key (mkVal r)
           s := a.store
           live := live.push a.ptr
         for _ in [:probePairs n] do
@@ -307,20 +398,165 @@ def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
 
 end Gen
 
+/-! ## This library, with only what the README shows
+
+`churn-gen` above is the store's whole API. This is the same workload written out of
+`docs/slotmap/README.md` alone, and the difference is the API and nothing else — same store, same
+layout, same operations:
+
+* **no `get2`.** The string does not occur in `docs/slotmap/README.md` (it is documented in
+  `docs/slotmap/design.md`), so `read` and `scan` here are one checked getter per field, two
+  liveness tests for the two fields.
+* **no proof manufactured by `if h : alive s p`.** The README's `U` accessors come with a proof the
+  generated walk hands the body, and this workload has no walk to get one from: `stale` and
+  `mixed` test `alive` as a plain `Bool` and then read through the checked getters, which test
+  again, once per field.
+* **the checked `setValue`** for the write back in `mixed`, which tests a fourth time.
+
+So a probe of a handle that may be dead is one test in `churn-gen` and four here, and the two
+contestants are the same code otherwise. This is the FlatStore column's naive tier.
+-/
+
+namespace GenNaive
+
+structure St where
+  s : Flat.Store
+  hs0 : Array Flat.EntPtr
+  live : Array Flat.EntPtr
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨Flat.Store.empty, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨s, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
+    | 2 => Id.run do
+      let mut s := s; let mut hs0 := hs0; let mut live := live; let mut key := key
+      let mut r := r
+      for _ in [:n] do
+        key := key + 1
+        r := step r
+        let a := Flat.ent.new s key (mkVal r)
+        s := a.store
+        hs0 := hs0.push a.ptr
+        live := live.push a.ptr
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        let k := Flat.ent.key s p
+        let v := Flat.ent.value s p
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut s := s; let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        s := Flat.ent.free s live[i]!
+        live := swapRemove live i
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        pos := pos + 1
+        if Flat.ent.alive s p then
+          let k := Flat.ent.key s p
+          let v := Flat.ent.value s p
+          acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+        else
+          miss := miss + 1
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut s := s; let mut live := live; let mut key := key
+      let mut r := r
+      for _ in [:n / 2] do
+        key := key + 1
+        r := step r
+        let a := Flat.ent.new s key (mkVal r)
+        s := a.store
+        live := live.push a.ptr
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut s := s; let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          s := Flat.ent.free s live[i]!
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          r := step r
+          let a := Flat.ent.new s key (mkVal r)
+          s := a.store
+          live := live.push a.ptr
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          pos := pos + 1
+          if Flat.ent.alive s p then
+            let k := Flat.ent.key s p
+            let v := Flat.ent.value s p
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            s := Flat.ent.setValue s p (v + 1)
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          if Flat.ent.alive s q then
+            let k := Flat.ent.key s q
+            let v := Flat.ent.value s q
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            s := Flat.ent.setValue s q (v + 1)
+          else
+            miss := miss + 1
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let p := live[j]!
+        let k := Flat.ent.key s p
+        let v := Flat.ent.value s p
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end GenNaive
+
 /-! ## A hash map and an id counter
 
-What a Lean user writes today. The handle is a `Nat` from a counter and is never handed out twice,
-so a stale handle is a key the map does not hold and no generation is needed. Both maps the ring
-workload reserved are one map here, reserved for `n`: the live set never exceeds `n`, so it does
-not rehash after `fill`.
+What a Lean user writes today, and the naive tier of this column. The handle is a `Nat` from a
+counter and is never handed out twice, so a stale handle is a key the map does not hold and no
+generation is needed. Both maps the ring workload reserved are one map here, reserved for `n`: the
+live set never exceeds `n`, so it does not rehash after `fill`.
 
 What the API costs, counted with callgrind at n = 10⁵ as calls to `lean_alloc_small_object_core`
 over `churn-null`, phase by phase: an `insert` at a fresh key is **2** — the `Rec` and the bucket's
-list cell — exactly, 200,001 in `fill` for 100,000 of them and 100,002 in `refill` for 50,000.
-`erase` is **0**: 2 allocations in the whole `delete` phase, for 50,000 erasures. `m[p]?` is **1**
-per hit, the `Option` it has to build: `stale` probes `n` handles of which exactly `n / 2` are
-live, and it pays 50,003. None of the three is avoidable through the API; the `Option` is the one
-the two slot maps do not pay, because both answer "is it live" without building a value.
+list cell — 200,003 in `fill` for 100,000 of them and 100,003 in `refill` for 50,000. `erase` is
+**0**: 1 allocation in the whole `delete` phase, for 50,000 erasures. `m[p]?` is **1** per hit, the
+`Option` it has to build: `stale` probes `n` handles of which exactly `n / 2` are live, and it pays
+50,001. The `Option` is the one neither slot map pays, because both answer "is it live" without
+building a value, and it is not avoidable through this API; the `Rec` *is* avoidable, by packing
+both fields into the one `Nat` the map already stores unboxed, which is `churn-hashmap-pack` below
+and takes `fill` to 100,001.
 -/
 
 /-- The record the map holds: one heap object per live object, against two words in a flat
@@ -357,10 +593,11 @@ def phase (n ph : Nat) (st : St) : St :=
         perm, r, acc, miss, pos, key, id⟩
     | 2 => Id.run do
       let mut m := m; let mut hs0 := hs0; let mut live := live
-      let mut key := key; let mut id := id
+      let mut key := key; let mut id := id; let mut r := r
       for _ in [:n] do
         key := key + 1
-        m := m.insert id ⟨key, key * 2654435761⟩
+        r := step r
+        m := m.insert id ⟨key, mkVal r⟩
         hs0 := hs0.push id
         live := live.push id
         id := id + 1
@@ -392,9 +629,11 @@ def phase (n ph : Nat) (st : St) : St :=
       return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
     | 6 => Id.run do
       let mut m := m; let mut live := live; let mut key := key; let mut id := id
+      let mut r := r
       for _ in [:n / 2] do
         key := key + 1
-        m := m.insert id ⟨key, key * 2654435761⟩
+        r := step r
+        m := m.insert id ⟨key, mkVal r⟩
         live := live.push id
         id := id + 1
       return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
@@ -410,7 +649,8 @@ def phase (n ph : Nat) (st : St) : St :=
           live := swapRemove live i
         for _ in [:churnPer n] do
           key := key + 1
-          m := m.insert id ⟨key, key * 2654435761⟩
+          r := step r
+          m := m.insert id ⟨key, mkVal r⟩
           live := live.push id
           id := id + 1
         for _ in [:probePairs n] do
@@ -444,6 +684,148 @@ def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
 
 end Hash
 
+/-! ## The hash map with both fields packed into one `Nat`
+
+The tuned tier of the hash-map column, and the flattest a `Std.HashMap` gets: `Std.HashMap Nat Nat`
+with the key in the high 32 bits of the stored number and the value in the low 32. A `Nat` that is
+a tagged scalar is not a heap object, so a live entry is the bucket's list cell and nothing else,
+where `churn-hashmap`'s is that cell *and* a `Rec`; and `m[p]?`'s `Option` on a hit stays, because
+it is the API's and not the value's.
+
+**What it depends on.** A `Nat` is a tagged scalar exactly up to `LEAN_MAX_SMALL_NAT`, which is
+`SIZE_MAX >> 1` = `2 ^ 63 - 1` (`lean.h`), so `k * 2 ^ 32 + v` is unboxed exactly while
+`k ≤ 2 ^ 31 - 1`. **This is not general**: two arbitrary `UInt32`s need 64 bits, and a pair with
+`k ≥ 2 ^ 31` packs to a bignum, which is a heap object per insertion plus GMP arithmetic — worse
+than the record it replaced. It holds here because the key is a counter that stops at `1.5 n`.
+`Std.HashMap Nat UInt64` would be general and is not flat: `lean_box_uint64` allocates, so the
+value would be a heap cell again. Unlike the arenas below, whose flat writings hold any `UInt32`,
+the hash map's flattest writing comes with that bound on the key, and the row in the table above
+is what it buys.
+-/
+
+namespace HashPack
+
+@[inline] def pack (k v : UInt32) : Nat := k.toNat * 4294967296 + v.toNat
+@[inline] def pkey (x : Nat) : UInt32 := (x / 4294967296).toUInt32
+@[inline] def pval (x : Nat) : UInt32 := (x % 4294967296).toUInt32
+
+structure St where
+  m : Std.HashMap Nat Nat
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+  id : Nat
+
+def St.init : St := ⟨{}, #[], #[], #[], seed, 0, 0, 0, 0, 1⟩
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨Std.HashMap.emptyWithCapacity n, Array.emptyWithCapacity n, Array.emptyWithCapacity n,
+        perm, r, acc, miss, pos, key, id⟩
+    | 2 => Id.run do
+      let mut m := m; let mut hs0 := hs0; let mut live := live
+      let mut key := key; let mut id := id; let mut r := r
+      for _ in [:n] do
+        key := key + 1
+        r := step r
+        m := m.insert id (pack key (mkVal r))
+        hs0 := hs0.push id
+        live := live.push id
+        id := id + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        let x := m.getD p 0
+        pos := pos + 1
+        acc := acc + ((pval x).toUInt64 + 1) * pos + (pkey x).toUInt64
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 4 => Id.run do
+      let mut m := m; let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        m := m.erase live[i]!
+        live := swapRemove live i
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        pos := pos + 1
+        match m[p]? with
+        | some x => acc := acc + ((pval x).toUInt64 + 1) * pos + (pkey x).toUInt64
+        | none => miss := miss + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 6 => Id.run do
+      let mut m := m; let mut live := live; let mut key := key; let mut id := id
+      let mut r := r
+      for _ in [:n / 2] do
+        key := key + 1
+        r := step r
+        m := m.insert id (pack key (mkVal r))
+        live := live.push id
+        id := id + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 7 => Id.run do
+      let mut m := m; let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      let mut key := key; let mut id := id
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          m := m.erase live[i]!
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          r := step r
+          m := m.insert id (pack key (mkVal r))
+          live := live.push id
+          id := id + 1
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          pos := pos + 1
+          match m[p]? with
+          | some x =>
+            let k := pkey x; let v := pval x
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            m := m.insert p (pack k (v + 1))
+          | none => miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          match m[q]? with
+          | some x =>
+            let k := pkey x; let v := pval x
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            m := m.insert q (pack k (v + 1))
+          | none => miss := miss + 1
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let x := m.getD live[j]! 0
+        pos := pos + 1
+        acc := acc + ((pval x).toUInt64 + 1) * pos + (pkey x).toUInt64
+      return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+    | _ => ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end HashPack
+
 /-! ## A generational arena, written by hand
 
 The structure a Lean user writes when they want what a slot map gives and do not want a library:
@@ -464,8 +846,12 @@ to make and a Rust one does not:
   `keys` and `vals` hold a whole slot in four words with no heap cell at all, and every update is
   one `Array.set!`, in place while the array is unique. It is also the faster of the two: at
   n = 10⁶, 687.68 ms against 927.98 ms for a record array whose updates *do* land in place
-  (medians of 7, `taskset -c 2`), because a read here is three independent array probes where the
-  record array's is one array probe and then a dependent chase into the record.
+  (medians of 7, `taskset -c 2`, taken on the binary of `d3e2252`; that writing is not a contestant
+  and those two figures have not been retaken since), because a read here is three independent
+  array probes where the record array's is one array probe and then a dependent chase into the
+  record. The record array whose updates do *not* land in place is a contestant,
+  `churn-arena-rec`: over the eight phases at n = 10⁶ with `churn-null` subtracted it is 959 ms
+  against this writing's 584 (medians of 7, `taskset -c 2`).
 * **freeing is a generation bump and nothing else.** There is no live bit: a handle is live exactly
   while the slot's generation equals the handle's, and the generation is bumped on the way out, so
   no handle that was ever handed out names a free slot. `thunderdome` does the same.
@@ -489,10 +875,12 @@ in two arms, the cell-clearing store is live in both, so it cannot sink past the
 test sees the unshared cell.
 
 Counted with callgrind at n = 10⁵, as calls to `lean_alloc_small_object_core`, over `churn-null`:
-the `Array Slot` writing with `Array.modify` paid 50,001 in `delete` (50,000 deletions) and 50,003
-in `refill` (50,000 slot-reuse insertions); with `swapAt!`, 2 and 1; these four arrays, 2 and 5.
-`fill` is one record per new slot either way — 100,001 with `modify`, 100,003 with `swapAt!` —
-against 5 for four arrays.
+the `Array Slot` writing with `Array.modify` is the contestant `churn-arena-rec` and its row is in
+the table at the top of this file — 50,002 in `delete` for 50,000 deletions, 50,003 in `refill` for
+50,000 slot-reuse insertions, 100,001 in `fill` for 100,000 new slots, and 296,372 in `mixed`
+against this writing's 50,088, so the write back does not land in place either. The same table has
+this writing at 3 and 7 for those two phases. The `swapAt!` writing, which is not a contestant, was
+2 and 1 in `delete` and `refill` and 100,003 in `fill` on the binary of `d3e2252`.
 
 What it skips that the library does not: a slot at its last generation has to be **retired** rather
 than freed, or a handle comes back to life. This arena has no such case — at these sizes a slot is
@@ -578,10 +966,11 @@ def phase (n ph : Nat) (st : St) : St :=
     | 2 => Id.run do
       let mut gens := gens; let mut links := links; let mut keys := keys; let mut vals := vals
       let mut freeHead := freeHead
-      let mut hs0 := hs0; let mut live := live; let mut key := key
+      let mut hs0 := hs0; let mut live := live; let mut key := key; let mut r := r
       for _ in [:n] do
         key := key + 1
-        let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (key * 2654435761)
+        r := step r
+        let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (mkVal r)
         gens := g2; links := l2; keys := k2; vals := v2; freeHead := fh
         hs0 := hs0.push h
         live := live.push h
@@ -618,10 +1007,11 @@ def phase (n ph : Nat) (st : St) : St :=
     | 6 => Id.run do
       let mut gens := gens; let mut links := links; let mut keys := keys; let mut vals := vals
       let mut freeHead := freeHead
-      let mut live := live; let mut key := key
+      let mut live := live; let mut key := key; let mut r := r
       for _ in [:n / 2] do
         key := key + 1
-        let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (key * 2654435761)
+        r := step r
+        let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (mkVal r)
         gens := g2; links := l2; keys := k2; vals := v2; freeHead := fh
         live := live.push h
       return ⟨gens, links, keys, vals, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
@@ -639,7 +1029,8 @@ def phase (n ph : Nat) (st : St) : St :=
           live := swapRemove live i
         for _ in [:churnPer n] do
           key := key + 1
-          let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (key * 2654435761)
+          r := step r
+          let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (mkVal r)
           gens := g2; links := l2; keys := k2; vals := v2; freeHead := fh
           live := live.push h
         for _ in [:probePairs n] do
@@ -681,13 +1072,625 @@ def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
 
 end Arena
 
+/-! ## The arena as it was first written: an `Array` of records
+
+The naive tier of the arena column, and the version this file shipped before `d3e2252`: a slot is a
+four-field record, `Array Slot` holds them, and an update is `slots.modify i fun s => { s with … }`.
+It is what a Lean user writes first — a slot is one thing, so it is one record — and
+[the section above](#what-an-array-slot-costs-and-why-array-modify-does-not-avoid-it) is why
+`modify` does not update it in place. The table above is the count: its `delete` and its `refill`
+allocate about one object per operation where every other writing of the arena allocates a handful
+over the whole phase.
+
+It is kept because it is the honest naive tier. `churn-arena` was tuned into four scalar arrays
+*because* of this measurement, so comparing `churn-gen` against `churn-arena` alone compares a
+tuned opponent against a tuned store; this row is the other end of that axis.
+-/
+
+/-- A slot as one record: what the arena held before it was spread over parallel arrays. -/
+structure Slot where
+  /-- The generation the slot is at; a handle is live exactly while it matches. -/
+  gen : Nat
+  /-- The next free slot while this one is free, `0` at the end of the list. -/
+  link : Nat
+  key : UInt32
+  value : UInt32
+  deriving Inhabited
+
+namespace ArenaRec
+
+structure St where
+  slots : Array Slot
+  /-- The first free slot, `0` when the list is empty. -/
+  freeHead : Nat
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨#[], 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- A new object: off the free list if there is one, appended if there is not. -/
+@[inline] def ins (slots : Array Slot) (freeHead : Nat) (k v : UInt32) :
+    Nat × Array Slot × Nat :=
+  if freeHead == 0 then
+    (hMake slots.size 1, slots.push ⟨1, 0, k, v⟩, 0)
+  else
+    let sl := slots[freeHead]!
+    let g := sl.gen
+    let nxt := sl.link
+    (hMake freeHead g, slots.modify freeHead fun s => { s with link := 0, key := k, value := v },
+      nxt)
+
+/-- Free the object a handle names: bump the generation, which kills every handle to it, and push
+the slot on the free list. A handle that is already dead changes nothing. -/
+@[inline] def del (slots : Array Slot) (freeHead : Nat) (h : Nat) : Array Slot × Nat :=
+  let i := hSlot h
+  let g := (slots[i]!).gen
+  if g == hGen h then
+    (slots.modify i fun s => { s with gen := g + 1, link := freeHead }, i)
+  else (slots, freeHead)
+
+/-- Both fields of a live object: one array read, a chase into the record, one generation
+compare. -/
+@[inline] def get2 (slots : @& Array Slot) (h : Nat) : UInt32 × UInt32 :=
+  let sl := slots[hSlot h]!
+  if sl.gen == hGen h then (sl.key, sl.value) else (0, 0)
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      -- Slot 0 is a hole, so that `0` can mean "no slot" in the free list.
+      ⟨(Array.emptyWithCapacity (n + 1)).push default, freeHead,
+        Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
+    | 2 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut hs0 := hs0; let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n] do
+        key := key + 1
+        r := step r
+        let (h, sl, fh) := ins slots freeHead key (mkVal r)
+        slots := sl; freeHead := fh
+        hs0 := hs0.push h
+        live := live.push h
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let (k, v) := get2 slots live[perm[j]!]!
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let i := pick r live.size
+        let (sl, fh) := del slots freeHead live[i]!
+        slots := sl; freeHead := fh
+        live := swapRemove live i
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        let sl := slots[hSlot p]!
+        let g := sl.gen; let k := sl.key; let v := sl.value
+        pos := pos + 1
+        if g == hGen p then
+          acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+        else
+          miss := miss + 1
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n / 2] do
+        key := key + 1
+        r := step r
+        let (h, sl, fh) := ins slots freeHead key (mkVal r)
+        slots := sl; freeHead := fh
+        live := live.push h
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut slots := slots; let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let i := pick r live.size
+          let (sl, fh) := del slots freeHead live[i]!
+          slots := sl; freeHead := fh
+          live := swapRemove live i
+        for _ in [:churnPer n] do
+          key := key + 1
+          r := step r
+          let (h, sl, fh) := ins slots freeHead key (mkVal r)
+          slots := sl; freeHead := fh
+          live := live.push h
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          -- The scalars come out of the slot before `modify` is called, which was meant to leave
+          -- the record exclusive inside it. It does not: the count says this `mixed` is 296,372
+          -- allocations over the driver's against the four-array writing's 50,088, and the
+          -- section above is why reading the scalars out first cannot help.
+          let i := hSlot p
+          let sl := slots[i]!
+          let g := sl.gen; let k := sl.key; let v := sl.value
+          pos := pos + 1
+          if g == hGen p then
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            slots := slots.modify i fun s => { s with value := v + 1 }
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          let i := hSlot q
+          let sl := slots[i]!
+          let g := sl.gen; let k := sl.key; let v := sl.value
+          pos := pos + 1
+          if g == hGen q then
+            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+            slots := slots.modify i fun s => { s with value := v + 1 }
+          else
+            miss := miss + 1
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let (k, v) := get2 slots live[j]!
+        pos := pos + 1
+        acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
+      return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end ArenaRec
+
+/-! ## The arena with its payload packed together: two lines a probe, and one
+
+`churn-arena`'s four parallel arrays allocate nothing, which is what they were for, but a probe
+then reads the same index out of three separate arrays: three regions, three lines. Two writings
+that keep a slot's words together instead, both of them holding **arbitrary** `UInt32` fields with
+no packing trick and no sentinel:
+
+* **`churn-arena2l`** — `gens` on its own, `key` and `value` interleaved in one `Array UInt32` of
+  stride 2. A probe reads the generation and then one pair of adjacent words: two lines, and the
+  pair is 16-byte aligned so it is never three. The free list is threaded through `links`, which
+  only a deletion or an insertion touches.
+* **`churn-arena1l`** — generation, key and value side by side in one `Array UInt32` of stride 3,
+  with the free list still in its own array. A probe reads three adjacent words, 24 bytes at a
+  24-byte stride, so counting offsets against a 64-byte line: two slots in three sit inside one
+  line and the third straddles two. One line a probe, near enough, against two for everyone else.
+
+`churn-arena1l` is the opponent written **in FlatStore's own layout**. FlatStore's `Table` is two
+`Mem`s, `hdr` and `fld` (`FlatStore/MemPrim/Store.lean`); a slot's header word lives in the first
+and its two field words, adjacent, in the second, so a FlatStore probe reads one word out of one
+region and two adjacent words out of another — two lines, like `arena2l`, with the split in a
+different place. `arena1l` is that slot laid out as FlatStore lays out a slot's *fields* — one
+header word then one word per field, contiguous — except that all three are in the one array, so it
+is the one contestant here that touches a single line per probe. It is also what a user who has read
+`docs/slotmap/design.md` would write by hand, and the right thing to compare the store's probe
+against.
+
+Neither keeps the library's `retire`: a slot whose generation reaches its last value has to be
+retired rather than freed, or a handle comes back to life. `arena1l` is the closest to the wall,
+because its generation is a `UInt32` and wraps at `2 ^ 32`, where this workload takes a slot about
+twice.
+-/
+
+namespace Arena2L
+
+structure St where
+  /-- The generation each slot is at; a handle is live exactly while it matches. -/
+  gens : Array Nat
+  /-- The next free slot while this one is free, `0` at the end of the list. -/
+  links : Array Nat
+  /-- Slot `i` is `kv[2i]` (key) and `kv[2i+1]` (value). -/
+  kv : Array UInt32
+  freeHead : Nat
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨#[], #[], #[], 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      -- Slot 0 is a hole, so that `0` can mean "no slot" in the free list.
+      ⟨(Array.emptyWithCapacity (n + 1)).push 0, (Array.emptyWithCapacity (n + 1)).push 0,
+        ((Array.emptyWithCapacity (2 * n + 2)).push 0).push 0,
+        freeHead, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos,
+        key⟩
+    | 2 => Id.run do
+      let mut gens := gens; let mut links := links; let mut kv := kv
+      let mut freeHead := freeHead
+      let mut hs0 := hs0; let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n] do
+        key := key + 1
+        r := step r
+        let v := mkVal r
+        let h ←
+          if freeHead == 0 then
+            let i := gens.size
+            gens := gens.push 1; links := links.push 0
+            kv := (kv.push key).push v
+            pure (hMake i 1)
+          else
+            let i := freeHead
+            let g := gens[i]!
+            freeHead := links[i]!
+            links := links.set! i 0
+            kv := (kv.set! (2 * i) key).set! (2 * i + 1) v
+            pure (hMake i g)
+        hs0 := hs0.push h
+        live := live.push h
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        let i := hSlot p
+        pos := pos + 1
+        if gens[i]! == hGen p then
+          acc := acc + (kv[2 * i + 1]!.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
+        else
+          -- What `churn-arena`'s `get2` folds in for a dead handle, `(0 + 1) * pos + 0`. Nothing
+          -- in `live` is dead here, so neither contestant takes this branch.
+          acc := acc + pos
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut gens := gens; let mut links := links; let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let j := pick r live.size
+        let h := live[j]!
+        let i := hSlot h
+        let g := gens[i]!
+        if g == hGen h then
+          gens := gens.set! i (g + 1); links := links.set! i freeHead; freeHead := i
+        live := swapRemove live j
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        let i := hSlot p
+        let g := gens[i]!
+        pos := pos + 1
+        if g == hGen p then
+          acc := acc + (kv[2 * i + 1]!.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
+        else
+          miss := miss + 1
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut gens := gens; let mut links := links; let mut kv := kv
+      let mut freeHead := freeHead
+      let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n / 2] do
+        key := key + 1
+        r := step r
+        let v := mkVal r
+        let h ←
+          if freeHead == 0 then
+            let i := gens.size
+            gens := gens.push 1; links := links.push 0
+            kv := (kv.push key).push v
+            pure (hMake i 1)
+          else
+            let i := freeHead
+            let g := gens[i]!
+            freeHead := links[i]!
+            links := links.set! i 0
+            kv := (kv.set! (2 * i) key).set! (2 * i + 1) v
+            pure (hMake i g)
+        live := live.push h
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut gens := gens; let mut links := links; let mut kv := kv
+      let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let j := pick r live.size
+          let h := live[j]!
+          let i := hSlot h
+          let g := gens[i]!
+          if g == hGen h then
+            gens := gens.set! i (g + 1); links := links.set! i freeHead; freeHead := i
+          live := swapRemove live j
+        for _ in [:churnPer n] do
+          key := key + 1
+          r := step r
+          let v := mkVal r
+          let h ←
+            if freeHead == 0 then
+              let i := gens.size
+              gens := gens.push 1; links := links.push 0
+              kv := (kv.push key).push v
+              pure (hMake i 1)
+            else
+              let i := freeHead
+              let g := gens[i]!
+              freeHead := links[i]!
+              links := links.set! i 0
+              kv := (kv.set! (2 * i) key).set! (2 * i + 1) v
+              pure (hMake i g)
+          live := live.push h
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          let i := hSlot p
+          let g := gens[i]!
+          pos := pos + 1
+          if g == hGen p then
+            let v := kv[2 * i + 1]!
+            acc := acc + (v.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
+            kv := kv.set! (2 * i + 1) (v + 1)
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          let i := hSlot q
+          let g := gens[i]!
+          pos := pos + 1
+          if g == hGen q then
+            let v := kv[2 * i + 1]!
+            acc := acc + (v.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
+            kv := kv.set! (2 * i + 1) (v + 1)
+          else
+            miss := miss + 1
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let p := live[j]!
+        let i := hSlot p
+        pos := pos + 1
+        if gens[i]! == hGen p then
+          acc := acc + (kv[2 * i + 1]!.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
+        else
+          acc := acc + pos
+      return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Arena2L
+
+namespace Arena1L
+
+/-- Slot `i` is `w[3i]` (generation), `w[3i+1]` (key), `w[3i+2]` (value): one header word and one
+word per field, contiguous, which is how FlatStore lays out a slot's fields. The free list stays in
+its own array, so a probe never touches it. -/
+structure St where
+  w : Array UInt32
+  links : Array Nat
+  freeHead : Nat
+  /-- The number of slots: `w.size / 3`, kept so that it is not a division. -/
+  slots : Nat
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨#[], #[], 0, 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- The handle, with the generation taken as a `UInt32`: it is a word of `w` here, not a `Nat`. -/
+@[inline] def hMk (i : Nat) (g : UInt32) : Nat := i * 4294967296 + g.toNat
+@[inline] def hG (h : Nat) : UInt32 := (h % 4294967296).toUInt32
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      -- Slot 0 is a hole, so that `0` can mean "no slot" in the free list.
+      ⟨(((Array.emptyWithCapacity (3 * n + 3)).push 0).push 0).push 0,
+        (Array.emptyWithCapacity (n + 1)).push 0,
+        freeHead, 1, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos,
+        key⟩
+    | 2 => Id.run do
+      let mut w := w; let mut links := links; let mut freeHead := freeHead; let mut slots := slots
+      let mut hs0 := hs0; let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n] do
+        key := key + 1
+        r := step r
+        let v := mkVal r
+        let h ←
+          if freeHead == 0 then
+            let i := slots
+            slots := slots + 1
+            links := links.push 0
+            w := ((w.push 1).push key).push v
+            pure (hMk i 1)
+          else
+            let i := freeHead
+            let g := w[3 * i]!
+            freeHead := links[i]!
+            links := links.set! i 0
+            w := (w.set! (3 * i + 1) key).set! (3 * i + 2) v
+            pure (hMk i g)
+        hs0 := hs0.push h
+        live := live.push h
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:n] do
+        let p := live[perm[j]!]!
+        let i := hSlot p
+        pos := pos + 1
+        if w[3 * i]! == hG p then
+          acc := acc + (w[3 * i + 2]!.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+        else
+          acc := acc + pos
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut w := w; let mut links := links; let mut freeHead := freeHead
+      let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let j := pick r live.size
+        let h := live[j]!
+        let i := hSlot h
+        let g := w[3 * i]!
+        if g == hG h then
+          w := w.set! (3 * i) (g + 1); links := links.set! i freeHead; freeHead := i
+        live := swapRemove live j
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let p := hs0[perm[j]!]!
+        let i := hSlot p
+        let g := w[3 * i]!
+        pos := pos + 1
+        if g == hG p then
+          acc := acc + (w[3 * i + 2]!.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+        else
+          miss := miss + 1
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut w := w; let mut links := links; let mut freeHead := freeHead; let mut slots := slots
+      let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n / 2] do
+        key := key + 1
+        r := step r
+        let v := mkVal r
+        let h ←
+          if freeHead == 0 then
+            let i := slots
+            slots := slots + 1
+            links := links.push 0
+            w := ((w.push 1).push key).push v
+            pure (hMk i 1)
+          else
+            let i := freeHead
+            let g := w[3 * i]!
+            freeHead := links[i]!
+            links := links.set! i 0
+            w := (w.set! (3 * i + 1) key).set! (3 * i + 2) v
+            pure (hMk i g)
+        live := live.push h
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut w := w; let mut links := links; let mut freeHead := freeHead; let mut slots := slots
+      let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let j := pick r live.size
+          let h := live[j]!
+          let i := hSlot h
+          let g := w[3 * i]!
+          if g == hG h then
+            w := w.set! (3 * i) (g + 1); links := links.set! i freeHead; freeHead := i
+          live := swapRemove live j
+        for _ in [:churnPer n] do
+          key := key + 1
+          r := step r
+          let v := mkVal r
+          let h ←
+            if freeHead == 0 then
+              let i := slots
+              slots := slots + 1
+              links := links.push 0
+              w := ((w.push 1).push key).push v
+              pure (hMk i 1)
+            else
+              let i := freeHead
+              let g := w[3 * i]!
+              freeHead := links[i]!
+              links := links.set! i 0
+              w := (w.set! (3 * i + 1) key).set! (3 * i + 2) v
+              pure (hMk i g)
+          live := live.push h
+        for _ in [:probePairs n] do
+          r := step r
+          let p := live[pick r live.size]!
+          let i := hSlot p
+          let g := w[3 * i]!
+          pos := pos + 1
+          if g == hG p then
+            let v := w[3 * i + 2]!
+            acc := acc + (v.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+            w := w.set! (3 * i + 2) (v + 1)
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          let i := hSlot q
+          let g := w[3 * i]!
+          pos := pos + 1
+          if g == hG q then
+            let v := w[3 * i + 2]!
+            acc := acc + (v.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+            w := w.set! (3 * i + 2) (v + 1)
+          else
+            miss := miss + 1
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut pos := pos
+      for j in [:live.size] do
+        let p := live[j]!
+        let i := hSlot p
+        pos := pos + 1
+        if w[3 * i]! == hG p then
+          acc := acc + (w[3 * i + 2]!.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+        else
+          acc := acc + pos
+      return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end Arena1L
+
 /-! ## An array of tombstones, which never reuses anything
 
 The naive writing: `Array (Option Rec)`, a handle is an index, a deletion writes `none` and the
 slot is never handed out again. It needs no generation and it recognises a stale handle perfectly,
-because an index is handed out once — and it is O(1) in every phase, so **it should win this
-benchmark**. That is why it is here: it is the floor under what a generation and a free list cost,
-and it is the reminder of what this workload is too short to punish. The array grows with the
+because an index is handed out once, and it is O(1) in every phase — so it is the floor under what
+a generation and a free list cost, and the reminder of what this workload is too short to punish.
+
+Being O(1) everywhere does not by itself make it quick, and that is worth having measured. Over
+the eight phases at n = 10⁶, with `churn-null` subtracted (medians of 7 processes,
+`taskset -c 2`), **this** writing costs 1.53 times `churn-gen`: its two heap cells per live entry
+are paid in `fill` and `refill`, read back through a pointer chase in every probing phase, and
+freed in `drop`, where it is the second slowest contestant in the table. `churn-tomb-flat`, the
+same structure with the `Option` and the record gone, costs 0.64 times `churn-gen` and is the
+quickest contestant there is here — which is the honest shape of this row: what a tombstone array
+costs is a memory question, and this benchmark's eight phases are too short to charge it. The array
+grows with the
 number of insertions ever made, not with the live set — `2n` entries here against a live set of
 `n` — so a program that runs for a day holds every object it ever made. Its `Array` is reserved
 for `n` like everyone else's and pays one doubling when it passes that, which is part of the same
@@ -717,7 +1720,7 @@ inside `Array.modify`, so neither is reallocated. It works here, and does not fo
 because the function has two arms: `Array.modify`'s `box(0)` store is live in both of them, so it
 cannot sink past the `cases` and the exclusivity test ends up after it. The arena's section above
 is the long version. Counted with callgrind at n = 10⁵, this contestant's `delete` pays 2
-allocations over `churn-null` for 50,000 deletions and its `mixed` pays 99,999 more than
+allocations over `churn-null` for 50,000 deletions and its `mixed` pays 100,000 more than
 `churn-gen`'s, which is the two cells of each of its 50,000 insertions and nothing for the
 write backs. -/
 @[inline] def bump (slots : Array (Option Rec)) (i : Nat) (v : UInt32) : Array (Option Rec) :=
@@ -735,10 +1738,12 @@ def phase (n ph : Nat) (st : St) : St :=
         perm, r, acc, miss, pos, key⟩
     | 2 => Id.run do
       let mut slots := slots; let mut hs0 := hs0; let mut live := live; let mut key := key
+      let mut r := r
       for _ in [:n] do
         key := key + 1
+        r := step r
         let h := slots.size
-        slots := slots.push (some ⟨key, key * 2654435761⟩)
+        slots := slots.push (some ⟨key, mkVal r⟩)
         hs0 := hs0.push h
         live := live.push h
       return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
@@ -769,11 +1774,12 @@ def phase (n ph : Nat) (st : St) : St :=
         | none => miss := miss + 1
       return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
     | 6 => Id.run do
-      let mut slots := slots; let mut live := live; let mut key := key
+      let mut slots := slots; let mut live := live; let mut key := key; let mut r := r
       for _ in [:n / 2] do
         key := key + 1
+        r := step r
         live := live.push slots.size
-        slots := slots.push (some ⟨key, key * 2654435761⟩)
+        slots := slots.push (some ⟨key, mkVal r⟩)
       return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
     | 7 => Id.run do
       let mut slots := slots; let mut live := live; let mut r := r
@@ -786,8 +1792,9 @@ def phase (n ph : Nat) (st : St) : St :=
           live := swapRemove live i
         for _ in [:churnPer n] do
           key := key + 1
+          r := step r
           live := live.push slots.size
-          slots := slots.push (some ⟨key, key * 2654435761⟩)
+          slots := slots.push (some ⟨key, mkVal r⟩)
         for _ in [:probePairs n] do
           r := step r
           let p := live[pick r live.size]!
@@ -820,19 +1827,177 @@ def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
 
 end Tomb
 
+/-! ## The tombstone array, flat
+
+The tuned tier of the tombstone column: the same structure — a handle is an index, a deletion marks
+the slot, no slot is ever handed out twice — with the `Option` and the record gone. Slot `i` is
+three words of one `Array UInt32`: `w[3i]` is `1` while the slot is live and `0` once it is not,
+`w[3i+1]` is the key and `w[3i+2]` the value. A live object is no heap cell at all, where
+`churn-tomb`'s is two, and a probe reads three adjacent words — the same 24-byte slot
+`churn-arena1l` has, so one cache line for two slots in three and two for the third.
+
+**It is general.** The liveness word is its own word, so the key and the value may be any
+`UInt32` — there is no "`0` means dead" sentinel that would need a value the data never takes, and
+nothing is packed, so no field is bounded. That is the difference from the arenas: this one is
+`churn-arena1l` with the generation replaced by a one-bit flag, the free list deleted and the reuse
+path deleted, which is the whole of what a tombstone array is. Its array still grows with every
+insertion ever made and not with the live set — `2n` slots here for a live set of `n` — and it is
+reserved for `n` slots like everyone else's, paying one doubling when it passes that.
+
+What it still cannot do is hand a slot back out: a stale handle is recognised because the index is
+never reused, and the memory is held for the life of the program. That is the axis the arena and
+this library pay a generation for.
+-/
+
+namespace TombFlat
+
+structure St where
+  /-- Slot `i` is `w[3i]` (live: `1` or `0`), `w[3i+1]` (key), `w[3i+2]` (value). -/
+  w : Array UInt32
+  /-- The number of slots ever made, which is the next handle. -/
+  cnt : Nat
+  hs0 : Array Nat
+  live : Array Nat
+  perm : Array Nat
+  r : UInt64
+  acc : UInt64
+  miss : UInt64
+  pos : UInt64
+  key : UInt32
+
+def St.init : St := ⟨#[], 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+def phase (n ph : Nat) (st : St) : St :=
+  match st with
+  | ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩ =>
+    match ph with
+    | 1 =>
+      let (perm, r) := mkPerm n r
+      ⟨Array.emptyWithCapacity (3 * n), 0, Array.emptyWithCapacity n, Array.emptyWithCapacity n,
+        perm, r, acc, miss, pos, key⟩
+    | 2 => Id.run do
+      let mut w := w; let mut cnt := cnt
+      let mut hs0 := hs0; let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n] do
+        key := key + 1
+        r := step r
+        let h := cnt
+        w := ((w.push 1).push key).push (mkVal r)
+        cnt := cnt + 1
+        hs0 := hs0.push h
+        live := live.push h
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 3 => Id.run do
+      -- `miss` cannot move here, every handle in `live` is live; the branch is what reading the
+      -- liveness word costs, and `churn-tomb` reads an `Option` in the same place.
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let i := live[perm[j]!]!
+        pos := pos + 1
+        if w[3 * i]! == 1 then
+          acc := acc + (w[3 * i + 2]!.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+        else
+          miss := miss + 1
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 4 => Id.run do
+      let mut w := w; let mut live := live; let mut r := r
+      for _ in [:n / 2] do
+        r := step r
+        let j := pick r live.size
+        w := w.set! (3 * live[j]!) 0
+        live := swapRemove live j
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 5 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:n] do
+        let i := hs0[perm[j]!]!
+        pos := pos + 1
+        if w[3 * i]! == 1 then
+          acc := acc + (w[3 * i + 2]!.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+        else
+          miss := miss + 1
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 6 => Id.run do
+      let mut w := w; let mut cnt := cnt
+      let mut live := live; let mut key := key; let mut r := r
+      for _ in [:n / 2] do
+        key := key + 1
+        r := step r
+        live := live.push cnt
+        w := ((w.push 1).push key).push (mkVal r)
+        cnt := cnt + 1
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 7 => Id.run do
+      let mut w := w; let mut cnt := cnt
+      let mut live := live; let mut r := r
+      let mut acc := acc; let mut miss := miss; let mut pos := pos; let mut key := key
+      for _ in [:rounds] do
+        for _ in [:churnPer n] do
+          r := step r
+          let j := pick r live.size
+          w := w.set! (3 * live[j]!) 0
+          live := swapRemove live j
+        for _ in [:churnPer n] do
+          key := key + 1
+          r := step r
+          live := live.push cnt
+          w := ((w.push 1).push key).push (mkVal r)
+          cnt := cnt + 1
+        for _ in [:probePairs n] do
+          r := step r
+          let i := live[pick r live.size]!
+          pos := pos + 1
+          if w[3 * i]! == 1 then
+            let v := w[3 * i + 2]!
+            acc := acc + (v.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+            w := w.set! (3 * i + 2) (v + 1)
+          else
+            miss := miss + 1
+          r := step r
+          let q := hs0[pick r n]!
+          pos := pos + 1
+          if w[3 * q]! == 1 then
+            let v := w[3 * q + 2]!
+            acc := acc + (v.toUInt64 + 1) * pos + w[3 * q + 1]!.toUInt64
+            w := w.set! (3 * q + 2) (v + 1)
+          else
+            miss := miss + 1
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | 8 => Id.run do
+      let mut acc := acc; let mut miss := miss; let mut pos := pos
+      for j in [:live.size] do
+        let i := live[j]!
+        pos := pos + 1
+        if w[3 * i]! == 1 then
+          acc := acc + (w[3 * i + 2]!.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
+        else
+          miss := miss + 1
+      return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+    | _ => ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
+
+def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
+
+end TombFlat
+
 /-! ## The driver alone
 
 The same loops with every store operation taken out: the generator, the two handle tables, the
 swap-removes and the checksum arithmetic. Subtract a phase of this from the same phase of a
 contestant to get what the structure cost.
 
-Two deliberate differences, both of which make this a *lower* bound on the driver rather than an
+Three deliberate differences. Two of them make this a *lower* bound on the driver rather than an
 estimate of it:
 
-* there is no value to accumulate, so the handle stands in for the key and the probe counter for
-  the value. The arithmetic is the same shape — one multiply and two adds — but the handle's
-  `Nat.toUInt64` is a cast where the contestants have a free zero-extension of a `UInt32`.
 * nothing is ever dead, so the liveness branch of `stale` and `mixed` is missing.
+* an insertion takes the generator's `step` but not the shift that turns it into a value, because
+  there is nowhere to put a value. The `step` has to be here: it is what keeps the generator in the
+  same state as a contestant's, so that the deletions and probes that follow pick the same indices.
+
+One points the other way, and did not use to say so: there is no value to accumulate, so the handle
+stands in for the key and the probe counter for the value, and the handle's `Nat.toUInt64` is a
+conversion where a contestant's `UInt32.toUInt64` is a free zero-extension. That makes `churn-null`
+a little *bigger* than the driver it stands for, so subtracting it takes a little too much off every
+contestant. It is small beside the two above and it is not in the same direction as them.
 
 Its checksum cannot match the others' and is not compared against them.
 -/
@@ -860,8 +2025,12 @@ def phase (n ph : Nat) (st : St) : St :=
       let (perm, r) := mkPerm n r
       ⟨Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, id⟩
     | 2 => Id.run do
-      let mut hs0 := hs0; let mut live := live; let mut id := id
+      let mut hs0 := hs0; let mut live := live; let mut id := id; let mut r := r
       for _ in [:n] do
+        -- The `step` an insertion's value comes off, so that the generator is in the same state
+        -- here as in a contestant and the deletions and probes that follow pick the same indices.
+        -- The shift that turns it into the value is not here: there is nowhere to put the value.
+        r := step r
         hs0 := hs0.push id
         live := live.push id
         id := id + 1
@@ -890,8 +2059,9 @@ def phase (n ph : Nat) (st : St) : St :=
         acc := acc + (pos + 1) * pos + p.toUInt64
       return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
     | 6 => Id.run do
-      let mut live := live; let mut id := id
+      let mut live := live; let mut id := id; let mut r := r
       for _ in [:n / 2] do
+        r := step r
         live := live.push id
         id := id + 1
       return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
@@ -904,6 +2074,7 @@ def phase (n ph : Nat) (st : St) : St :=
           let i := pick r live.size
           live := swapRemove live i
         for _ in [:churnPer n] do
+          r := step r
           live := live.push id
           id := id + 1
         for _ in [:probePairs n] do

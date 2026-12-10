@@ -78,10 +78,20 @@ that writes a tombstone and never reuses a slot, and the driver with every store
 out. The nine phases are `prep`, `fill`, `read`, `delete`, `stale`, `refill`, `mixed`, `scan`,
 `drop`, in that order, and `Bench/Churn.lean` says what each does and why.
 
+Each structure is there twice, once as its user first writes it and once tuned, so that the
+comparison is not a tuned version of one against a naive version of another. The naive tier is
+`churn-gen-naive` (this library through the API `docs/slotmap/README.md` shows, with no `get2` and
+no proof reused across two reads) and `churn-arena-rec` (the arena holding a record per slot, the
+way it was written before `d3e2252`); `churn-hashmap` and `churn-tomb` are naive as they stand. The
+tuned tier is `churn-gen`, `churn-hashmap-pack` (both fields packed into one `Nat`),
+`churn-arena2l` and `churn-arena1l` (the arena's payload interleaved, two cache lines a probe and
+one) and `churn-tomb-flat` (the tombstone array with no `Option` and no record). `Bench/Churn.lean`
+says what each variant's one difference from its pair is.
+
 `churn-X-p<k>` runs the first `k` phases and then leaves the process **without tearing anything
 down**, so that `instructions(p k) - instructions(p (k-1))` is phase `k` and not phase `k` plus the
 difference between two teardowns. `-p0` runs no phase and is the floor. Those are diagnostics; the
-rows to publish are the four with no suffix, which end with the real `drop` phase.
+rows to publish are the ones with no suffix, which end with the real `drop` phase.
 -/
 
 open Example FlatStore FlatStore.MemPrim
@@ -561,13 +571,23 @@ def churnRun {σ : Type} (ops : ChurnOps σ) (variant grp : String) (n upto i : 
     return 0
   leaveHolding st (churnLine variant n i grp ts ck)
 
-/-- `churn-<contestant>`, or `churn-<contestant>-p<k>` for the one that stops after phase `k`. -/
+/-- `churn-<contestant>`, or `churn-<contestant>-p<k>` for the one that stops after phase `k`.
+
+A contestant's own name may contain `-p` (`churn-hashmap-pack`), so the suffix is read off the
+**last** `-p` and only when what follows it is a number; anything else is part of the name. -/
 def parseChurn (v : String) : Option (String × Nat) :=
   if !"churn-".isPrefixOf v then none
-  else match (v.drop 6).toString.splitOn "-p" with
-    | [c] => some (c, 9)
-    | [c, k] => k.toNat?.map fun i => (c, min i 9)
-    | _ => none
+  else
+    let body := (v.drop 6).toString
+    let parts := body.splitOn "-p"
+    match parts.getLast? with
+    | some k =>
+      if parts.length ≥ 2 then
+        match k.toNat? with
+        | some i => some ("-p".intercalate parts.dropLast, min i 9)
+        | none => some (body, 9)
+      else some (body, 9)
+    | none => none
 
 /-- The contestants that agree on a checksum are one group, and `churn-null` reads no value so it
 is its own; a variant that stops early agrees only with the others that stop there. -/
@@ -581,14 +601,32 @@ def churnDispatch (variant contestant : String) (n upto i : Nat) : IO UInt32 := 
   | "gen" =>
     churnRun ⟨Churn.Gen.St.init, Churn.Gen.phase, Churn.Gen.St.ck⟩
       variant grp n upto i
+  | "gen-naive" =>
+    churnRun ⟨Churn.GenNaive.St.init, Churn.GenNaive.phase, Churn.GenNaive.St.ck⟩
+      variant grp n upto i
   | "hashmap" =>
     churnRun ⟨Churn.Hash.St.init, Churn.Hash.phase, Churn.Hash.St.ck⟩
+      variant grp n upto i
+  | "hashmap-pack" =>
+    churnRun ⟨Churn.HashPack.St.init, Churn.HashPack.phase, Churn.HashPack.St.ck⟩
       variant grp n upto i
   | "arena" =>
     churnRun ⟨Churn.Arena.St.init, Churn.Arena.phase, Churn.Arena.St.ck⟩
       variant grp n upto i
+  | "arena-rec" =>
+    churnRun ⟨Churn.ArenaRec.St.init, Churn.ArenaRec.phase, Churn.ArenaRec.St.ck⟩
+      variant grp n upto i
+  | "arena2l" =>
+    churnRun ⟨Churn.Arena2L.St.init, Churn.Arena2L.phase, Churn.Arena2L.St.ck⟩
+      variant grp n upto i
+  | "arena1l" =>
+    churnRun ⟨Churn.Arena1L.St.init, Churn.Arena1L.phase, Churn.Arena1L.St.ck⟩
+      variant grp n upto i
   | "tomb" =>
     churnRun ⟨Churn.Tomb.St.init, Churn.Tomb.phase, Churn.Tomb.St.ck⟩
+      variant grp n upto i
+  | "tomb-flat" =>
+    churnRun ⟨Churn.TombFlat.St.init, Churn.TombFlat.phase, Churn.TombFlat.St.ck⟩
       variant grp n upto i
   | "null" =>
     churnRun ⟨Churn.Null.St.init, Churn.Null.phase, Churn.Null.St.ck⟩
