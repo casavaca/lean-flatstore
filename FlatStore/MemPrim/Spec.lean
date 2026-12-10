@@ -1579,6 +1579,23 @@ def empty : MemMap K := ⟨Store.empty, wf_empty⟩
 
 instance : Inhabited (MemMap K) := ⟨empty⟩
 
+/-- A slot map with no objects and room for the ones `caps` names: an entry `(k, n)` asks for room
+for `n` objects of kind `k`'s size class, so that the first `n` of them are allocated without the
+class's memories being reallocated and copied.
+
+It **is** `empty` (`withCapacity_eq_empty`), and that is the whole of its specification: the laws
+below are about a store this one is equal to, so none of them has anything to say about capacity
+and no caller has to prove anything to use it. `Store.withCapacity` says what an entry means and
+what two kinds of one size class do. -/
+def withCapacity (caps : List (K × Nat)) : MemMap K :=
+  ⟨Store.withCapacity caps, by rw [Store.withCapacity_eq_empty]; exact wf_empty⟩
+
+@[simp] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
+    withCapacity caps = (empty : MemMap K) := by
+  unfold withCapacity empty
+  congr 1
+  exact Store.withCapacity_eq_empty caps
+
 /-- Whether `p` points at a live object. -/
 @[inline] def alive (u : MemMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
 

@@ -153,6 +153,20 @@ namespace Mem
 /-- The memory that is zero everywhere. -/
 def empty : Mem := Quotient.mk _ #[]
 
+/-- The memory that is zero everywhere, with room for `c` words allocated already.
+
+It **is** `empty` — `emptyWithCapacity_eq_empty` below holds by `rfl` — and a capacity is not
+something a memory can be asked about: `Array.emptyWithCapacity c` is `#[]`, with the storage of
+`c` elements allocated, so the quotient takes the two to the same memory and every law of `empty`
+is a law of this one with no proof at all.
+
+What it buys is at run time. A write to an address the array does not reach takes the growth path
+(`putGrow`), which ends in `Array.push`, and a `push` past the capacity allocates a new block and
+copies: filling a table of `n` slots from `empty` therefore copies the whole memory about `log₂ n`
+times. Given the capacity up front, those pushes write into the block that is already there.
+-/
+def emptyWithCapacity (c : Nat) : Mem := Quotient.mk _ (Array.emptyWithCapacity c)
+
 instance : Inhabited Mem := ⟨empty⟩
 
 /-- The value at address `i`. -/
@@ -204,6 +218,10 @@ registers too: `writeAt_eq` is the bridge, and no law is stated about `writeAt` 
 @[simp] theorem read_empty (i : Nat) : empty.read i = 0 := by
   show (#[] : Array Nat).getD i 0 = 0
   simp
+
+/-- A memory asked for a capacity is the empty memory. The two arrays are the same array, so this
+is `rfl` and not even a step in the quotient. -/
+@[simp] theorem emptyWithCapacity_eq_empty (c : Nat) : emptyWithCapacity c = empty := rfl
 
 @[simp] theorem read_write (m : Mem) (i v j : Nat) :
     (m.write i v).read j = if j = i then v else m.read j := by

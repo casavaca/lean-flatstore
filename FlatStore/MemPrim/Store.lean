@@ -41,6 +41,21 @@ def Table.empty : Table := ⟨Mem.empty.write 0 (deadHdr 0 maxGen), Mem.empty, 1
 
 instance : Inhabited Table := ⟨Table.empty⟩
 
+/-- `Table.empty`, with the two memories of a table of `objs` slots of `w` field words allocated
+already: `objs + 1` header words, one per slot and one for the retired slot `0`, and
+`(objs + 1) * w` field words, which is what the slots `1 … objs` reach.
+
+It **is** `Table.empty` (`withCapacity_eq_empty`), so a store built from it keeps every law it
+had. `w` is a parameter because a table does not know its size class; `Store.withCapacity` passes
+the schema's `slotWidth`. -/
+def Table.withCapacity (objs w : Nat) : Table :=
+  ⟨(Mem.emptyWithCapacity (objs + 1)).write 0 (deadHdr 0 maxGen),
+    Mem.emptyWithCapacity ((objs + 1) * w), 1, 0⟩
+
+@[simp] theorem Table.withCapacity_eq_empty (objs w : Nat) :
+    Table.withCapacity objs w = Table.empty := by
+  simp [Table.withCapacity, Table.empty]
+
 /-- A slot map: one table per size class. The number of tables is in the type, so reading a class's
 table is an array read with no bounds check and no panic branch. -/
 structure Store (K : Type) [Schema K] where
@@ -50,6 +65,42 @@ structure Store (K : Type) [Schema K] where
 def Store.empty : Store K := ⟨Vector.replicate numCls Table.empty⟩
 
 instance : Inhabited (Store K) := ⟨Store.empty⟩
+
+/-- `st` with the table of `k`'s size class replaced by an empty one that has room for `n` objects
+of kind `k` allocated already.
+
+It is a *replacement* and not an enlargement: a capacity can only be asked for when an array is
+born, so there is nothing this can do for a table that already holds objects. What it is for is
+`Store.withCapacity` below, which starts from `Store.empty`. -/
+def Store.reserve (st : Store K) (k : K) (n : Nat) : Store K :=
+  ⟨st.tabs.set (cls k).val (Table.withCapacity n (slotWidth k)) (cls k).isLt⟩
+
+@[simp] theorem Store.reserve_empty (k : K) (n : Nat) :
+    (Store.empty : Store K).reserve k n = Store.empty := by
+  refine congrArg _ (Vector.ext fun i hi => ?_)
+  simp only [Store.empty, Table.withCapacity_eq_empty, Vector.getElem_set, Vector.getElem_replicate]
+  split <;> rfl
+
+/-- A slot map with no objects and room for the ones `caps` names: an entry `(k, n)` asks for room
+for `n` objects of kind `k`'s **size class**.
+
+It **is** `Store.empty` (`withCapacity_eq_empty`), so nothing that is proved about a store built
+from it needs a word about capacity.
+
+Per class and not per kind, because a table is per class: two kinds of one class share the slots,
+so their rooms are one room, and an entry for the second overwrites the entry for the first rather
+than adding to it. `slot_schema` generates a `withCapacity` that sums the counts of the kinds of a
+class and passes one entry per class, which is what a caller writing this list by hand has to do
+too. -/
+def Store.withCapacity (caps : List (K × Nat)) : Store K :=
+  caps.foldl (fun st kn => st.reserve kn.1 kn.2) Store.empty
+
+@[simp] theorem Store.withCapacity_eq_empty (caps : List (K × Nat)) :
+    Store.withCapacity caps = (Store.empty : Store K) := by
+  show caps.foldl _ (Store.empty : Store K) = Store.empty
+  induction caps with
+  | nil => rfl
+  | cons kn caps ih => rw [List.foldl_cons, Store.reserve_empty]; exact ih
 
 @[inline] def Store.tab (st : Store K) (c : Fin numCls) : Table := st.tabs[c.val]
 

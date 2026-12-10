@@ -32,6 +32,11 @@ namespace FlatStore
 -- through — `p ≠ q` to `¬ p = q`, and what a discharged `¬ False` leaves — are in the set too.
 attribute [own_facts] ne_eq not_false_eq_true
 
+-- A store asked for a capacity is the empty store, and that is how a condition about one is
+-- proved: `own_facts` is declared below this file's import of `Spec.lean`, so the plain map's
+-- equation joins the set here and the owning map's at its own declaration.
+attribute [own_facts] MemPrim.MemMap.withCapacity_eq_empty
+
 namespace MemPrim
 open Schema OwnSchema
 
@@ -51,6 +56,33 @@ namespace OwnStore
 def empty : OwnStore K := ⟨Store.empty, Vector.replicate numCls Mem.empty⟩
 
 instance : Inhabited (OwnStore K) := ⟨empty⟩
+
+/-- `u` with the table **and** the back-pointer memory of `k`'s size class replaced by empty ones
+that have room for `n` objects of kind `k` allocated already. A back-pointer is one word at the
+slot's own number, so the memory takes `n + 1` words, the retired slot `0` included.
+
+As at `Store.reserve`, this replaces rather than enlarges, and `withCapacity` below is what uses
+it. -/
+def reserve (u : OwnStore K) (k : K) (n : Nat) : OwnStore K :=
+  ⟨u.s.reserve k n, u.pars.set (cls k).val (Mem.emptyWithCapacity (n + 1)) (cls k).isLt⟩
+
+@[simp] theorem reserve_empty (k : K) (n : Nat) : (empty : OwnStore K).reserve k n = empty := by
+  simp only [reserve, empty, Store.reserve_empty, OwnStore.mk.injEq, true_and]
+  refine Vector.ext fun i hi => ?_
+  simp only [Mem.emptyWithCapacity_eq_empty, Vector.getElem_set, Vector.getElem_replicate]
+  split <;> rfl
+
+/-- An owning slot map with no objects and room for the ones `caps` names, as
+`Store.withCapacity`: one entry per size class, and it **is** `empty`. -/
+def withCapacity (caps : List (K × Nat)) : OwnStore K :=
+  caps.foldl (fun u kn => u.reserve kn.1 kn.2) empty
+
+@[simp] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
+    withCapacity caps = (empty : OwnStore K) := by
+  show caps.foldl _ (empty : OwnStore K) = empty
+  induction caps with
+  | nil => rfl
+  | cons kn caps ih => rw [List.foldl_cons, reserve_empty]; exact ih
 
 @[inline] def par (u : OwnStore K) (c : Fin numCls) : Mem := u.pars[c.val]
 
@@ -2186,6 +2218,21 @@ namespace OwnMap
 def empty : OwnMap K := ⟨OwnStore.empty, owf_empty⟩
 
 instance : Inhabited (OwnMap K) := ⟨empty⟩
+
+/-- An owning slot map with no objects and room for the ones `caps` names: an entry `(k, n)` asks
+for room for `n` objects of kind `k`'s size class, in the class's table and in its back-pointer
+memory both.
+
+It **is** `empty` (`withCapacity_eq_empty`), so every law below applies to it unchanged and
+`own_tactic` discharges a condition about it the way it does for `empty`. -/
+def withCapacity (caps : List (K × Nat)) : OwnMap K :=
+  ⟨OwnStore.withCapacity caps, by rw [OwnStore.withCapacity_eq_empty]; exact owf_empty⟩
+
+@[simp, own_facts] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
+    withCapacity caps = (empty : OwnMap K) := by
+  unfold withCapacity empty
+  congr 1
+  exact OwnStore.withCapacity_eq_empty caps
 
 /-- Whether `p` points at a live object. -/
 @[inline] def alive (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p

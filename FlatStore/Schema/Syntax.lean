@@ -402,6 +402,50 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
   elabCommand (← `(command| abbrev $storeId := $(mkIdent base) $kindTypeId))
   let emptyId := mkIdent (storeId.getId ++ `empty)
   elabCommand (← `(command| def $emptyId : $storeId := $(mkIdent (base ++ `empty))))
+  -- `withCapacity`: an empty store with room for a stated number of objects of each kind, as one
+  -- argument per kind named after it, each defaulting to `0`:
+  --
+  --     Graph.Store.withCapacity (node := n) (edge := 2 * n)
+  --
+  -- Room is per **size class**, because a table is: the counts of the kinds of one class are
+  -- added up here and the class gets one entry, named by the first of those kinds. The store is
+  -- `empty` whatever the numbers are — `withCapacity_eq_empty`, in `simp` and in `own_facts`, so
+  -- a proof and `own_tactic` see `empty` and nothing about capacity reaches either.
+  let capId := mkIdent (storeId.getId ++ `withCapacity)
+  let capArgs := specs.map fun spec => mkIdent spec.name
+  let mut capBinders :
+      Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) := #[]
+  for spec in specs do
+    capBinders := capBinders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+      #[mkAtom "(", mkNullNode #[mkIdent spec.name],
+        mkNullNode #[mkAtom ":", (← `(term| Nat)).raw],
+        mkNullNode #[mkNode ``Lean.Parser.Term.binderDefault
+          #[mkAtom ":=", (← `(term| 0)).raw]], mkAtom ")"]⟩
+  -- One entry per class, in the order the classes first occur, with the counts of its kinds added.
+  let mut capEntries : Array (Nat × Name × Array Name) := #[]
+  for spec in specs do
+    let c := classOf spec.size
+    match capEntries.findIdx? (fun e => e.1 == c) with
+    | some i =>
+      let e := capEntries[i]!
+      capEntries := capEntries.set! i (e.1, e.2.1, e.2.2.push spec.name)
+    | none => capEntries := capEntries.push (c, spec.name, #[spec.name])
+  let capList ← capEntries.mapM fun (_, kind, counts) => do
+    let mut sum ← `(term| $(mkIdent counts[0]!):ident)
+    for nm in counts.extract 1 counts.size do
+      sum ← `(term| $sum + $(mkIdent nm):ident)
+    `(term| ($(mkIdent (kindCtorName schema kind)):ident, $sum))
+  elabCommand (← `(command|
+    def $capId $capBinders* : $storeId := $(mkIdent (base ++ `withCapacity)) [$capList,*]))
+  let capBinderAll : TSyntax ``Lean.Parser.Term.bracketedBinder :=
+    ⟨mkNode ``Lean.Parser.Term.explicitBinder
+      #[mkAtom "(", mkNullNode (capArgs.map (·.raw)),
+        mkNullNode #[mkAtom ":", (← `(term| Nat)).raw], mkNullNode #[], mkAtom ")"]⟩
+  elabCommand (← `(command|
+    @[simp, own_facts] theorem $(mkIdent (storeId.getId ++ `withCapacity_eq_empty))
+        $capBinderAll :
+        $capId $capArgs* = $emptyId := by
+      simp [$capId:ident, $emptyId:ident]))
   -- Every kind's pointer type first: an own field of one kind names the pointer type of another.
   for spec in specs do
     elabCommand (← `(command| abbrev $(mkIdent (ptrTypeName schema spec.name)) :=

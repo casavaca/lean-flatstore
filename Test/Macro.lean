@@ -356,4 +356,96 @@ example :
      let s := bumpEdges r.store 4 r.ptr 7
      OwnGraph.node.label s rb.ptr) = 7 := by native_decide
 
+/-! ## A store asked for room
+
+`Graph.Store.withCapacity (node := n) (edge := m)` is a store with no objects whose memories are
+allocated for that many objects already, so the allocations that fill it do not reallocate and
+copy. One argument per kind, defaulting to `0`, and the room is per size class: the command adds
+up the counts of the kinds that share a class.
+
+The store **is** `Graph.Store.empty`, which is the generated `withCapacity_eq_empty`, in `simp` and
+in `own_facts`. So the numbers are a hint about allocation and say nothing about content: going
+past one costs a reallocation and nothing else, and every law and every condition reads the store
+as `empty`. The examples below are that equation, and then the run time agreeing with it — a
+`native_decide` runs the compiled store, where the capacity is real.
+-/
+
+example (n : Nat) : Graph.Store.withCapacity (node := n) (edge := 2 * n) = Graph.Store.empty := by
+  simp
+
+example : Graph.Store.withCapacity = Graph.Store.empty := by simp
+
+example (n : Nat) : OwnGraph.Store.withCapacity (edge := n) = OwnGraph.Store.empty := by simp
+
+/-- Four nodes, an edge on each, a label written, a node freed and its slot taken again: every
+word a user can read off the plain store afterwards, including the handle the reuse handed back. -/
+def plainWords (s₀ : Graph.Store) : Array Nat := Id.run do
+  let mut s := s₀
+  let mut ns : Array Graph.NodePtr := #[]
+  for i in [:4] do
+    let r := Graph.node.new s (i.toUInt32 + 1) .nil
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:4] do
+    let a := ns[i]!
+    let r := Graph.edge.new s a ns[(i + 1) % 4]! .nil
+    s := Graph.node.setFirstEdge r.store a (.of r.ptr)
+  s := Graph.node.free s ns[1]!
+  let r := Graph.node.new s 99 .nil
+  s := r.store
+  let mut acc : Array Nat := #[r.ptr.raw]
+  for i in [:4] do
+    let p := ns[i]!
+    acc := acc.push (if Graph.node.alive s p then 1 else 0)
+    acc := acc.push (Graph.node.label s p).toNat
+    acc := acc.push (Graph.node.firstEdge s p).raw
+  for j in [:4] do
+    let e : Graph.EdgePtr := ⟨(j + 1) * 2 ^ 19 + 1⟩
+    acc := acc.push (if Graph.edge.alive s e then 1 else 0)
+    acc := acc.push (Graph.edge.src s e).raw
+    acc := acc.push (Graph.edge.dst s e).raw
+    acc := acc.push (Graph.edge.next s e).raw
+  return acc
+
+/-- Asked for exactly what it holds. -/
+example : plainWords (Graph.Store.withCapacity (node := 4) (edge := 4))
+    = plainWords Graph.Store.empty := by native_decide
+
+/-- Asked for less than it holds, so the memories grow past the room: the same words. -/
+example : plainWords (Graph.Store.withCapacity (node := 1))
+    = plainWords Graph.Store.empty := by native_decide
+
+/-- Asked for far more than it holds: the same words again. -/
+example : plainWords (Graph.Store.withCapacity (node := 1000) (edge := 1000))
+    = plainWords Graph.Store.empty := by native_decide
+
+/-- The ring of three with its edges owned, from whichever store it is given. -/
+def ringFrom (s₀ : OwnGraph.Store) : OwnGraph.Store := Id.run do
+  let mut s := s₀
+  let mut ns : Array OwnGraph.NodePtr := #[]
+  for i in [:3] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:3] do
+    let a := ns[i]!
+    if h : OwnGraph.node.alive s a then
+      s := (OwnGraph.node.pushFirstEdge s a a ns[(i + 1) % 3]! h).store
+    if h : OwnGraph.node.alive s a then
+      s := (OwnGraph.node.pushFirstEdge s a a ns[(i + 2) % 3]! h).store
+  return s
+
+/-- The owning store too, where the room covers the back-pointer memory as well: the ring is the
+same word for word, liveness, ownership and back-pointers included. -/
+example : ringWords (ringFrom (OwnGraph.Store.withCapacity (node := 3) (edge := 6)))
+    = ringWords (ringFrom OwnGraph.Store.empty) := by native_decide
+
+example : ringWords (ringFrom (OwnGraph.Store.withCapacity (node := 1)))
+    = ringWords (ringFrom OwnGraph.Store.empty) := by native_decide
+
+/-- And `own_tactic` reads a store asked for room as `empty`: the condition of `labelU` here is
+liveness in the store with the room, and what the context holds is liveness in `empty`. -/
+example (p : OwnGraph.NodePtr) (h : OwnGraph.node.alive OwnGraph.Store.empty p = true) : UInt32 :=
+  OwnGraph.node.labelU (OwnGraph.Store.withCapacity (node := 3)) p
+
 end Macro
