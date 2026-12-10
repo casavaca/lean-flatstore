@@ -213,6 +213,24 @@ def allocInto (s : OwnModel K) {k : K} (n : Ptr k) (o : Own k)
   let r := s.alloc (target o) init
   (r.1, r.2.put n o r.1)
 
+/-! ## What a data write leaves of the pair
+
+The kernel compares `g (s.set p f v)` with `g s` by comparing the arguments first, and comparing
+`s.set p f v` with `s` makes it evaluate `slotOf (graw c r)`, where it counts `2 ^ 20` out in
+unary: half a minute, to learn that the two differ. So a proof rewrites with these two and with
+`if_neg`, and leaves no step where a written store and the store it was written from are the
+arguments of one function on the two sides of a `rfl`. -/
+
+theorem par_mk (a : Model K) (b : NatMem) : (OwnModel.mk a b).par = b := rfl
+
+/-- A data write leaves the back-pointers. A rewrite rule and not a definitional unfolding: see
+above. -/
+theorem par_set (s : OwnModel K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (s.set p f v).par = s.par := par_mk _ _
+
+theorem m_set (s : OwnModel K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (s.set p f v).m = s.m.set p f v := rfl
+
 /-! ## The invariant -/
 
 /-- Every own field of a live object is empty or holds a live object of the field's target kind,
@@ -338,7 +356,7 @@ theorem wf_empty : (empty : OwnModel K).Wf := by
 theorem wf_set {s : OwnModel K} (hs : s.Wf) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     (s.set p f v).Wf := by
   intro k' x o hx
-  simp only [set] at hx ⊢
+  simp only [m_set, par_set] at hx ⊢
   rw [Model.alive_set] at hx
   have key : (s.m.set p f v).ownW x o = s.m.ownW x o := by
     unfold Model.set; split
@@ -736,9 +754,9 @@ where the operation says it does.
 @[simp] theorem child_set (s : OwnModel K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (x : Ptr k') (o : Own k') (hp : s.alive p) :
     (s.set p f v).child x o = s.child x o := by
-  simp only [child, set, Model.alive_set]
+  simp only [child, m_set, Model.alive_set]
   cases hax : s.m.alive x
-  · rfl
+  · simp only [Bool.false_eq_true, ite_false]
   · simp only [ite_true, Model.ownW, Model.set]
     split
     · simp only [Model.fld_setW]
@@ -755,7 +773,7 @@ where the operation says it does.
 /-- A data write touches no owner word. -/
 @[simp] theorem owned_set (s : OwnModel K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (q : Ptr k') : (s.set p f v).owned q = s.owned q := by
-  simp only [owned, set]
+  simp only [owned, par_set]
 
 /-- `put` fills one own field; every other own field of a live object reads as before. -/
 theorem child_put_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
@@ -766,7 +784,7 @@ theorem child_put_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
   split
   · simp only [child, Model.alive_setW]
     cases hax : s.m.alive x
-    · rfl
+    · simp only [Bool.false_eq_true, ite_false]
     · simp only [ite_true, Model.ownW, Model.fld_setW1]
       rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
   · rfl
@@ -790,7 +808,7 @@ theorem child_take_other (s : OwnModel K) {k k' : K} (n : Ptr k) (o₀ : Own k)
   split
   · simp only [child, Model.alive_setW]
     cases hax : s.m.alive x
-    · rfl
+    · simp only [Bool.false_eq_true, ite_false]
     · simp only [ite_true, Model.ownW, Model.fld_setW1]
       rw [NatMem.read_write, ite_eq_right (fun e => hne e.symm)]
   · rfl
