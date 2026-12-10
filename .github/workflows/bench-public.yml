@@ -1,0 +1,115 @@
+# The published benchmark rows, measured on a GitHub-hosted runner, for anyone to look at.
+#
+# Instructions (Cachegrind) at three n, and CPU time natively, one process per sample, rounds
+# with the order shuffled. The table goes to the job summary and an artifact; with the
+# repository variable PUBLISH_RESULTS set to "true" it is also pushed to the gh-pages branch
+# under results/. It never gates anything: time on a shared VM is not a pass/fail quantity.
+name: Benchmarks
+
+# TRIAL TRIGGERS. workflow_dispatch only works for a workflow file on the default branch, so on
+# the ci-trial branch the workflow runs on a push to that branch that changes this file. No
+# schedule on the trial branch. Before merging into main, replace the `push:` entry below with:
+#   schedule:
+#     # Mondays 04:17 UTC: off the hour, when scheduled runs are delayed least. Scheduled
+#     # workflows in a public repository are disabled after 60 days without activity.
+#     - cron: "17 4 * * 1"
+#   push:
+#     tags: ["v*"]
+on:
+  push:
+    branches: [ci-trial]
+    paths: [.github/workflows/bench-public.yml]
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: Processes per variant and n
+        default: "40"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-public
+  cancel-in-progress: false
+
+env:
+  VARIANTS: arrayidx2 arrayidx gen-proof own-gen hashmap
+  NS: 125000 1000000 2000000
+
+jobs:
+  measure:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Valgrind
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind
+
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: "false"
+          build: "false"
+          test: "false"
+          lint: "false"
+          use-github-cache: "false"
+
+      - name: Restore the build
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            .lake
+            !.lake/build/bin
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - name: Build
+        run: timeout 45m lake build bench
+
+      - name: The machine
+        run: |
+          lscpu | tee machine.txt
+          nproc | tee -a machine.txt
+          echo "ImageOS=$ImageOS ImageVersion=$ImageVersion" | tee -a machine.txt
+
+      # Instructions first and in parallel: they do not depend on load, and the timing below
+      # then has the machine to itself.
+      - name: Count instructions
+        run: >-
+          timeout 30m python3 scripts/ci/bench_ir.py
+          --variants "$VARIANTS" --ns "$NS" --jobs "$(nproc)" --timeout 900 --out ir.json
+
+      - name: Time
+        env:
+          ROUNDS: ${{ inputs.rounds || '40' }}
+        run: >-
+          timeout 40m python3 scripts/ci/bench_time.py
+          --variants "$VARIANTS" --ns "$NS" --rounds "$ROUNDS" --cpu 1 --timeout 120
+          --out time.json
+
+      - name: Table
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/ci/render_public.py --ir ir.json --time time.json \
+            --date "$(date -u +%Y-%m-%d)" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            > results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-public-${{ github.sha }}
+          path: |
+            results.md
+            ir.json
+            time.json
+            machine.txt
+          if-no-files-found: ignore
+          retention-days: 90
+
+  # Stage 2 (the publish job, which pushes the table to gh-pages) is left out of the trial
+  # branch; it is in the design draft.
