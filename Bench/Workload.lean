@@ -101,6 +101,14 @@ structure HGraph where
   edges : Std.HashMap Nat EdgeR := {}
   nextId : Nat := 1
 
+/-- An empty graph with room for the `n` nodes and `2n` edges the ring will hold, so that neither
+map rehashes while it is filled. `buildAI` reserves its `Array` the same way, and a map that grows
+against an array that does not would be a measurement of the reservation rather than of the data
+structure. The field defaults above stay unreserved: that is what the `hashmap-grow` probe and
+`hotHM` use. -/
+@[inline] def HGraph.withCapacity (n : Nat) : HGraph :=
+  { nodes := Std.HashMap.emptyWithCapacity n, edges := Std.HashMap.emptyWithCapacity (2 * n) }
+
 /-- Push a new edge from `a` to `b` on the head of `a`'s edge list. -/
 @[inline] def HGraph.pushEdge (g : HGraph) (a b : Nat) : HGraph :=
   match g with
@@ -110,8 +118,11 @@ structure HGraph where
     let nodes := nodes.modify a fun r => { r with firstEdge := id }
     ⟨nodes, edges, id + 1⟩
 
-def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
-  let mut g : HGraph := {}
+/-- The ring in a hash map, starting from whichever empty graph it is given: `buildHM` hands it a
+reserved one and `buildHMGrow` an unreserved one, and that initial value is the only difference
+between the `hashmap` variant and the `hashmap-grow` probe. -/
+def buildHMFrom (g₀ : HGraph) (n : Nat) : Array Nat × HGraph := Id.run do
+  let mut g : HGraph := g₀
   let mut ns : Array Nat := Array.emptyWithCapacity n
   for i in [:n] do
     let ⟨nodes, edges, id⟩ := g
@@ -122,6 +133,13 @@ def buildHM (n : Nat) : Array Nat × HGraph := Id.run do
     g := g.pushEdge a ns[(i + 1) % n]!
     g := g.pushEdge a ns[(i + n / 2) % n]!
   return (ns, g)
+
+/-- Both maps reserved for what the ring will hold. -/
+def buildHM (n : Nat) : Array Nat × HGraph := buildHMFrom (HGraph.withCapacity n) n
+
+/-- Both maps starting at the default capacity and rehashing as they fill, which is what the
+`hashmap-grow` probe prices. -/
+def buildHMGrow (n : Nat) : Array Nat × HGraph := buildHMFrom {} n
 
 def sumAllHM (g : HGraph) (ns : Array Nat) : UInt64 := Id.run do
   let mut acc : UInt64 := 0

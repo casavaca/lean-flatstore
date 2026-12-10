@@ -12,7 +12,8 @@ and freed, and is measured faster than it is. The first run of a process pays fo
 memory; later runs reuse it.
 
 Ring variants (phases `build`, `bump`, `sum`, `free`): `slotmap`, `own`, `gen`, `own-gen`,
-`hashmap`, `arrayidx`, `arrayidx2`, `hand`, `model`, `direct`, and the `gen-*` ones listed below.
+`hashmap`, `hashmap-grow`, `arrayidx`, `arrayidx2`, `hand`, `model`, `direct`, and the `gen-*` ones
+listed below.
 `slotmap` is the store written
 against its generic API and `gen` the one `slot_schema` emits, which is the same store reached
 through typed accessors; `own` and `own-gen` are their owning counterparts, where the edge list is
@@ -23,6 +24,9 @@ this library, records in an `Array` under `Nat` indices with no freeing and no l
 baseline with its two reading phases written as tail recursions instead of nested `for`s, which is
 the shape every store variant but `slotmap` has; it is the one to compare a phase against, because `arrayidx`'s
 own loops box their accumulator once per step and that cost is the baseline's and not the store's.
+`hashmap` reserves both of its maps for the `n` nodes and `2n` edges the ring will hold, the way
+`arrayidx` reserves its `Array`; `hashmap-grow` is the same workload from maps at the default
+capacity, and is the probe that prices the rehashing.
 
 The generated store again, with `bump` and `sum` written other ways; `build` is `gen`'s in all of
 them. `gen` itself walks an edge list by a hand-written tail recursion with `get2` and
@@ -77,6 +81,7 @@ readings around the call. -/
 @[noinline] def runSumAI (g : @& AGraph) (ns : @& Array Nat) : IO UInt64 := pure (sumAllAI g ns)
 
 @[noinline] def runBuildHM (n : Nat) : IO (Array Nat × HGraph) := pure (buildHM n)
+@[noinline] def runBuildHMGrow (n : Nat) : IO (Array Nat × HGraph) := pure (buildHMGrow n)
 @[noinline] def runBumpHM (g : HGraph) (ns : Array Nat) : IO HGraph := pure (bumpAllHM g ns)
 @[noinline] def runSumHM (g : @& HGraph) (ns : @& Array Nat) : IO UInt64 := pure (sumAllHM g ns)
 
@@ -325,6 +330,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     return some (#[t0, t1, t2, t3, t4], r)
   | "hashmap" =>
     let (ns, g) ← runBuildHM n
+    let t1 ← IO.monoNanosNow
+    let g ← runBumpHM g ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumHM g ns
+    let t3 ← IO.monoNanosNow
+    release g ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "hashmap-grow" =>
+    let (ns, g) ← runBuildHMGrow n
     let t1 ← IO.monoNanosNow
     let g ← runBumpHM g ns
     let t2 ← IO.monoNanosNow
