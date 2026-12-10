@@ -609,113 +609,92 @@ it would not if a `get` left a second reference around for the next write to cop
 
 ## Performance
 
-Two benchmarks are published, and they answer different questions.
-
-- **The ring** builds a graph, writes along it, reads along it and drops it, and frees no object
-  on the way. It says what FlatStore's guarantees cost a program that does not use them.
-- **The churn** adds objects, deletes them, reuses their slots and reads through handles that
-  have died. It says what a program that does use them pays.
-
-Both are timed phase by phase, and how the phases weigh against each other is the reader's
-program's business. The figures are medians of 40 processes on one core of a Ryzen 7 3700X. A
-cycle is one tick of the core's clock, counted over the whole process. How they were measured,
-how to reproduce them and what each variant is: [`benchmarks.md`](benchmarks.md).
+**The ring** frees nothing while it runs: it prices the guarantees for a program that does not
+use them. **The churn** deletes objects, reuses their slots and reads stale handles: it prices a
+program that does. **In both tables FlatStore is 100%**: a cell is that row's time as a share of
+FlatStore's, so above 100% is slower than FlatStore and below is faster. The measurements in ms
+and how to reproduce them: [`benchmarks.md`](benchmarks.md).
 
 ### The ring: what the guarantees cost when they are not used
 
-10⁶ nodes with two edges each: `build` allocates them, `bump` walks every edge list adding one to
-the label it reaches, `sum` reads every node and its neighbours, `free` drops the structure. Each
-row is the code a user of that library would write.
-
-| n = 10⁶ | cycles, startup off, `Array` `for` = 100% | `build` ms | `bump` ms | `sum` ms | `free` ms |
+| n = 10⁶, FlatStore = 100% | `build` | `bump` | `sum` | `free` | **whole** |
 |---|---|---|---|---|---|
-| `Array` + index, loops by hand | 67% | 57.7 | 29.8 | 12.6 | 25.5 |
-| `Array` + index, `for` loops | 100% | 57.4 | 47.4 | 48.4 | 33.8 |
-| **FlatStore** | **130%** | 142.9 | 57.2 | 36.5 | 5.4 |
-| **FlatStore, own field** | **153%** | 193.8 | 52.9 | 33.5 | 6.2 |
-| `Std.HashMap` | 161% | 106.0 | 59.1 | 59.5 | 76.0 |
+| `Array` + index, loops by hand | 40% | 52% | 35% | 471% | **52%** |
+| `Array` + index, `for` loops | 40% | 83% | 133% | 625% | **77%** |
+| **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** |
+| FlatStore, own field | 136% | 92% | 92% | 115% | **118%** |
+| `Std.HashMap` | 74% | 103% | 163% | 1406% | **124%** |
+
+- **An `Array` under an index is faster over the whole ring** and can free no object.
+- **FlatStore reads faster than the `for` loops and the hash map; dropping is its best phase.**
+
+### The churn: adding, deleting, reusing a slot, reading a stale handle
+
+**A structure is compared only if a deletion gives memory back for a later insertion to use.**
+
+| n = 10⁶, FlatStore = 100% | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | **eight phases** |
+|---|---|---|---|---|---|---|---|---|---|
+| **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** |
+| Build your own | 66% | 66% | 184% | 107% | 106% | 89% | 83% | 132% | **92%** |
+| `Std.HashMap` | 77% | 209% | 397% | 161% | 78% | 190% | 267% | 8522% | **214%** |
+| *tombstones, flat: does not reclaim, not compared* | *32%* | *78%* | *86%* | *87%* | *19%* | *65%* | *55%* | *204%* | *68%* |
+
+| eight phases, FlatStore = 100% | n = 125000 | n = 10⁶ | n = 2·10⁶ |
+|---|---|---|---|
+| Build your own | 78% | 92% | 88% |
+| `Std.HashMap` | 168% | 214% | 205% |
+
+- **Build your own**, the same structure written by hand in the best layout we know, with no
+  theorems, **is faster: 92%, and 78% when small.** The aim is to be level with this row.
+- **`Std.HashMap` takes about twice FlatStore's time.** It is faster only to insert.
+- **`fill` is where FlatStore is behind both**: they reserve their room and it cannot.
+
+<details>
+<summary>What the rows and columns are</summary>
+
+The ring is 10⁶ nodes with two edges each: `build` allocates them, `bump` writes along every
+edge, `sum` reads along every edge, `free` drops the structure. Its phase columns are time;
+**whole** is the process's cycles with the cost of starting Lean's runtime taken off.
 
 - **`Array` + index** is a record per object in an `Array` and a `Nat` index for a pointer. It
-  cannot free an object or tell a stale index from a live one. One row walks with `for` loops,
-  the other has its reading loops rewritten as tail recursions.
+  cannot free an object or tell a stale index from a live one.
 - **FlatStore** is the generated store, walked as in [Walking a list](#walking-a-list). The
   **own field** row has its edge lists owned and built with
   [`pushFirstEdge`](#a-new-head-for-an-owned-list-in-one-operation).
 - **`Std.HashMap`** is records under an id counter, with room reserved for all of them.
-- **Startup** is what a process spends starting Lean's runtime, 0.124·10⁹ cycles for every row.
-  It is subtracted from both rows before a share is taken.
 
-What the table says:
-
-- FlatStore takes **130% of the cycles** of the `Array` code with `for` loops and **193%** of the
-  `Array` code with loops by hand. It takes **81%** of the hash map's.
-- Building is where it costs most, 249% of the `Array`'s time, and `build` is 59% of its four
-  phases. Dropping is where it costs least, 5 ms against 25 to 76.
-- It reads in 75% of the time of the `Array` with `for` loops, and in 290% of the time of the
-  `Array` with loops by hand.
-- The own-field row takes 118% of the plain row's cycles, and the difference is in `build`.
-- A percentage is good to several points: measured six times on unchanged code, the FlatStore row
-  took between 122% and 130% of the `Array` `for` row's whole-process cycles.
-
-What the ring does not show: it frees nothing, reuses no slot and reads no stale handle; it
-visits objects in the order they were allocated; and its whole-process figure is one build, one
-write, one read and one drop.
-
-### The churn: adding, deleting, reusing a slot, reading a stale handle
-
-One kind of object with two `UInt32` fields, 10⁶ of them. `fill` inserts them, `read` reads each
-once in random order, `delete` deletes a random half, `stale` probes each original handle once,
-half of them dead, `refill` inserts into the freed slots, `mixed` runs 16 rounds of deleting,
-inserting and probing, `scan` reads every live object, and `drop` drops the structure.
-
-**A structure is compared only if a deletion gives memory back for a later insertion to use.**
-One that does not is doing less work.
+The churn is 10⁶ objects of two `UInt32` fields: `fill` inserts them, `read` reads each once in
+random order, `delete` deletes a random half, `stale` probes each original handle once, half of
+them dead, `refill` inserts into the freed slots, `mixed` is 16 rounds of deleting, inserting and
+probing, `scan` reads every live object, `drop` drops the structure. Every cell has the
+benchmark's own driver taken off: its random numbers and handle table, run with no structure.
 
 - **FlatStore** tests a handle's liveness once and reads and writes with the proof in hand
-  ([above](#one-liveness-test-for-several-accesses)).
+  ([above](#one-liveness-test-for-several-accesses)). With the checked getters and setters alone
+  it takes 107% of this row's time.
 - **Build your own** is what someone writes instead of this library to free objects, reuse their
-  slots and recognise a stale handle: a slot array, a free list, a generation in every slot and
-  handle, and no theorems. Rust's crates for it are called generational arenas; it is not an
-  allocator that only grows. The row is the best general layout we know how to write.
+  slots and recognise a stale handle: a slot array, a free list and a generation in every slot
+  and handle. Rust's crates for it are called generational arenas; it is not an allocator that
+  only grows. Its first writing that comes to mind, a record per slot updated with
+  `Array.modify`, allocates on every delete and reuse and takes 180% of FlatStore's time.
 - **`Std.HashMap`** is `Std.HashMap Nat Rec` under an id counter, with room reserved.
-- **Tombstones, flat** marks a slot dead and never reuses it, so its memory only grows. It is
-  shown for reference and not compared.
-- **Driver alone** is the benchmark's own random numbers and bookkeeping with no structure. Its
-  time is taken off each phase before a share is computed.
+- **Tombstones, flat** marks a slot dead and never reuses it, so its memory only grows.
 
-| n = 10⁶, ms | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` |
-|---|---|---|---|---|---|---|---|---|
-| **FlatStore** | 42.4 | 143.8 | 40.2 | 124.5 | 42.6 | 277.2 | 70.5 | 2.8 |
-| **Build your own** | 32.9 | 101.5 | 68.7 | 131.8 | 44.8 | 251.9 | 60.8 | 3.2 |
-| **`Std.HashMap`** | 36.0 | 278.6 | 141.2 | 187.5 | 34.3 | 482.6 | 165.1 | 117.7 |
-| *tombstones, flat: does not reclaim, not compared* | 23.3 | 116.5 | 35.4 | 111.2 | 12.1 | 197.1 | 44.7 | 4.2 |
-| *driver alone: the baseline* | 14.4 | 19.7 | 6.2 | 20.4 | 4.8 | 48.9 | 13.9 | 1.4 |
+</details>
 
-| FlatStore takes, of | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | eight phases |
-|---|---|---|---|---|---|---|---|---|---|
-| Build your own | 151% | 152% | 54% | 93% | 95% | 112% | 121% | 76% | 108% |
-| `Std.HashMap` | 129% | 48% | 25% | 62% | 128% | 53% | 37% | 1% | 47% |
+<details>
+<summary>What the benchmarks do not show</summary>
 
-What the tables say:
+- The ring frees nothing, visits objects in the order they were allocated, and its **whole** is
+  one build, one write, one read and one drop; a program weighs the phases its own way.
+- The churn has one kind of object of one size, no object that holds a handle to another, a live
+  set of fixed size probed uniformly, and `2n` insertions in all, so a structure that never
+  reuses a slot is not charged for growing.
+- `scan` follows the driver's table of handles: the library has no operation that visits every
+  live object of a kind.
+- A percentage is good to several points. The churn has been measured in one run of 40 processes.
 
-- **Against Build your own** FlatStore takes 108% of the time over the eight phases, 113% at
-  n = 2·10⁶ and 128% at n = 125000. It deletes in 54% of the time and takes about 150% to fill
-  and to read. The aim is to be level with it.
-- **Against `Std.HashMap`** it takes 47%, and 60% at n = 125000. It takes more only to insert.
-- **`fill` is lost to both.** They reserve their room and FlatStore has no operation that does.
-- **`scan` follows the driver's table of handles**, because the library has no operation that
-  visits every live object of a kind.
-- **Build your own is easy to write slower.** Its first writing here, a record per slot updated
-  with `Array.modify`, allocates on every delete and every reuse and takes 180% of the library's
-  time; nothing in its source shows that. The four writings it went through are in
-  [`benchmarks.md`](benchmarks.md#build-your-own-in-four-writings).
-- **Written with the checked getters and setters alone** FlatStore takes about 7% more time.
-
-What the churn does not show: objects of several kinds or sizes; objects that hold handles to
-each other; a live set that grows or shrinks, or probes that favour a hot part of it; and a
-program that runs long enough for a structure that never reuses a slot to be charged for it.
-The churn has been measured in one run of 40 processes. The full list is in
-[`benchmarks.md`](benchmarks.md#what-these-benchmarks-do-not-show).
+</details>
 
 ## More
 

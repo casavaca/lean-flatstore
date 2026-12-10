@@ -16,26 +16,20 @@ On this memory FlatStore implements:
 
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
   `slotmap`: create, read, write and free objects, with a theorem for every operation. Two
-  benchmarks are published, and they answer different questions.
+  benchmarks, FlatStore = 100% in both, so above 100% is slower than FlatStore and below is
+  faster:
 
-  **The ring** builds a graph of 10⁶ nodes, writes along every edge, reads along every edge and
-  drops it, and frees nothing on the way: it prices the guarantees for a program that does not
-  use them. With startup taken off, FlatStore takes about **130% of the cycles** of records in an
-  `Array` under an index walked with `for` loops, about 193% of that code with its loops
-  optimized by hand, and about **81%** of a `Std.HashMap`'s. Neither `Array` version can free an
-  object or tell a stale index from a live one. Building the graph is where FlatStore costs most,
-  2.5 times the `Array`'s time, and dropping it where it costs least.
+  | n = 10⁶ | takes, of FlatStore's |
+  |---|---|
+  | ring (frees nothing): `Array` + index, `for` loops | 77% |
+  | ring: `Array` + index, loops by hand | 52% |
+  | ring: `Std.HashMap` | 124% |
+  | churn (deletes, reuses, reads stale handles): Build your own | 92% |
+  | churn: `Std.HashMap` | 214% |
 
-  **The churn** inserts 10⁶ objects, reads them in random order, deletes half, probes handles of
-  which half have died, reuses the freed slots and mixes all of that: it prices a program that
-  does use the guarantees. Only structures that give memory back on a deletion are compared.
-  FlatStore takes about **108% of the time** of Build your own, the same structure written by
-  hand in the best layout we know, with no theorems, and about 128% when there are 125000
-  objects; the aim is to be level with it. It takes about **47%** of a `Std.HashMap`'s time.
-  Filling is the phase it loses to both, because they reserve their room and it cannot.
-
-  The tables, each phase on its own and what the benchmarks leave out are in
-  [the slot map's page](docs/slotmap/README.md#performance).
+  Build your own is the same structure written by hand in the best layout we know, with no
+  theorems; the aim is to be level with it. Neither `Array` row can free an object. Every phase
+  on its own: [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it
 
