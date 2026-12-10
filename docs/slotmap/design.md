@@ -474,11 +474,15 @@ store written by hand calls `allocW` and keeps `clearOwnsAt`, which is specializ
 
 The addresses of an own word and of a back-pointer are computed in a machine word under the guard
 the plain store's field addresses have, with the `Nat` formula as the fallback and a theorem per
-address that the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `writeParG_eq`). The
-one exception is the unchecked read a walk makes, `childA`, which reads through `ownWN` on the
-`Nat` path: with the guard there the benchmark's `bump` and `sum` together executed 92.5·10⁶
-instructions more at n = 10⁶, the guard's branch having moved where the compiler can reuse the
-table's cell.
+address that the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `writeParG_eq`). Two
+reads stay on the `Nat` path, through `ownWN`, and for one reason: the guard is a branch, and a
+branch before a table is taken out moves where the compiler can reuse that table's cell. One is
+the unchecked read a walk makes, `childA`: with the guard there the benchmark's `bump` and `sum`
+together executed 92.5·10⁶ instructions more at n = 10⁶. The other is the read of the old head at
+the start of a push: with the guard there every push allocated a table, and without it a push
+onto an empty list allocates nothing. For the same reason the push writes the old head's
+back-pointer as one `modifyPar` with the test for an empty list inside the function it is handed
+(`modifyPar_ite_setPar`), and not as a test with a store built in each arm.
 
 | law | what it says (ownership) |
 |---|---|

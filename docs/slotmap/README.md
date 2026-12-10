@@ -568,21 +568,28 @@ it would not if a `get` left a second reference around for the next write to cop
 
 ## Performance
 
-The benchmark builds a ring of 10⁶ nodes with two edges each, walks every edge list adding one to
-the label it reaches, then reads every node and its neighbours. Each row is the code a user of
-that library would write for it: `Array` gets two rows because both are written in practice, and
-every other library gets one.
+One benchmark is published, and it has to be read for what it is. It builds a ring of 10⁶ nodes
+with two edges each (`build`), walks every edge list adding one to the label it reaches (`bump`),
+reads every node and its neighbours (`sum`), and drops the whole structure (`free`).
 
-| n = 10⁶, whole ring | cycles, `Array` `for` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ |
-|---|---|---|---|---|
-| `Array` + index, loops optimized by hand | 70% | 155.9 | 0.654 | 1.549 |
-| `Array` + index, `for` loops | 100% | 223.8 | 0.938 | 2.257 |
-| **FlatStore** | **127%** | 283.5 | 1.187 | 3.352 |
-| **FlatStore, schema with an own field** | **153%** | 341.7 | 1.432 | 3.765 |
-| `Std.HashMap`, `for` loops | 178% | 397.5 | 1.666 | 4.098 |
+**It frees no object while it runs.** No slot is reused and no stale handle is read, so nothing
+a slot map has over an `Array` is exercised. The tables below say what FlatStore's guarantees
+cost a program that does not use them. They do not say which to reach for when objects are
+deleted; a workload with deletion is not published yet ([`TODO.md`](../../TODO.md)).
 
-The rows are in order of cost, cheapest first, and the first column is each row's cycles as a share
-of the `Array` `for` row's.
+Each row is the code a user of that library would write for it: `Array` gets two rows because both
+are written in practice, and every other library gets one.
+
+| n = 10⁶, whole ring | cycles, startup taken off, `Array` `for` = 100% | cycles, whole process, `Array` `for` = 100% | ms | cycles ×10⁹ | instructions ×10⁹ |
+|---|---|---|---|---|---|
+| `Array` + index, loops optimized by hand | 66% | 71% | 155.4 | 0.653 | 1.549 |
+| `Array` + index, `for` loops | 100% | 100% | 219.8 | 0.922 | 2.257 |
+| **FlatStore** | **131%** | **127%** | 279.6 | 1.172 | 3.352 |
+| **FlatStore, schema with an own field** | **154%** | **147%** | 322.5 | 1.353 | 3.690 |
+| `Std.HashMap`, capacity reserved, `for` loops | 154% | 147% | 322.5 | 1.353 | 3.460 |
+
+The rows are in order of cost, cheapest first; the last two are level, 1.3530 and 1.3533·10⁹
+cycles. The ms, cycles and instructions columns are the whole process.
 
 - **`Array` + index** is each object a record in an `Array` and a `Nat` index for a pointer. It
   cannot free an object and cannot tell a stale index from a live one. The `for` row walks an edge
@@ -592,46 +599,114 @@ of the `Array` `for` row's.
   `foldNext` as in [Walking a list](#walking-a-list), one getter per field and `setLabel`.
 - **FlatStore, schema with an own field** is the same graph with `firstEdge : edge?` and
   `next : edge?`. Its lists are built with the generated `pushFirstEdge`
-  ([below](#a-new-head-for-an-owned-list-in-one-operation)) and walked by the recursion of
+  ([above](#a-new-head-for-an-owned-list-in-one-operation)) and walked by the recursion of
   [Rule 2](#rule-2-removes-the-check-on-the-way-down), which are the ways this page teaches for an
   owned list.
-- **`Std.HashMap`** is records in a hash map under an id counter, walked with a `for` and a cursor.
+- **`Std.HashMap`** is records in a hash map under an id counter, walked with a `for` and a
+  cursor. Both maps are made with room for all their entries, as the `Array` rows' arrays are.
+  FlatStore has no way to reserve, so it is the one of the three that grows while it allocates.
 
 How it was measured: one core of a Ryzen 7 3700X, each run in its own process, 40 runs per row,
 the median. A cycle is one tick of the core's clock and an instruction is one machine instruction
 executed, both counted by `perf stat` over the whole process, kernel included; ms is `task-clock`,
-the time the process spent on the core, from the same runs. The core ran at 4.2 GHz, so the ms
-column is the cycles column over 4.2.
+the time the process spent on the core, from the same runs. The core ran at 4.2 GHz.
 
-**How far to trust the FlatStore row's percentage: to within about eight points.** The table is
-one round. Four rounds were taken on one day, and FlatStore's code did not change between them:
-it executed the same 3.352·10⁹ instructions in each. Its cycles did not stay put.
+**Startup.** Every process spends a fixed amount starting Lean's runtime before the benchmark
+begins: 0.124·10⁹ cycles, 0.178·10⁹ instructions and 29.4 ms here, measured by a variant that does
+nothing else (`startup`). It does not depend on `n` and is the same for every row, so it pulls
+every share toward 100%. The first column has it subtracted from both rows before the share is
+taken, and is the one to read; the second is what a process costs as run.
 
-| round | `Array` `for`, cycles ×10⁹ | FlatStore, cycles ×10⁹ | FlatStore, of `Array` `for` | `Std.HashMap`, cycles ×10⁹ |
+### Phase by phase
+
+One figure for the whole ring is one `build`, one `bump`, one `sum` and one `free` added up, and
+that weighting is this benchmark's and nobody else's. `build` is 59% of FlatStore's four phases
+and 31% of the `Array` `for` code's, so a program that builds once and then reads many times sits
+somewhere else. The phases, timed by the benchmark's own clock, median of the same 40 processes:
+
+| n = 10⁶, ms | `build` | `bump` | `sum` | `free` | the four |
+|---|---|---|---|---|---|
+| `Array` + index, loops optimized by hand | 58.5 | 29.1 | 12.5 | 25.5 | 125.7 |
+| `Array` + index, `for` loops | 58.2 | 45.2 | 53.0 | 33.5 | 190.0 |
+| **FlatStore** | 146.8 | 59.8 | 37.8 | 5.4 | 249.7 |
+| **FlatStore, schema with an own field** | 200.0 | 51.0 | 35.9 | 6.2 | 293.1 |
+| `Std.HashMap`, capacity reserved, `for` loops | 101.5 | 58.2 | 57.5 | 75.9 | 293.1 |
+
+FlatStore's time in each phase as a share of the other's, and the other's as a share of
+FlatStore's:
+
+| FlatStore, of | `build` | `bump` | `sum` | `free` |
 |---|---|---|---|---|
-| first | 0.948 | 1.153 | 122% | 1.670 |
-| second | 0.906 | 1.134 | 125% | 1.686 |
-| third | 0.922 | 1.195 | 130% | 1.708 |
-| fourth, the table above | 0.938 | 1.187 | 127% | 1.666 |
+| `Array`, `for` loops | 252% (40%) | 132% (76%) | 71% (140%) | 16% (620%) |
+| `Array`, loops by hand | 251% (40%) | 205% (49%) | 302% (33%) | 21% (472%) |
+| `Std.HashMap` | 145% (69%) | 103% (97%) | 66% (152%) | 7% (1406%) |
 
-So the FlatStore row is **122% to 130%** of the `Array` `for` row, not 127%. Each row moves by up
-to about 6% from round to round, and the two did not move together. What is known to
-move FlatStore's cycles with its instructions fixed is where the linker puts its code
-([`benchmarks.md`](benchmarks.md), the note on bimodality), and the benchmark was linked again
-between the rounds because other code in it changed; that this is what happened across these
-four rounds has not been checked on its own.
+- **Building is where FlatStore is furthest behind**: two and a half times the `Array`'s time.
+  An allocation writes a header word and takes a slot off a free list, which is what buys freeing
+  and a handle that stays dead, where the array pushes a record into room it reserved.
+- **Against the `Array` as most people write it**, writing along the edges takes a third longer
+  and reading takes about 70% of the time. **Against the `Array` with its loops optimized by
+  hand**, writing takes twice as long and reading three times.
+- **Against the hash map**, building takes about one and a half times as long, writing is level
+  and reading takes two thirds of the time.
+- **Dropping the structure is where FlatStore is cheapest**, about 5 ms against 25 to 34 for the
+  `Array` and 76 for the hash map. A store is a few large arrays of words, and the others are a
+  record allocated for every node and every edge, each of which is released on its own.
 
-**FlatStore takes 122% to 130% of the cycles of the `Array` `for` code, and that code takes 77% to
-82% of FlatStore's. FlatStore takes 67% to 71% of `Std.HashMap`'s cycles, and `Std.HashMap` takes
-140% to 149% of FlatStore's.** It executes 149% of the `Array` code's instructions: an object's
-fields are consecutive words at an address FlatStore computes rather than a pointer to follow, so
-more instructions finish per cycle — 2.82 against 2.41 in the round above.
+Earlier revisions of this page had no `free` column, and their `sum` was too large for the `Array`
+and the hash map: the benchmark released the structure before it read the clock at the end of
+`sum`. That is fixed, and what was said on the strength of it — that reading was level with the
+hand-optimized `Array` — was wrong.
 
-**A schema with an own field takes 86% of `Std.HashMap`'s cycles, and `Std.HashMap` takes 116% of
-its; it takes 153% of the `Array` `for` code's, which takes 65% of its.** It takes 121% of plain
-FlatStore's cycles, which takes 83% of its. The extra is not in the walk, which tests nothing on
-the way down an owned list and executes fewer instructions than the plain store's walk does. It is
-in building the lists:
+### The same comparison with the loops written the same way
+
+The FlatStore row walks its lists with the walks the library generates, and the `Array` `for` row
+with a `for` and a cursor, because that is what a user of each writes. They are not the same loop.
+A `for` with a cursor allocates its state once per step, and the generated walk does not. With
+both sides written one way, whole process, cycles:
+
+| FlatStore, of `Array` | takes of the `Array`'s | the `Array` takes of its |
+|---|---|---|
+| each as its user writes it: generated walks, of `for` loops | 127% | 79% |
+| both a `for` and a cursor | 164% | 61% |
+| both a tail recursion written by hand | 172% | 58% |
+| generated walks, of the `Array` optimized by hand | 180% | 56% |
+
+So 127% is the figure for code as it is usually written, and 164% to 180% is what the store costs
+over an `Array` when neither side's loop is helped or hindered.
+
+### How far to trust a percentage
+
+**To within several points.** The whole-process share of the FlatStore row was measured in five
+rounds on one day. FlatStore's code did not change between them: it executed the same 3.352·10⁹
+instructions in each. Its cycles did not stay put.
+
+| round | `Array` `for`, cycles ×10⁹ | FlatStore, cycles ×10⁹ | FlatStore, of `Array` `for` |
+|---|---|---|---|
+| first | 0.948 | 1.153 | 122% |
+| second | 0.906 | 1.134 | 125% |
+| third | 0.922 | 1.195 | 130% |
+| fourth | 0.938 | 1.187 | 127% |
+| fifth, the tables above | 0.922 | 1.172 | 127% |
+
+So that share is **122% to 130%**. Each row moves by up to about 6% from round to round, and the
+two did not move together. What is known to move FlatStore's cycles with its instructions fixed
+is where the linker puts its code ([`benchmarks.md`](benchmarks.md), the note on bimodality), and
+the benchmark was linked again between the rounds because other code in it changed; that this is
+what happened across these rounds has not been checked on its own.
+
+Only the fifth round has the startup measured, the phases timed correctly and a hash map that
+reserves its capacity. The hash map of the first four did not, while the `Array` rows did, so the
+figures those rounds gave against it — FlatStore at 67% to 71% of the hash map's cycles, the
+owning schema at 86% — compared a map that grew with arrays that did not. That hash map is still
+measured, as a probe, and takes 1.659·10⁹ cycles where the reserved one takes 1.353.
+
+### The owning schema
+
+**A schema with an own field is level with `Std.HashMap`, and takes 115% of plain FlatStore's
+cycles, which takes 87% of its.** The extra is not in the walk: its `bump` and `sum` are a little
+quicker than the plain store's, because a walk down an owned list tests nothing. It is in
+building the lists, 200 ms against 147:
 
 - An owning store keeps one more word per object, the back-pointer, which says which own field
   owns it. A push writes the new edge's, and the old head's when there is one, since it has a new
@@ -639,40 +714,40 @@ in building the lists:
   that is the mechanism's own.
 - The push itself is one pass. `pushFirstEdge` fills the new edge's `next` in the run of writes
   that allocates it, and writes the node's field once. Written as the three steps it equals, a
-  `take`, an allocation into the field and a `put`, the same benchmark takes 1.579·10⁹ cycles
-  against 1.432, so the one pass takes 91% of the three steps' cycles.
+  `take`, an allocation into the field and a `put`, the same benchmark takes 1.650·10⁹ cycles
+  against 1.353, so the one pass takes 82% of the three steps' cycles.
 - An allocation empties the new object's own fields in the same straight line of writes that
-  fills its data fields, as the plain store's does. It walked the kind's list of own fields at
-  run time before, 56 instructions an allocation, and is 10 now.
+  fills its data fields, as the plain store's does.
+- A push onto an empty list makes no heap allocation, as the plain store's push makes none.
 - What is left over is the implementation's, and it is measured in instructions: building the
-  ring executes 587 more a node than the plain store's `build`, two pushes to a node. The largest
-  part measured, on a push onto an empty list, is the push's own inline code, 153 instructions
-  more than the plain store's. And the owning store is a record of two parts, the plain store and
-  the back-pointer memories, which is allocated again and the old one freed at each push, about
-  78 instructions, where the plain store is one part and costs nothing to hold.
+  ring executes 512 more a node than the plain store's `build`, two pushes to a node. A loop that
+  pushes twice onto one list still allocates a store record and a table once a node. And the
+  pass over the old head's back-pointer costs 37 instructions on a push that finds the list
+  empty, where it writes no word: that is taking the back-pointer memory out of the store and
+  putting it back.
 
 The store is an `OwnMap` for every kind of the schema once one kind has an own field. What
 ownership buys is `put` and `take`, and a `free` that cannot leave an own field holding a dead
 object.
 
-How the two FlatStore rows move with `n`, as the share of the other row's cycles, in the round
-above:
+### Over `n`
 
-| cycles | n = 125000 | n = 10⁶ | n = 2·10⁶ |
+The two FlatStore rows as a share of the other row's cycles, startup taken off, in the fifth
+round:
+
+| cycles, startup taken off | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| FlatStore, of `Array` `for` | 120% | 127% | 127% |
-| FlatStore, of `Std.HashMap` | 91% | 71% | 69% |
-| FlatStore with an own field, of `Array` `for` | 137% | 153% | 154% |
-| FlatStore with an own field, of `Std.HashMap` | 104% | 86% | 84% |
+| FlatStore, of `Array` `for` | 148% | 131% | 130% |
+| FlatStore, of `Std.HashMap` | 98% | 85% | 83% |
+| FlatStore with an own field, of `Array` `for` | 177% | 154% | 152% |
+| FlatStore with an own field, of `Std.HashMap` | 117% | 100% | 97% |
 
-Against the hash map both rows get relatively cheaper as `n` grows. Against the `Array`, both
-are level between 10⁶ and 2·10⁶.
+At n = 125000 the `Array` `for` process is 58% startup, so a whole-process share at that size says
+more about starting Lean than about the ring: FlatStore's is 120% there, against the 148% above.
+Against the hash map both rows get relatively cheaper as `n` grows.
 
-Where FlatStore's distance from the `Array` is: mostly in building the ring. An allocation writes
-a header word and takes a slot off a free list, which is what buys freeing and a handle that stays
-dead, where the array pushes a record. Per-phase figures, the variants these rows were chosen
-from, the same code with its loops written other ways, and how to reproduce all of it:
-[`benchmarks.md`](benchmarks.md).
+The variants these rows were chosen from, the same code with its loops written other ways, and
+how to reproduce all of it: [`benchmarks.md`](benchmarks.md).
 
 ## More
 

@@ -65,14 +65,16 @@
   disjointness once from that makes the per-schema obligation linear.
 - **What is left of building an owned list.** An owning allocation is one pass now
   (`OwnStore.allocW`, with `allocW_eq`), and so is a push onto the head of a list (`pushOwnW`, with
-  `pushOwnW_eq`), and a generated allocation empties its own fields in a straight line
-  (`allocCW`, with `ClearsOwns`). At n = 10⁶ `own-gen`'s `build` still executes 587 instructions
-  a node more than `gen-proof`'s. Two parts of that are measured, in
-  `docs/slotmap/benchmarks.md`, both on a push onto an empty list. The push's own inline code is
-  153 instructions more than the plain store's, and what in it is the extra has not been taken
-  apart. And `OwnStore` is a record of two fields that a push allocates again and frees, about 78
-  instructions, which a back-pointer kept in the object's own slot would remove: the owning store
-  would be one field, as the plain store is, and the compiler would erase it.
+  `pushOwnW_eq`), a generated allocation empties its own fields in a straight line (`allocCW`,
+  with `ClearsOwns`), and a push onto an empty list allocates nothing. At n = 10⁶ `own-gen`'s
+  `build` still executes 512 instructions a node more than `gen-proof`'s
+  (`docs/slotmap/benchmarks.md` has what is measured of it). Two things are known to be in it. A
+  loop that pushes twice onto one list allocates an `OwnStore` record and a table once a node,
+  because there is one incoming cell and two constructions. And a pass over a back-pointer costs
+  37 instructions where it writes nothing. A back-pointer kept in the object's own slot would
+  remove both: the owning store would be one field, as the plain store is, and the compiler would
+  erase it. Priced at about 226 instructions a node, 6% of `own-gen`, of which the 37 a pass and
+  78 for the record are measured and the rest is assumed.
 - **Field decoding from a word.** A field's decoder is a function, so keeping the slot address in a
   register would make the compiler allocate a closure that captures the table, and the next write
   would copy it. Decoding from a word rather than through a function would allow it; worth about
@@ -80,4 +82,27 @@
 
 ## Layout and benchmarks
 
+- **Workloads that use what a slot map is for.** The one published workload, the ring, frees
+  nothing while it runs, so it prices the guarantees for a program that does not call on them. In
+  order of what they would tell a reader:
+  1. **Churn with deletion, and reads through stale handles.** Free and allocate in random order
+     for many rounds, look up a set of handles some of which have died, then walk what is left.
+     Against `Std.HashMap` with `erase`, and against an `Array` with a free list and a generation
+     written by hand. `churn-slotmap` is not it: it has no baseline, frees 64 in a row and takes
+     them back in the same order, and reads no stale handle.
+  2. **A hot loop under an access order that is not the allocation order**, at sizes on both
+     sides of a cache boundary. The `hot-*` variants are not it as they stand: `hot-slotmap` uses
+     the generic API, there is no `hot-arrayidx` and no generated store, and their loops are
+     `for`s with a cursor.
+  3. **Build once, walk `K` times**, the ring with a parameter, for the programs that read far
+     more than they allocate.
+- **A baseline that is a structure of arrays.** `arrayidx` is an array of records, which is what
+  one writes first. A user after speed would keep an `Array` per field; that is the flat layout
+  without the proofs, and no variant is it (`hand` is close, with header words and `for` loops).
+- **A degree parameter for the ring.** Every edge list has two entries, so what a list costs to
+  start is spread over two.
+- **A checksum that depends on position.** The ring's checksum is the same for any graph with
+  the same in-degrees, so a ring wired wrongly would pass.
+- **Rounds on one binary.** The spread of the published percentage, 122% to 130%, is over five
+  binaries. Repeating a round on an unchanged binary would say how much of it is the binary.
 - **Lean 4.37.0.** Move `lean-toolchain` from `v4.37.0-rc1` to the release when it is out.

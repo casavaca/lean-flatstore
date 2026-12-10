@@ -15,15 +15,21 @@ memory changes it in place rather than copying it.
 On this memory FlatStore implements:
 
 - **[Slot map](docs/slotmap/README.md)** — a heap of typed objects with handles, similar to Rust's
-  `slotmap`: create, read, write and free objects, with a theorem for every operation. On a graph
-  benchmark at n = 10⁶, each library written the way its user would write it, FlatStore takes
-  **122% to 130% of the cycles** of records in an `Array` under an index, which can neither free an
-  object nor tell a stale index from a live one, and **67% to 71% of the cycles** of
-  `Std.HashMap`. Seen from the other side, the `Array` code takes 77% to 82% of FlatStore's cycles
-  and the hash map 140% to 149%. Each is a range because four rounds of measurement, with
-  FlatStore's code and its instruction count unchanged between them, gave four figures. A schema
-  with a field that owns what it points at takes 86% of the hash map's cycles in the latest round,
-  and the hash map 116% of its. The table, what each row is and how it was measured are in
+  `slotmap`: create, read, write and free objects, with a theorem for every operation. One
+  benchmark is published so far, and it frees nothing: it builds a graph of 10⁶ nodes, writes along
+  every edge, reads along every edge and drops the whole structure. So it prices what the store's
+  guarantees cost a program that does not use them, and does not say which to reach for when
+  objects are deleted. On it, each library written the way its user would write it and the
+  process's startup taken off, FlatStore takes about **131% of the cycles** of records in an
+  `Array` under an index walked with `for` loops, and about **198%** of the same `Array` code with
+  its loops optimized by hand; neither `Array` version can free an object or tell a stale index
+  from a live one. It takes about **85% of the cycles** of a `Std.HashMap` that reserves its
+  capacity. Seen from the other side, the two `Array` versions take 76% and 50% of FlatStore's
+  cycles and the hash map 117%. A schema with a field that owns what it points at is level with
+  the hash map. Most of FlatStore's time is building the graph, 2.5 times the `Array`'s, and
+  dropping it is where it is cheapest, about 5 ms against the `Array`'s 34 and the hash map's 76.
+  A figure here moves by a few points from one round of measurement to the next. The tables, each
+  phase on its own, what each row is and how it was measured are in
   [the slot map's page](docs/slotmap/README.md#performance).
 
 ## Using it
