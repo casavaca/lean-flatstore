@@ -120,11 +120,12 @@ theorem ownW_eq (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) :
 read a walk down a chain of own fields goes through.
 
 ⚠️ The two are the same word and not the same code. `ownW`'s guard is a branch, and a branch
-inlined at every unchecked read moves the join point the table's `reset` sits at — the hazard
-`Store.getA`'s comment names. Measured on `own-gen` at n = 10⁶: with the walk's reads going through
-the guard, `build` is 40.0·10⁶ instructions cheaper and `bump` and `sum` are 92.5·10⁶ dearer
-together. So the walk reads here, and `take` — which reads once per push, on the write path —
-reads through `ownW`. -/
+inlined at a read moves the join point the table's `reset` sits at — the hazard `Store.getA`'s
+comment names. Measured on `own-gen` at n = 10⁶: with the walk's reads going through the guard,
+`build` is 40.0·10⁶ instructions cheaper and `bump` and `sum` are 92.5·10⁶ dearer together, and
+`pushOwnW`'s comment prices the same hazard at one heap allocation and one free per push. So the
+walk reads here, `pushOwnW` reads here, and `take` reads through `ownW`: it reads once per push
+too, but nothing is allocated after it. -/
 @[inline] def ownWN (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) : Nat :=
   (u.s.tab (cls k)).fld.read (oaddr x o)
 
@@ -357,42 +358,65 @@ it and then fill it; the old head's back-pointer is written once, where they cle
 it; and the link is written inside the allocation's own run of writes, where they take the table
 out a second time for it. `pushOwnW_eq` is what says it is those three steps.
 
-The `put` is written **above** the case that an empty field is, and the order matters to the
-compiler and not to the reader. `ResetReuse` gives the store the push returns the cell of the store
-it was handed, and it finds that cell by looking forward from the point the store dies for a
-constructor of the same shape — one that is still inside the branch it is looking in. With the
-`put` below the case, the record the `put` builds ends up in a join point with nothing of the
-branch in it, which `PullFunDecls` then lifts out of reach, and every push allocates a record and
-frees the one it was given. With the `put` above it, the case and the record are in one join point
-and the cell is reused. Measured on `b-own-gen-1e` at n = 10⁶, the two shapes against the same
-`allocLinkW`: 1716.8·10⁶ instructions with the `put` below the case, 1644.3·10⁶ above it. -/
+Two things here are written for the compiler and the reader can read past them. Both are about the
+one cell a loop has to spend: `ResetReuse` hands a record the cell of a record of the same shape
+that dies just before it, and it pairs the two by looking forward from the death for a
+constructor — one that is still inside the branch it is looking in.
+
+The old head is read with `ownWN`, whose address is a `Nat`, and not with `ownW`, whose address
+goes through a machine-word guard. The guard is a branch, and the push reads before it allocates,
+so everything the push does after the read lands in that branch's join point; the allocation's own
+join points are then lifted above the point the table of the allocated kind comes out of the
+vector. Lifted, the table the allocation builds is out of reach of that table's own cell, and
+`ResetReuse` pairs it with the cell of the table the read took out instead — which is still in the
+vector, so the reset fails: the allocation's table is allocated and the exclusive cell of the old
+one is freed, once per push. Measured on `b-own-gen-1e` at n = 10⁶ with the back-pointer written as
+it was: 1548.3·10⁶ instructions reading through `ownW`, 1484.0·10⁶ through `ownWN`, and callgrind
+counts one `lean_alloc_small_object_core` and no `lean_dec_ref_cold` in the loop afterwards against
+one and 61 instructions' worth per push before — the same count `b-gen-1e` has.
+
+The old head's back-pointer is written by one unconditional pass over the class's memory, with the
+case an empty field is **inside** the memory: `modifyPar_ite_setPar` is that step, and its comment
+is why the case is not around the store. The `put` stays above it. 1484.0·10⁶ instructions with the
+case around the store, 1442.5·10⁶ here, and the pass costs a swap of the vector on the pushes that
+write nothing.
+
+A third shape is cheaper to count and dearer to run, which is why the `put` is not below the case:
+with the old head's back-pointer in a case below the `put`, `b-own-gen-1e` is 1412.5·10⁶
+instructions, the fewest of the three, and `own-gen`'s `build` is 247.0 ms against 187.6 here,
+because the loop body of two pushes per node drops from 2.72 to 2.16 instructions per cycle.
+(Taking the guard out of line rather than dropping it, in that shape, is 1428.5·10⁶: the call costs
+more than the `Nat` address it saves.) -/
 @[inline] def pushOwnW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
     (wr : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
-  let w := u.ownW n o
+  let w := u.ownWN n o
   match u.allocLinkW (target o) o' w wr with
   | (p, u1) =>
     let u2 := u1.put n o p
-    (p, if w == 0 then u2 else u2.setPar (target o') w (ownerCodeG p o'))
+    (p, u2.modifyPar (cls (target o')) fun m =>
+      if w == 0 then m else writeParG m w (ownerCodeG p o'))
 
 /-- `pushOwnW` with the emptying of the own fields written out, as `allocCW` is to `allocW`: the
-same shape, so the `put` is above the case here too. `pushOwnCW_eq` is the bridge, and no law
-below is stated about this form. -/
+same shape, so the read is `ownWN` and the back-pointer is one pass here too. `pushOwnCW_eq` is
+the bridge, and no law below is stated about this form. -/
 @[inline] def pushOwnCW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
     (wr cl : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
-  let w := u.ownW n o
+  let w := u.ownWN n o
   match u.allocLinkCW (target o) o' w wr cl with
   | (p, u1) =>
     let u2 := u1.put n o p
-    (p, if w == 0 then u2 else u2.setPar (target o') w (ownerCodeG p o'))
+    (p, u2.modifyPar (cls (target o')) fun m =>
+      if w == 0 then m else writeParG m w (ownerCodeG p o'))
 
 theorem pushOwnCW_eq (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
     (wr cl : Mem → Nat → Mem) (hc : ClearsOwns (target o) cl) :
     u.pushOwnCW n o o' wr cl = u.pushOwnW n o o' wr := by
-  show (match u.allocLinkCW (target o) o' (u.ownW n o) wr cl with
+  show (match u.allocLinkCW (target o) o' (u.ownWN n o) wr cl with
       | (p, u1) =>
-        (p, if (u.ownW n o == 0) = true then u1.put n o p
-          else (u1.put n o p).setPar (target o') (u.ownW n o) (ownerCodeG p o'))) = _
-  rw [allocLinkCW_eq u (target o) o' (u.ownW n o) wr cl hc]
+        (p, (u1.put n o p).modifyPar (cls (target o')) fun m =>
+          if (u.ownWN n o == 0) = true then m
+          else writeParG m (u.ownWN n o) (ownerCodeG p o'))) = _
+  rw [allocLinkCW_eq u (target o) o' (u.ownWN n o) wr cl hc]
   rfl
 
 /-- Clear the back-pointers of what the own fields `os` of `x` hold. -/
@@ -568,6 +592,27 @@ theorem par_setPar_other (u : OwnStore K) (k' : K) (w v : Nat) (c : Fin numCls)
   simp only [writeParG_eq]
   rw [modifyPar_eq]
   exact Vector.getElem_set_ne (cls k').isLt c.isLt (fun e => hc (Fin.ext e.symm))
+
+/-- Changing a back-pointer memory to itself changes nothing: the slot of the vector is set to what
+it already holds. -/
+theorem modifyPar_id (u : OwnStore K) (c : Fin numCls) : (u.modifyPar c fun m => m) = u := by
+  rw [modifyPar_eq]
+  cases u with
+  | mk s pars => simp
+
+/-- One pass over a class's back-pointer memory that writes it only when there is something to
+write is the store itself when there is not, and `setPar` when there is.
+
+This is the shape `pushOwnW` takes the old head's back-pointer in: a single unconditional pass,
+with the case inside the memory rather than around the store. Around the store, each branch builds
+a record of its own, `ResetReuse` finds one of the two first and reuses the cell of the store the
+push was handed in that one alone, and the other branch allocates. -/
+theorem modifyPar_ite_setPar (u : OwnStore K) (k' : K) (b : Bool) (w v : Nat) :
+    (u.modifyPar (cls k') fun m => if b then m else writeParG m w v)
+      = if b then u else u.setPar k' w v := by
+  cases b with
+  | true => simpa using modifyPar_id u (cls k')
+  | false => rfl
 
 /-! ### Reading after a write -/
 
@@ -1472,10 +1517,9 @@ theorem pushOwnW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own 
         (if u.ownW n o == 0 then ((u.allocW (target o) wr).2.take n o).2
          else (((u.allocW (target o) wr).2.take n o).2).put (u.allocW (target o) wr).1 o'
                 ⟨u.ownW n o⟩).put n o (u.allocW (target o) wr).1) := by
-  simp only [pushOwnW]
+  simp only [pushOwnW, ownWN_eq, modifyPar_ite_setPar]
   by_cases hz : u.ownW n o = 0
-  · rw [hz]
-    simp only [beq_self_eq_true, ite_true]
+  · simp only [hz, beq_self_eq_true, ite_true]
     rw [allocLinkW_zero, take_eq_self (hframe.trans hz)]
   · rw [allocLinkW_eq u hw (target o) o' (u.ownW n o) wr]
     simp only [beq_iff_eq, hz, ite_false]
