@@ -49,6 +49,14 @@ number and a generation; `churn-arena`'s section below is what that costs and wh
 every store operation removed. Subtract it from a phase before quoting a ratio, or the ratio is
 pushed towards 1 by work that is not the store's.
 
+Every contestant asks for the room it will need in `prep`: the arenas and the tombstone array for
+their arrays, the hash maps for `n` entries, and this library's two for `n` objects of kind `ent`,
+through `Flat.Store.withCapacity`. `n` is the whole of what any of them needs, because the live set
+never exceeds the `n` the `fill` inserts. Beside the contestants there is one probe,
+`churn-gen-grow`: `churn-gen` with the store never asked for room, so that what the room is worth
+can be read off as a difference. It is not a tier and not a contestant, and its checksum is the
+contestants'.
+
 A plain `Array` under `Nat` indices (the ring workload's `arrayidx`) **is not a contestant**: it
 cannot delete. There is nothing to put in the `delete`, `stale` and `refill` phases, and a workload
 it can run is the ring workload.
@@ -134,11 +142,14 @@ and `tomb-flat`'s 50,036 is the same thing. Compare `mixed` between two writings
 contestant and not down the row.
 
 Growing an array does not appear in those tables: a block that large comes from `mi_malloc` and not
-from the small-object allocator. Counted there, over `churn-null`, the same run gives 36 grown
-blocks for `churn-gen` over the eight phases, 34 of them in `fill`, against 5 for `churn-arena`,
-2 for `churn-arena1l` and 4 for `churn-tomb-flat` — about three dozen doublings for the store
-against a handful for arrays whose handle tables are reserved, which is the whole of the growth
-path and three orders of magnitude below any row above.
+from the small-object allocator. Counted there, over `churn-null`, at n = 10⁵, the `fill` of
+`churn-gen` grows **1** block and the eight phases 2, against 3 for `churn-arena`, 1 for
+`churn-arena1l` and 1 for `churn-tomb-flat`: the store asks for the room its slots will take in
+`prep`, so filling it reallocates nothing, exactly as for the arrays. What that is worth is the
+`churn-gen-grow` probe, the same contestant with the room not asked for, which grows **34** blocks
+in `fill` and 35 over the phases — three dozen doublings of the header and field memories, each a
+copy of everything in them. In instructions that is 3.26e6 in `__memcpy_avx_unaligned_erms` out of
+the probe's 58.89e6 for the phase, and the whole of it is gone from `churn-gen`'s 55.74e6.
 
 ## What the checksum pins
 
@@ -159,8 +170,8 @@ allow.
 
 The numbers, measured on this binary: `6275136315705823779` at n = 125000,
 `12358545911671685627` at n = 10⁶, `10224861380822776290` at n = 2·10⁶, each shared by all ten
-contestants; `churn-null`, in its own group, prints `12340629999586709258`,
-`15078023970834821129` and `7683907874113651721`.
+contestants and by the `churn-gen-grow` probe; `churn-null`, in its own group, prints
+`12340629999586709258`, `15078023970834821129` and `7683907874113651721`.
 -/
 
 namespace Churn
@@ -287,15 +298,24 @@ structure St where
 
 def St.init : St := ⟨Flat.Store.empty, #[], #[], #[], seed, 0, 0, 0, 0⟩
 
-/-- Phase `ph` of the workload at size `n`. Phase 9, the `drop`, is the driver's: it hands the
-whole state to `release`. -/
-def phase (n ph : Nat) (st : St) : St :=
+/-- Phase `ph` of the workload at size `n`, with `mkStore n` the store the `fill` writes into.
+
+The store is made in the `prep` phase, where the two handle tables are made, and `mkStore` is the
+only difference between the `churn-gen` contestant and the `churn-gen-grow` probe: the contestant
+asks for room for `n` objects, the probe asks for nothing and lets the memories double as they
+fill. Every other contestant reserves in `prep` too — the arenas their arrays, `churn-hashmap` its
+map — so this is where the store's room belongs if the `fill` phase is to be a comparison of the
+data structures.
+
+Phase 9, the `drop`, is the driver's: it hands the whole state to `release`. -/
+def phaseFrom (mkStore : Nat → Flat.Store) (n ph : Nat) (st : St) : St :=
   match st with
   | ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩ =>
     match ph with
     | 1 =>
       let (perm, r) := mkPerm n r
-      ⟨s, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
+      ⟨mkStore n, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos,
+        key⟩
     | 2 => Id.run do
       let mut s := s; let mut hs0 := hs0; let mut live := live; let mut key := key
       let mut r := r
@@ -392,6 +412,19 @@ def phase (n ph : Nat) (st : St) : St :=
       return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
     | _ => ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
 
+/-- `churn-gen`: the store asked for room for `n` objects of kind `ent`.
+
+`n` and not more, because `n` is the most the workload holds at once — the `fill` inserts `n`, and
+every phase after it deletes before it inserts — so `n` slots is the whole of what the table ever
+needs and the room is neither short nor slack. -/
+def phase (n ph : Nat) (st : St) : St :=
+  phaseFrom (fun n => Flat.Store.withCapacity (ent := n)) n ph st
+
+/-- `churn-gen-grow`: the same contestant with the store never asked for room, which is what it
+was before the room could be asked for. It is a probe and not a contestant — it prices the
+reservation and nothing else, the way `hashmap-grow` prices the hash map's. -/
+def phaseGrow (n ph : Nat) (st : St) : St := phaseFrom (fun _ => Flat.Store.empty) n ph st
+
 /-- The checksum of a state. Taken owned, and the driver uses the state again afterwards, so the
 compiler puts an `inc` before the call and the callee's `dec` undoes it: one pair a run. -/
 def St.ck (st : St) : UInt64 := finish st.acc st.miss st.pos st.live.size
@@ -432,13 +465,16 @@ structure St where
 
 def St.init : St := ⟨Flat.Store.empty, #[], #[], #[], seed, 0, 0, 0, 0⟩
 
+/-- The store is asked for room in `prep`, as `churn-gen`'s is: `withCapacity` is the API for it
+either way, and the naive-to-tuned span this contestant measures is the reads and the writes. -/
 def phase (n ph : Nat) (st : St) : St :=
   match st with
   | ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩ =>
     match ph with
     | 1 =>
       let (perm, r) := mkPerm n r
-      ⟨s, Array.emptyWithCapacity n, Array.emptyWithCapacity n, perm, r, acc, miss, pos, key⟩
+      ⟨Flat.Store.withCapacity (ent := n), Array.emptyWithCapacity n, Array.emptyWithCapacity n,
+        perm, r, acc, miss, pos, key⟩
     | 2 => Id.run do
       let mut s := s; let mut hs0 := hs0; let mut live := live; let mut key := key
       let mut r := r

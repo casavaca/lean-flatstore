@@ -404,8 +404,13 @@ allocating an edge cannot change whether a node is alive, which is `alive_allocW
   else s
 
 open Macro in
-def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
-  let mut s := Graph.Store.empty
+/-- The ring, starting from whichever empty store it is given: `buildGen` hands it one asked for
+room for the `n` nodes and `2n` edges the ring holds and `buildGenGrow` hands it
+`Graph.Store.empty`, and that initial value is the only difference between the store variants and
+the `gen-proof-grow` probe. The shape is `buildHMFrom`'s, for the same reason. -/
+def buildGenFrom (s₀ : Graph.Store) (n : Nat) :
+    Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
+  let mut s := s₀
   let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := Graph.node.new s i.toUInt32 .nil
@@ -416,6 +421,19 @@ def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
     s := genPushEdge s a ns[(i + 1) % n]!
     s := genPushEdge s a ns[(i + n / 2) % n]!
   return (ns, s)
+
+open Macro in
+/-- Both of the ring's size classes reserved for what it will hold: `n` nodes and `2n` edges, two
+edges per node. `buildAI` and `buildHM` reserve their arrays and their maps the same way, so a
+`build` column is a comparison of the structures and not of who asked for memory. -/
+def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store :=
+  buildGenFrom (Graph.Store.withCapacity (node := n) (edge := 2 * n)) n
+
+open Macro in
+/-- The store's memories starting empty and doubling as they fill, which is what the
+`gen-proof-grow` probe prices. -/
+def buildGenGrow (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store :=
+  buildGenFrom Graph.Store.empty n
 
 open Macro in
 def genSumEdges (s : Graph.Store) (e : Ptr Graph.Kind.edge) : Nat → UInt64 → UInt64
@@ -633,8 +651,11 @@ writings are priced against each other. -/
   | none => r.store
 
 open Macro in
-def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
-  let mut s := OwnGraph.Store.empty
+/-- The owned ring from whichever empty store it is given, as `buildGenFrom`: `buildOwnGen`
+reserves and `buildOwnGenGrow`, the `own-gen-grow` probe, does not. -/
+def buildOwnGenFrom (s₀ : OwnGraph.Store) (n : Nat) :
+    Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := s₀
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := OwnGraph.node.new s i.toUInt32
@@ -649,9 +670,20 @@ def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := 
   return (ns, s)
 
 open Macro in
+/-- Both classes reserved for the `n` nodes and `2n` edges the ring holds, as `buildGen`: the
+back-pointer memory of each class is reserved with its table. -/
+def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store :=
+  buildOwnGenFrom (OwnGraph.Store.withCapacity (node := n) (edge := 2 * n)) n
+
+open Macro in
+/-- The owning store's memories doubling as they fill, which is what `own-gen-grow` prices. -/
+def buildOwnGenGrow (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store :=
+  buildOwnGenFrom OwnGraph.Store.empty n
+
+open Macro in
 /-- `buildOwnGen` with the push written as its three steps. -/
 def buildOwnGen3 (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
-  let mut s := OwnGraph.Store.empty
+  let mut s := OwnGraph.Store.withCapacity (node := n) (edge := 2 * n)
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := OwnGraph.node.new s i.toUInt32
@@ -760,11 +792,14 @@ Three rings that differ only in how many edges hang on a node: none, one, two. T
 The differences price the allocation loop and the relink separately, in the owning store and in the
 plain one. They are measured through the `b-*` variants of the driver, which run `build` and
 nothing else.
+
+Each asks its store for room for exactly what it builds — `n` nodes, and `n` or no edges — so a
+difference between two of them is the edges and not the reservation.
 -/
 
 open Macro in
 def buildGen0e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
-  let mut s := Graph.Store.empty
+  let mut s := Graph.Store.withCapacity (node := n)
   let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := Graph.node.new s i.toUInt32 .nil
@@ -774,7 +809,7 @@ def buildGen0e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run 
 
 open Macro in
 def buildOwnGen0e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
-  let mut s := OwnGraph.Store.empty
+  let mut s := OwnGraph.Store.withCapacity (node := n)
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := OwnGraph.node.new s i.toUInt32
@@ -784,7 +819,7 @@ def buildOwnGen0e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store :
 
 open Macro in
 def buildGen1e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
-  let mut s := Graph.Store.empty
+  let mut s := Graph.Store.withCapacity (node := n) (edge := n)
   let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := Graph.node.new s i.toUInt32 .nil
@@ -796,7 +831,7 @@ def buildGen1e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run 
 
 open Macro in
 def buildOwnGen1e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
-  let mut s := OwnGraph.Store.empty
+  let mut s := OwnGraph.Store.withCapacity (node := n) (edge := n)
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := OwnGraph.node.new s i.toUInt32
@@ -811,7 +846,7 @@ open Macro in
 /-- `buildOwnGen1e` with the push written as its three steps: every push finds the field empty, so
 the difference against `buildOwnGen3` is the relink alone. -/
 def buildOwnGen3_1e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
-  let mut s := OwnGraph.Store.empty
+  let mut s := OwnGraph.Store.withCapacity (node := n) (edge := n)
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
   for i in [:n] do
     let r := OwnGraph.node.new s i.toUInt32

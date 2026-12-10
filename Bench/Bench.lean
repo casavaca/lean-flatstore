@@ -36,6 +36,10 @@ own loops box their accumulator once per step and that cost is the baseline's an
 `arrayidx` reserves its `Array`; `hashmap-grow` is the same workload from maps at the default
 capacity, and is the probe that prices the rehashing.
 
+Every store variant reserves its `build` the same way, through `withCapacity`: `n` nodes and `2n`
+edges, which is what the ring holds. `gen-proof-grow` is the probe for that one, the same
+contestant from a store that was never asked for room, so its memories double as they fill.
+
 The generated store again, with `bump` and `sum` written other ways; `build` is `gen`'s in all of
 them. `gen` itself walks an edge list by a hand-written tail recursion with `get2` and
 `modifyLabel`.
@@ -49,10 +53,13 @@ them. `gen` itself walks an edge list by a hand-written tail recursion with `get
 - `gen-proof`: `walkNext` and `foldNext` with the proof used, so `dst` is read by `dstU` without
   a second liveness test; the write is `label` and `setLabel`.
 - `gen-proofmod`: `gen-proof` with `modifyLabel` for the write.
+- `gen-proof-grow`: `gen-proof` from a store with no room reserved; the probe for the reservation,
+  and the only ring variant of this library that does not reserve.
 
 `own-gen` builds its ring with the generated `pushFirstEdge`, which puts a new edge at the head of
 an owned list in one pass. `own-gen3` is `own-gen` with the push written as the three steps it
-equals, `takeFirstEdge`, `newIntoFirstEdge` and `putNext`.
+equals, `takeFirstEdge`, `newIntoFirstEdge` and `putNext`. `own-gen-grow` is the reservation probe
+for the owning store, as `gen-proof-grow` is for the plain one.
 
 Variants that run `build` alone and report a checksum of 0, for pricing what a push costs by
 difference: `b-gen` and `b-own-gen` build the whole ring; `-1e` hangs one edge per node, so every
@@ -78,6 +85,11 @@ that writes a tombstone and never reuses a slot, and the driver with every store
 out. The nine phases are `prep`, `fill`, `read`, `delete`, `stale`, `refill`, `mixed`, `scan`,
 `drop`, in that order, and `Bench/Churn.lean` says what each does and why.
 
+Every contestant reserves what it will hold in the `prep` phase: the arenas their arrays,
+`churn-hashmap` its map, and this library's two its store, for the `n` objects the live set never
+exceeds. `churn-gen-grow` is the probe for that one -- `churn-gen` with the store never asked for
+room -- and it is not a contestant, though its checksum is the contestants'.
+
 Each structure is there twice, once as its user first writes it and once tuned, so that the
 comparison is not a tuned version of one against a naive version of another. The naive tier is
 `churn-gen-naive` (this library through the API `docs/slotmap/README.md` shows, with no `get2` and
@@ -97,8 +109,13 @@ rows to publish are the ones with no suffix, which end with the real `drop` phas
 open Example FlatStore FlatStore.MemPrim
 
 /-- Each phase is a function that is not inlined, so that its work happens between the two clock
-readings around the call. -/
-@[noinline] def runBuildSM (n : Nat) : IO (Array Node × MemMap Kind) := pure (buildSM .empty n)
+readings around the call.
+
+This one also asks the hand-written schema's store for room for the `n` nodes and `2n` edges the
+ring holds. There is no `slot_schema` to generate a `withCapacity` for that schema, so the generic
+entry is called as it stands: one entry per size class, with the count of the kinds in it. -/
+@[noinline] def runBuildSM (n : Nat) : IO (Array Node × MemMap Kind) :=
+  pure (buildSM (.withCapacity [(Kind.node, n), (Kind.edge, 2 * n)]) n)
 @[noinline] def runBumpSM (s : MemMap Kind) (ns : Array Node) : IO (MemMap Kind) :=
   pure (bumpAllSM s ns)
 @[noinline] def runSumSM (s : @& MemMap Kind) (ns : @& Array Node) : IO UInt64 :=
@@ -136,6 +153,8 @@ readings around the call. -/
 
 @[noinline] def runBuildGen (n : Nat) :
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen n)
+@[noinline] def runBuildGenGrow (n : Nat) :
+    IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGenGrow n)
 @[noinline] def runBumpGen (s : Macro.Graph.Store) (ns : Array (Ptr Macro.Graph.Kind.node)) :
     IO Macro.Graph.Store := pure (bumpGen s ns)
 @[noinline] def runSumGen (s : @& Macro.Graph.Store) (ns : @& Array (Ptr Macro.Graph.Kind.node)) :
@@ -170,6 +189,8 @@ readings around the call. -/
 
 @[noinline] def runBuildOwnGen (n : Nat) :
     IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen n)
+@[noinline] def runBuildOwnGenGrow (n : Nat) :
+    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGenGrow n)
 @[noinline] def runBumpOwnGen (s : Macro.OwnGraph.Store)
     (ns : Array (Ptr Macro.OwnGraph.Kind.node)) :
     IO Macro.OwnGraph.Store := pure (bumpOwnGen s ns)
@@ -329,6 +350,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     release s ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-proof-grow" =>
+    let (ns, s) ← runBuildGenGrow n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGenProof s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGenProof s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
   | "gen-proofmod" =>
     let (ns, s) ← runBuildGen n
     let t1 ← IO.monoNanosNow
@@ -341,6 +372,16 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     return some (#[t0, t1, t2, t3, t4], r)
   | "own-gen" =>
     let (ns, s) ← runBuildOwnGen n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpOwnGen s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumOwnGen s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "own-gen-grow" =>
+    let (ns, s) ← runBuildOwnGenGrow n
     let t1 ← IO.monoNanosNow
     let s ← runBumpOwnGen s ns
     let t2 ← IO.monoNanosNow
@@ -600,6 +641,9 @@ def churnDispatch (variant contestant : String) (n upto i : Nat) : IO UInt32 := 
   match contestant with
   | "gen" =>
     churnRun ⟨Churn.Gen.St.init, Churn.Gen.phase, Churn.Gen.St.ck⟩
+      variant grp n upto i
+  | "gen-grow" =>
+    churnRun ⟨Churn.Gen.St.init, Churn.Gen.phaseGrow, Churn.Gen.St.ck⟩
       variant grp n upto i
   | "gen-naive" =>
     churnRun ⟨Churn.GenNaive.St.init, Churn.GenNaive.phase, Churn.GenNaive.St.ck⟩
