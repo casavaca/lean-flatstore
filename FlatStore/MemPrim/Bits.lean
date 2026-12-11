@@ -60,26 +60,9 @@ theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h / 2 ^ 19 % 2 == 1) := rfl
 
 @[csimp] theorem hdrAlive_eq_fast : @hdrAlive = @hdrAliveFast := by
   funext h
-  rw [hdrAlive]
-  unfold hdrAliveFast
-  have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
-  have hval : (h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2).toNat = h / 2 ^ 19 % 2 := by
-    rw [UInt64.toNat_mod, UInt64.toNat_div, hmod]
-    have : h % 2 ^ 64 / 2 ^ 19 % 2 = h / 2 ^ 19 % 2 := by omega
-    simpa using this
-  by_cases hp : h / 2 ^ 19 % 2 = 1
-  · have hone : h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 = 1 := by
-      apply UInt64.toNat_inj.mp
-      rw [hval, hp]
-      simp
-    rw [hone, hp]
-    rfl
-  · have hne : h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 ≠ 1 := by
-      intro he
-      rw [← hval, he] at hp
-      simp at hp
-    simp only [Nat.toUInt64_eq] at hne
-    rw [beq_eq_false_iff_ne.mpr hne, beq_eq_false_iff_ne.mpr hp]
+  rw [Bool.eq_iff_iff]
+  simp only [hdrAlive, hdrAliveFast, beq_iff_eq]
+  u64_omega
 
 /-- The link in a dead header. -/
 @[inline] def linkOf (h : Nat) : Nat := h / 2 ^ 20
@@ -98,11 +81,8 @@ theorem genOfH_eq (h : Nat) : genOfH h = h % 2 ^ 19 := rfl
 
 @[csimp] theorem genOfH_eq_fast : @genOfH = @genOfHFast := by
   funext h
-  rw [genOfH]
-  unfold genOfHFast
-  have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
-  rw [UInt64.toNat_mod, hmod]
-  exact (Nat.mod_mod_of_dvd h (by decide)).symm
+  simp only [genOfH, genOfHFast]
+  u64_omega
 
 /-- The pointer of slot `s` at generation `g`. -/
 @[inline] def mkRaw (s g : Nat) : Nat := s * 2 ^ 19 + g
@@ -121,11 +101,8 @@ theorem genOf_eq (r : Nat) : genOf r = r % 2 ^ 19 := rfl
 
 @[csimp] theorem genOf_eq_fast : @genOf = @genOfFast := by
   funext r
-  rw [genOf]
-  unfold genOfFast
-  have hmod : r.toUInt64.toNat = r % 2 ^ 64 := by u64_omega
-  rw [UInt64.toNat_mod, hmod]
-  exact (Nat.mod_mod_of_dvd r (by decide)).symm
+  simp only [genOf, genOfFast]
+  u64_omega
 
 /-! ## A pointer that is a machine word
 
@@ -208,10 +185,8 @@ theorem genOfH_deadHdr {l g : Nat} (hg : g ≤ maxGen) : genOfH (deadHdr l g) = 
 /-- A live header is never a dead one, so a slot is live or dead and not both. -/
 theorem mkHdr_ne_deadHdr (kd : Nat) {g : Nat} (l : Nat) {g' : Nat}
     (hg : g ≤ maxGen) (hg' : g' ≤ maxGen) : mkHdr kd g ≠ deadHdr l g' := by
-  intro e
-  have h1 := mkHdr_alive kd hg
-  rw [e, deadHdr_not_alive l hg'] at h1
-  exact absurd h1 (by decide)
+  unfold mkHdr deadHdr maxGen at *
+  omega
 
 /-- Two live headers are the same only if their kind and generation are. -/
 theorem mkHdr_inj {kd g kd' g' : Nat} (hg : g ≤ maxGen) (hg' : g' ≤ maxGen)

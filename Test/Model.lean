@@ -113,12 +113,9 @@ theorem read_writeN (m : NatMem) (o n : Nat) (ws : Fin n → Nat) (j : Nat) :
   | zero => simp [writeN]; omega
   | succ n ih =>
     rw [writeN, read_write, ih]
-    by_cases h1 : o + n = j
-    · subst h1; rw [ite_eq_left rfl, dite_eq_left (by omega)]; congr 1; ext; simp
-    · rw [ite_eq_right h1]
-      by_cases h2 : o ≤ j ∧ j < o + n
-      · rw [dite_eq_left h2, dite_eq_left (by omega)]; rfl
-      · rw [dite_eq_right h2, dite_eq_right (by omega)]
+    split
+    · subst_vars; rw [dite_eq_left (by omega)]; congr 1; ext; simp
+    · split <;> split <;> first | rfl | omega
 
 @[simp] theorem read_empty (j : Nat) : ({} : NatMem).read j = 0 := by
   simp [read]
@@ -258,12 +255,8 @@ theorem inv_reuse {hdr next : NatMem} {free : ListMem} (I : Inv hdr next free) {
       split at hg'
       · rename_i e; subst e; exact fun e => hnd.1 (e ▸ hg')
       · rename_i e; intro e'; subst e'; exact e (hg.1.symm.trans h.1)
-    refine ⟨h.1, h.2.1, ?_, ?_⟩
-    · rw [NatMem.read_write, ite_eq_right hne']; exact h.2.2.1
-    · rw [NatMem.read_write, ite_eq_right hne']; exact h.2.2.2
-  · rw [ListMem.get_set]; split
-    · exact hnd.2
-    · exact I.nodup c'
+    rw [NatMem.read_write, ite_eq_right hne']; exact h
+  · rw [ListMem.get_set]; split <;> first | exact hnd.2 | exact I.nodup c'
   · rw [NatMem.read_write, ite_eq_right ?ne]
     · exact I.above g' hg'
     · intro e; subst e; rw [hg.1] at hg'; omega
@@ -277,21 +270,19 @@ theorem inv_bump {hdr next : NatMem} {free : ListMem} (I : Inv hdr next free) {c
     Inv (hdr.write (next.read c * 32 + c) (mkHdr kd (genH (hdr.read (next.read c * 32 + c)) + 1)))
       (next.write c (next.read c + 1)) free := by
   have grow : ∀ c', next.read c' ≤ (next.write c (next.read c + 1)).read c' := by
-    intro c'; rw [NatMem.read_write]; split
-    · rename_i e; subst e; omega
-    · omega
+    intro c'; rw [NatMem.read_write]; split <;> (subst_vars; omega)
   refine ⟨fun c' g' hg' => ?_, I.nodup, fun g' hg' => ?_, fun g' hg' => ?_⟩
   · have h := I.free_ok c' g' hg'
     have hne : next.read c * 32 + c ≠ g' := by
       intro e
-      have e1 : g' % 32 = c := by rw [← e]; omega
-      have e2 : g' / 32 = next.read c := by rw [← e]; omega
-      have : c = c' := by rw [← e1]; exact h.1
-      subst this
-      rw [e2] at h; omega
-    refine ⟨h.1, Nat.lt_of_lt_of_le h.2.1 (grow c'), ?_, ?_⟩
-    · rw [NatMem.read_write, ite_eq_right hne]; exact h.2.2.1
-    · rw [NatMem.read_write, ite_eq_right hne]; exact h.2.2.2
+      subst e
+      obtain rfl : c' = c := by
+        have := h.1
+        omega
+      have := h.2.1
+      omega
+    rw [NatMem.read_write hdr, ite_eq_right hne]
+    exact ⟨h.1, Nat.lt_of_lt_of_le h.2.1 (grow c'), h.2.2⟩
   · have hne : next.read c * 32 + c ≠ g' := by
       intro e
       subst e
@@ -336,49 +327,31 @@ variable (m : Model K) (k : K)
 @[inline] def claimGen : Nat := genH (m.hdr.read (m.claimSlot k)) + 1
 
 theorem fst_claim : (m.claim k).1 = mkRaw (m.claimSlot k) (m.claimGen k) := by
-  cases m with
-  | mk hdr fld next fl inv =>
-    dsimp only [claim, claimSlot, claimGen]
-    by_cases h1 : fl.get (cls k) = []
-    · rw [dite_eq_left h1, ite_eq_left h1]
-    · rw [dite_eq_right h1, ite_eq_right h1]
+  obtain ⟨hdr, fld, next, fl, inv⟩ := m
+  by_cases h1 : fl.get (cls k) = [] <;>
+    simp only [claim, claimSlot, claimGen, h1, ↓reduceDIte, ↓reduceIte]
 
 theorem hdr_claim : (m.claim k).2.hdr =
     m.hdr.write (m.claimSlot k) (mkHdr (kindIdx k) (m.claimGen k)) := by
-  cases m with
-  | mk hdr fld next fl inv =>
-    dsimp only [claim, claimSlot, claimGen]
-    by_cases h1 : fl.get (cls k) = []
-    · rw [dite_eq_left h1, ite_eq_left h1]
-    · rw [dite_eq_right h1, ite_eq_right h1]
+  obtain ⟨hdr, fld, next, fl, inv⟩ := m
+  by_cases h1 : fl.get (cls k) = [] <;>
+    simp only [claim, claimSlot, claimGen, h1, ↓reduceDIte, ↓reduceIte]
 
 theorem fld_claim : (m.claim k).2.fld = m.fld := by
-  cases m with
-  | mk hdr fld next fl inv =>
-    dsimp only [claim]
-    by_cases h1 : fl.get (cls k) = []
-    · rw [dite_eq_left h1]
-    · rw [dite_eq_right h1]
+  obtain ⟨hdr, fld, next, fl, inv⟩ := m
+  by_cases h1 : fl.get (cls k) = [] <;> simp only [claim, h1, ↓reduceDIte]
 
 theorem next_claim : (m.claim k).2.next =
     if m.freeL.get (cls k) = [] then m.next.write (cls k) (m.next.read (cls k) + 1)
     else m.next := by
-  cases m with
-  | mk hdr fld next fl inv =>
-    dsimp only [claim]
-    by_cases h1 : fl.get (cls k) = []
-    · rw [dite_eq_left h1, ite_eq_left h1]
-    · rw [dite_eq_right h1, ite_eq_right h1]
+  obtain ⟨hdr, fld, next, fl, inv⟩ := m
+  by_cases h1 : fl.get (cls k) = [] <;> simp only [claim, h1, ↓reduceDIte, ↓reduceIte]
 
 theorem freeL_claim : (m.claim k).2.freeL =
     if m.freeL.get (cls k) = [] then m.freeL
     else m.freeL.set (cls k) (m.freeL.get (cls k)).tail := by
-  cases m with
-  | mk hdr fld next fl inv =>
-    dsimp only [claim]
-    by_cases h1 : fl.get (cls k) = []
-    · rw [dite_eq_left h1, ite_eq_left h1]
-    · rw [dite_eq_right h1, ite_eq_right h1]
+  obtain ⟨hdr, fld, next, fl, inv⟩ := m
+  by_cases h1 : fl.get (cls k) = [] <;> simp only [claim, h1, ↓reduceDIte, ↓reduceIte]
 
 end Claim
 
@@ -568,10 +541,7 @@ theorem read_initFields_self (m : Model K) (r : Nat) {k : K} (init : (f : Field 
     simp only [initFields]
     by_cases hm : f ∈ fs
     · exact ih _ hm
-    · have hgf : g = f := by
-        rcases List.mem_cons.mp hf with e | e
-        · exact e.symm
-        · exact absurd e hm
+    · have hgf := ((List.mem_cons.mp hf).resolve_right hm).symm
       subst hgf
       rw [read_initFields_other _ _ _ _ _ (fun f' hf' j hj e => hm (by
         have := (off_inj (index_add_lt f' ⟨j, hj⟩) (index_add_lt g i) e).2
@@ -626,9 +596,7 @@ theorem claim_spec (m : Model K) (k : K) :
         rw [aliveRaw_iff] at e
         simp only [hsl, NatMem.read_write, ite_true] at e
         obtain ⟨e1, e2⟩ := mkHdr_inj hk hk' e.2
-        rcases hne with hne | hne
-        · exact hne e1.symm
-        · exact hne (raw_eq (by rw [hsl, hs]) (by rw [hgn, e2]))
+        exact hne.elim (· e1.symm) (· (raw_eq (by rw [hsl, hs]) (by rw [hgn, e2])))
       · simp only [aliveRaw, NatMem.read_write, Ne.symm hsl, ite_false]
     · trivial
   | nil =>
@@ -659,21 +627,14 @@ theorem claim_spec (m : Model K) (k : K) :
         rw [aliveRaw_iff] at e
         simp only [hsl, NatMem.read_write, ite_true] at e
         obtain ⟨e1, e2⟩ := mkHdr_inj hk hk' e.2
-        rcases hne with hne | hne
-        · exact hne e1.symm
-        · exact hne (raw_eq (by rw [hsl, hs]) (by rw [hgn, e2]))
+        exact hne.elim (· e1.symm) (· (raw_eq (by rw [hsl, hs]) (by rw [hgn, e2])))
       · -- Another slot: the header is untouched, and `next` only grew for this class.
-        have hcls : slotOf r' % 32 = cls k → slotOf r' / 32 ≠ next.read (cls k) := by
-          intro e1 e2
-          refine hsl ?_
-          have : slotOf r' = slotOf r' / 32 * 32 + slotOf r' % 32 := by omega
-          rw [this, e1, e2]
         simp only [aliveRaw, NatMem.read_write, Ne.symm hsl, ite_false]
         congr 2
         by_cases he : cls k = slotOf r' % 32
-        · have hne2 := hcls he.symm
-          rw [ite_eq_left he, ← he]
-          apply propext; omega
+        · rw [ite_eq_left he, ← he]
+          apply propext
+          omega
         · rw [ite_eq_right he]
     · trivial
 
@@ -708,10 +669,8 @@ theorem get_set_other (m : Model K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fie
           off (gr q) (index g + j) := by rw [← off_add]; omega
       obtain ⟨hsl, hj⟩ := off_inj (index_add_lt f ⟨_, by omega⟩) (index_add_lt g j) e
       obtain ⟨hkd, hr⟩ := alive_unique (kindIdx_lt k) (kindIdx_lt k') hp hq hsl
-      have hk : k = k' := kindIdx_inj hkd
-      subst hk
-      have := (word_eq (by omega) j.isLt hj).1
-      subst this
+      obtain rfl : k = k' := kindIdx_inj hkd
+      obtain rfl := (word_eq (by omega) j.isLt hj).1
       exact hne (by simp [loc, (gr_inj hr).2])
     · simp only [hq, Bool.false_eq_true, ite_false]
   · simp only [alive, hp, Bool.false_eq_true, ite_false]
@@ -748,28 +707,20 @@ theorem alloc_fresh (m : Model K) (k : K) (init : (f : Field k) → Ty f) :
   simp only [alloc]
   refine ⟨?_, ?_, ?_, ?_⟩
   · show (_ : Model K).aliveRaw _ (gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩) = true
-    rw [show gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩ = (m.claim k).1 from hgr,
-      aliveRaw_initFields]
+    rw [hgr, aliveRaw_initFields]
     exact hnew
-  · show m.aliveRaw _ (gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩) = false
-    rw [show gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩ = (m.claim k).1 from hgr]
-    exact hold _
+  · exact (congrArg (m.aliveRaw _) hgr).trans (hold _)
   · intro f
     show (if (_ : Model K).aliveRaw _ (gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩) = true then _
       else _) = init f
-    rw [show gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩ = (m.claim k).1 from hgr,
-      aliveRaw_initFields, ite_eq_left hnew]
+    rw [hgr, aliveRaw_initFields, ite_eq_left hnew]
     have : ((m.claim k).2.initFields (m.claim k).1 init (fields k)).readF (m.claim k).1 f =
         (codec f).encN (init f) := by
       funext i; exact read_initFields_self _ _ _ _ f (mem_fields f) i
     rw [this, (codec f).decN_encN]
   · intro k' q g hne
-    have hne' : kindIdx k' ≠ kindIdx k ∨ gr q ≠ (m.claim k).1 := by
-      rcases hne with h | h
-      · exact Or.inl h
-      · refine Or.inr fun e => h ?_
-        have : gr q = gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩ := by rw [hgr]; exact e
-        exact (gr_inj this).2
+    have hne' : kindIdx k' ≠ kindIdx k ∨ gr q ≠ (m.claim k).1 :=
+      hne.imp id fun h e => h (gr_inj (e.trans hgr.symm)).2
     have ha : (m.claim k).2.aliveRaw (kindIdx k') (gr q) = m.aliveRaw (kindIdx k') (gr q) :=
       hframe _ _ (kindIdx_lt k') hne'
     refine ⟨by simp only [alive, aliveRaw_initFields]; exact ha, ?_⟩
@@ -782,12 +733,9 @@ theorem alloc_fresh (m : Model K) (k : K) (init : (f : Field k) → Ty f) :
         intro f _ i hi e
         obtain ⟨hsl, -⟩ := off_inj (index_add_lt f ⟨i, hi⟩) (index_add_lt g j) e
         obtain ⟨e1, e2⟩ := alive_unique (kindIdx_lt k) (kindIdx_lt k') hnew (ha.trans hq) hsl
-        rcases hne' with hne' | hne'
-        · exact hne' e1.symm
-        · exact hne' e2.symm
+        exact hne'.elim (· e1.symm) (· e2.symm)
       simp only [get, alive, aliveRaw_initFields, ha, hq, ite_true, hfldq]
-    · simp only [Bool.not_eq_true] at hq
-      simp only [get, alive, aliveRaw_initFields, ha, hq, Bool.false_eq_true, ite_false]
+    · simp only [get, alive, aliveRaw_initFields, ha, hq, Bool.false_eq_true, ite_false]
 
 @[simp] theorem hdr_freeAt (m : Model K) {kd r : Nat} (h : m.aliveRaw kd r = true) :
     (m.freeAt h).hdr = m.hdr.write (slotOf r) (deadHdr (genOf r)) := by
@@ -809,9 +757,7 @@ theorem aliveRaw_free_other (m : Model K) {k k' : K} (p : Ptr k) (q : Ptr k')
   · have before : m.aliveRaw (kindIdx k') (gr q) = false := by
       cases e : m.aliveRaw (kindIdx k') (gr q); · rfl
       obtain ⟨e1, e2⟩ := alive_unique (kindIdx_lt k) (kindIdx_lt k') h e hsl.symm
-      rcases hne with hne | hne
-      · exact absurd e1.symm hne
-      · exact absurd ((gr_inj e2).2).symm hne
+      exact (hne.elim (· e1.symm) (· (gr_inj e2).2.symm)).elim
     rw [before]
     cases e : (m.freeAt h).aliveRaw (kindIdx k') (gr q); · rfl
     rw [aliveRaw_iff] at e
@@ -832,11 +778,8 @@ theorem free_dead (m : Model K) {k : K} (p : Ptr k) :
       simp only [hdr_freeAt, NatMem.read_write, ite_true] at e
       exact absurd e.2 (ne_mkHdr_of_even (deadHdr_even _) _ _)
     refine ⟨dead, fun {k'} q g hne => ⟨aliveRaw_free_other m p q hne, ?_⟩⟩
-    by_cases hq : m.aliveRaw (kindIdx k') (gr q) = true
-    · simp only [get, alive, aliveRaw_free_other m p q hne, hq, ite_true]
-      rfl
-    · simp only [Bool.not_eq_true] at hq
-      simp only [get, alive, aliveRaw_free_other m p q hne, hq, Bool.false_eq_true, ite_false]
+    simp only [get, alive, aliveRaw_free_other m p q hne]
+    rfl
   · rename_i h
     simp only [Bool.not_eq_true] at h
     refine ⟨by simpa [alive] using h, fun _ _ _ => ⟨rfl, rfl⟩⟩
@@ -855,12 +798,8 @@ theorem alive_alloc_other (m : Model K) (k : K) (init : (f : Field k) → Ty f) 
     (m.alloc k init).2.alive q = m.alive q := by
   obtain ⟨-, -, hframe, -, hcls⟩ := claim_spec m k
   have hgr : gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩ = (m.claim k).1 := graw_lraw hcls
-  have hne' : kindIdx k' ≠ kindIdx k ∨ gr q ≠ (m.claim k).1 := by
-    rcases hne with h | h
-    · exact Or.inl h
-    · refine Or.inr fun e => h ?_
-      have : gr q = gr (K := K) (k := k) ⟨lraw (m.claim k).1⟩ := by rw [hgr]; exact e
-      exact (gr_inj this).2
+  have hne' : kindIdx k' ≠ kindIdx k ∨ gr q ≠ (m.claim k).1 :=
+    hne.imp id fun h e => h (gr_inj (e.trans hgr.symm)).2
   simp only [alloc, alive, aliveRaw_initFields]
   exact hframe _ _ (kindIdx_lt k') hne'
 
@@ -892,9 +831,7 @@ theorem freed_setW1 (m : Model K) (o w : Nat) {r : Nat} (h : m.Freed r) :
 
 theorem freed_set (m : Model K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) {r : Nat}
     (h : m.Freed r) : (m.set p f v).Freed r := by
-  unfold set; split
-  · simpa [Freed] using h
-  · exact h
+  unfold set; split <;> simpa [Freed] using h
 
 theorem freed_free (m : Model K) {k : K} (p : Ptr k) {r : Nat} (h : m.Freed r) :
     (m.free p).Freed r := by
