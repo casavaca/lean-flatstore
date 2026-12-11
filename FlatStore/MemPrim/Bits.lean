@@ -49,12 +49,19 @@ def maxGen : Nat := 2 ^ 19 - 1
 /-- The header of a dead slot at generation `g` whose free list link is `l` (`0` at the end). -/
 @[inline] def deadHdr (l g : Nat) : Nat := g + l * 2 ^ 20
 
-/-- Whether a header says the slot holds an object. The bit is below bit 64, so the word form is
-the `Nat` one for every header (`hdrAlive_eq`). -/
-@[inline] def hdrAlive (h : Nat) : Bool := h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 == 1
+/-- Whether a header says the slot holds an object: bit 19 of the header. What runs is
+`hdrAliveFast`, through `hdrAlive_eq_fast`. -/
+def hdrAlive (h : Nat) : Bool := h / 2 ^ 19 % 2 == 1
 
-theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h / 2 ^ 19 % 2 == 1) := by
-  unfold hdrAlive
+/-- `hdrAlive` on a machine word. The bit is below bit 64, so it is `hdrAlive` for every header. -/
+@[inline] def hdrAliveFast (h : Nat) : Bool := h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2 == 1
+
+theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h / 2 ^ 19 % 2 == 1) := rfl
+
+@[csimp] theorem hdrAlive_eq_fast : @hdrAlive = @hdrAliveFast := by
+  funext h
+  rw [hdrAlive]
+  unfold hdrAliveFast
   have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
   have hval : (h.toUInt64 / (2 ^ 19 : Nat).toUInt64 % 2).toNat = h / 2 ^ 19 % 2 := by
     rw [UInt64.toNat_mod, UInt64.toNat_div, hmod]
@@ -80,16 +87,22 @@ theorem hdrAlive_eq (h : Nat) : hdrAlive h = (h / 2 ^ 19 % 2 == 1) := by
 /-- The generation in a header: the low 19 bits, which is `genOf`'s own formula — a header and a
 pointer keep the generation in the same bits.
 
-The bits it takes are below bit 64, so they are the same bits of the word — which is what makes
-the word form equal to the `Nat` one for **every** header, with no bound to test:
-`genOfH_eq` says so. -/
-@[inline] def genOfH (h : Nat) : Nat := (h.toUInt64 % (2 ^ 19 : Nat).toUInt64).toNat
+What runs is `genOfHFast`, through `genOfH_eq_fast`. -/
+def genOfH (h : Nat) : Nat := h % 2 ^ 19
 
-theorem genOfH_eq (h : Nat) : genOfH h = h % 2 ^ 19 := by
-  unfold genOfH
+/-- `genOfH` on a machine word. The bits it takes are below bit 64, so they are the same bits of
+the word, and this is `genOfH` for **every** header, with no bound to test. -/
+@[inline] def genOfHFast (h : Nat) : Nat := (h.toUInt64 % (2 ^ 19 : Nat).toUInt64).toNat
+
+theorem genOfH_eq (h : Nat) : genOfH h = h % 2 ^ 19 := rfl
+
+@[csimp] theorem genOfH_eq_fast : @genOfH = @genOfHFast := by
+  funext h
+  rw [genOfH]
+  unfold genOfHFast
   have hmod : h.toUInt64.toNat = h % 2 ^ 64 := by u64_omega
   rw [UInt64.toNat_mod, hmod]
-  exact Nat.mod_mod_of_dvd h (by decide)
+  exact (Nat.mod_mod_of_dvd h (by decide)).symm
 
 /-- The pointer of slot `s` at generation `g`. -/
 @[inline] def mkRaw (s g : Nat) : Nat := s * 2 ^ 19 + g
@@ -97,15 +110,22 @@ theorem genOfH_eq (h : Nat) : genOfH h = h % 2 ^ 19 := by
 /-- The slot a pointer names. -/
 @[inline] def slotOf (r : Nat) : Nat := r / 2 ^ 19
 
-/-- The generation a pointer names. The bits are below bit 64, so the word form is the `Nat` one
-for every pointer (`genOf_eq`), however large it is. -/
-@[inline] def genOf (r : Nat) : Nat := (r.toUInt64 % (2 ^ 19 : Nat).toUInt64).toNat
+/-- The generation a pointer names. What runs is `genOfFast`, through `genOf_eq_fast`. -/
+def genOf (r : Nat) : Nat := r % 2 ^ 19
 
-theorem genOf_eq (r : Nat) : genOf r = r % 2 ^ 19 := by
-  unfold genOf
+/-- `genOf` on a machine word. The bits are below bit 64, so this is `genOf` for every pointer,
+however large it is. -/
+@[inline] def genOfFast (r : Nat) : Nat := (r.toUInt64 % (2 ^ 19 : Nat).toUInt64).toNat
+
+theorem genOf_eq (r : Nat) : genOf r = r % 2 ^ 19 := rfl
+
+@[csimp] theorem genOf_eq_fast : @genOf = @genOfFast := by
+  funext r
+  rw [genOf]
+  unfold genOfFast
   have hmod : r.toUInt64.toNat = r % 2 ^ 64 := by u64_omega
   rw [UInt64.toNat_mod, hmod]
-  exact Nat.mod_mod_of_dvd r (by decide)
+  exact (Nat.mod_mod_of_dvd r (by decide)).symm
 
 /-! ## A pointer that is a machine word
 
