@@ -184,7 +184,6 @@ theorem hdrAt_eq (kd r : Nat) : hdrAt kd r = mkHdr kd (genOf r) := by
   split
   case isFalse => rfl
   case isTrue h =>
-    have hkd : kd < 2 ^ 31 := by omega
     simp only [genOf_eq]; unfold mkHdr
     u64_omega
 
@@ -312,13 +311,14 @@ below is reproved and no law gains a hypothesis. -/
   if _hw : (codec f).wide = false then (codec f).decW (readFUAt t base f)
   else (codec f).decN (readFAt t base f)
 
+private theorem field_end_lt {k : K} (f : Field k) :
+    index f + (codec f).words < 2 ^ 16 :=
+  Nat.lt_of_le_of_lt (index_fit f) (slotWidth_lt k)
+
 /-- A word of a field is inside the slot, so its offset is below a slot width. -/
 theorem index_add_lt {k : K} (f : Field k) (i : Fin (codec f).words) :
-    index f + i.val < 2 ^ 16 := by
-  have h1 := index_fit f
-  have h2 := slotWidth_lt (K := K) k
-  have h3 := i.isLt
-  omega
+    index f + i.val < 2 ^ 16 :=
+  Nat.lt_trans (Nat.add_lt_add_left i.isLt _) (field_end_lt f)
 
 theorem readFAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
     readFAt t (baseOfU (slotWidth k) u) f = readF t (slotBase (slotWidth k) r) f := by
@@ -329,15 +329,11 @@ theorem readFAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : 
 theorem readFUAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
     readFUAt t (baseOfU (slotWidth k) u) f = readFU t (slotBase (slotWidth k) r) f := by
   funext i
-  unfold readFUAt readFU
-  rw [Mem.readAtU64_eq, baseOfU_add_toNat (slotWidth_lt k) (index_add_lt f i) h]
+  exact congrArg Nat.toUInt64 (congrFun (readFAt_eq t f h) i)
 
 theorem valAtU_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
     valAtU t (baseOfU (slotWidth k) u) f = valAt t (slotBase (slotWidth k) r) f := by
-  unfold valAtU valAt
-  split
-  · rw [readFUAt_eq t f h]
-  · rw [readFAt_eq t f h]
+  simp only [valAtU, valAt, readFUAt_eq t f h, readFAt_eq t f h]
 
 /-- The field `f` of the object `p`, off a pointer already known to be a machine word. -/
 @[inline] def Store.getFast (st : Store K) {k : K} (p : Ptr k) (f : Field k)
@@ -494,10 +490,8 @@ theorem writeOneAt_eq (m : Mem) (a : USize) (v : Nat) (wide : Bool) :
     writeRangeAt (writeOneAt m (base + (idx + cnt).toUSize) (w cnt) wide) base idx w wide cnt
 
 /-- A field's index is an offset inside a slot, so it is below a slot width. -/
-theorem index_lt_bound {k : K} (f : Field k) : index f < 2 ^ 16 := by
-  have h1 := index_fit f
-  have h2 := slotWidth_lt (K := K) k
-  omega
+theorem index_lt_bound {k : K} (f : Field k) : index f < 2 ^ 16 :=
+  Nat.lt_of_le_of_lt (Nat.le_add_right _ _) (field_end_lt f)
 
 theorem writeRangeAt_eq {w : Nat} {u : USize} {r : Nat} (hw : w < 2 ^ 16) (h : u.toNat = r)
     (idx : Nat) (wf : Nat → Nat) (wide : Bool) :
@@ -529,16 +523,12 @@ theorem writeFieldAt_eq (m : Mem) {k : K} (f : Field k) (v : Ty f) {u : USize} {
   have hb : (baseOfU (slotWidth k) u + (index f).toUSize).toNat
       = slotBase (slotWidth k) r + index f :=
     baseOfU_add_toNat (slotWidth_lt k) (index_lt_bound f) h
-  have hfit : index f + (codec f).words < 2 ^ 16 := by
-    have h1 := index_fit f
-    have h2 := slotWidth_lt (K := K) k
-    omega
   unfold writeFieldAt writeField
   split
   · split
     · rw [Mem.writeAtU64_eq, hb, Nat.add_zero]
     · rw [writeOneAt_eq, hb, Nat.add_zero]
-  · exact writeRangeAt_eq (slotWidth_lt k) h _ _ _ _ _ hfit
+  · exact writeRangeAt_eq (slotWidth_lt k) h _ _ _ _ _ (field_end_lt f)
 
 /-- Write the field `f` of the slot of the raw pointer `r`, guarding the address once.
 
@@ -605,11 +595,7 @@ theorem Store.set_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
   simp only [Store.set, Store.setFast, Store.alive]
   split
   · rename_i h
-    have hw : ∀ (m : Mem) (f' : Field k) (v' : Ty f'),
-        writeFieldAt m (baseOfU (slotWidth k) p.raw.toUSize) f' v'
-          = writeField m (slotBase (slotWidth k) p.raw + index f') f' v' :=
-      fun m f' v' => writeFieldAt_eq m f' v' h
-    simp only [aliveRawU_eq _ _ h, hw]
+    simp only [aliveRawU_eq _ _ h, writeFieldAt_eq _ _ _ h]
     rfl
   · rfl
 
@@ -687,15 +673,7 @@ theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mk
   split
   case isFalse => rfl
   case isTrue h =>
-    obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp h
-    have hkd : kd < 2 ^ 31 := by
-      have := of_decide_eq_true h1
-      simp only [Nat.shiftRight_eq_div_pow] at this
-      omega
-    have hg : g < 2 ^ 19 := by
-      have := of_decide_eq_true h2
-      simp only [Nat.shiftRight_eq_div_pow] at this
-      omega
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     unfold Mem.writeU64 mkHdr
     congr 1
     u64_omega
@@ -712,16 +690,7 @@ generation and the live bit are one constant in the word. -/
 
 theorem writeHdrGen1_eq (m : Mem) (i kd : Nat) :
     writeHdrGen1 m i kd = m.write i (mkHdr kd 1) := by
-  unfold writeHdrGen1
-  split
-  case isFalse => rfl
-  case isTrue h =>
-    have hkd : kd < 2 ^ 31 := by
-      simp only [Nat.shiftRight_eq_div_pow] at h
-      omega
-    unfold Mem.writeU64 mkHdr
-    congr 1
-    u64_omega
+  simpa [writeHdr, writeHdrGen1] using writeHdr_eq m i kd 1
 
 /-- The pointer of slot `s` at generation `g`, in registers when both fit, which is what
 `mkRawFast_eq` says: a slot number is below `2^44` before the memory runs out, and a generation is
@@ -736,15 +705,7 @@ theorem mkRawFast_eq (s g : Nat) : mkRawFast s g = mkRaw s g := by
   split
   case isFalse => rfl
   case isTrue h =>
-    obtain ⟨h1, h2⟩ := (Bool.and_eq_true _ _).mp h
-    have hs : s < 2 ^ 44 := by
-      have := of_decide_eq_true h1
-      simp only [Nat.shiftRight_eq_div_pow] at this
-      omega
-    have hg : g < 2 ^ 19 := by
-      have := of_decide_eq_true h2
-      simp only [Nat.shiftRight_eq_div_pow] at this
-      omega
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
     unfold mkRaw
     u64_omega
 
@@ -755,15 +716,7 @@ takes. `mkRawFast` with the generation a literal, so one guard is left rather th
   else mkRaw s 1
 
 theorem mkRawGen1_eq (s : Nat) : mkRawGen1 s = mkRaw s 1 := by
-  unfold mkRawGen1
-  split
-  case isFalse => rfl
-  case isTrue h =>
-    have hs : s < 2 ^ 44 := by
-      simp only [Nat.shiftRight_eq_div_pow] at h
-      omega
-    unfold mkRaw
-    u64_omega
+  simpa [mkRawFast, mkRawGen1] using mkRawFast_eq s 1
 
 /-- Take a slot and mark it live: the first on the free list, or the next never-used one. The
 generation of the slot is one more than the one its header holds. It hands out the slot as well as

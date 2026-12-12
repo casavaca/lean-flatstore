@@ -1136,35 +1136,61 @@ theorem wf_of_fld (st : Store K) (pars : Vector Mem numCls) {k : K} (x : Ptr k) 
       rw [tab_modifyTab_self st (cls k) _]
     · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
 
+private theorem alloc_slot_dead (u : OwnStore K) (hw : OWf u) (k : K)
+    (init : (f : Field k) → Ty f) :
+    hdrAlive ((u.s.tab (cls k)).hdr.read (slotOf (u.s.alloc k init).1.raw)) = false := by
+  have ht := hw.store.tabs (cls k)
+  obtain ⟨hd, hg, -⟩ := claim_slot_dead ht
+  rw [fst_alloc, claim_eq ht]
+  simp only [slotOf_mkRaw _ (show claimGen (u.s.tab (cls k)) ≤ maxGen by unfold claimGen; omega)]
+  exact hd
+
+/-- A live object is not the one a claim is about to hand out, and not in its slot: the claimed
+slot was dead. -/
+theorem slot_ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
+    {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
+    cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf ((u.s.alloc k init).1).raw := by
+  by_cases hc : cls k' = cls k
+  · refine Or.inr fun hs => ?_
+    have ha := hdrAlive_of_alive hy
+    rw [hc, hs, alloc_slot_dead u hw k init] at ha
+    contradiction
+  · exact Or.inl hc
+
+/-- A live object is not the object a claim is about to hand out: the claimed slot was dead. -/
+theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
+    {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
+    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((u.s.alloc k init).1).raw := by
+  exact (slot_ne_alloc_of_alive u hw k init y hy).imp
+    (fun hc e => hc (by rw [kindIdx_inj e])) (fun hs e => hs (by rw [e]))
+
+/-- Neither initializing data nor clearing own fields writes an old object's own word. -/
+private theorem ownW_alloc_other (u : OwnStore K) (hw : OWf u) (k : K)
+    (init : (f : Field k) → Ty f) {k' : K} (x : Ptr k') (o : Own k') (hx : u.s.alive x) :
+    (u.alloc k init).2.ownW x o = u.ownW x o := by
+  have hne := slot_ne_alloc_of_alive u hw k init x hx
+  rw [alloc_eq]
+  simp only
+  rw [ownW_setPar, ownW_clearOwns_other _ _ x o hne]
+  simp only [ownW_eq]
+  apply read_fld_alloc hw.store k init
+  by_cases hc : cls k' = cls k
+  · refine Or.inr fun ⟨h1, h2⟩ => ?_
+    exact hne.resolve_left (· hc)
+      (slot_eq_of_in_slot (x := x) (p := (u.s.alloc k init).1) hc (oindex_lt o) h1 h2)
+  · exact Or.inl hc
+
 /-- `alloc` keeps the invariant. Stated about the claim's result, so that the proof does not carry
 the whole of `alloc` around. -/
 theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
     (p : Ptr k) (st' : Store K) (halloc : u.s.alloc k init = (p, st')) :
     OWf ((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0) := by
-  obtain ⟨halivep, hdeadp, -, hframe⟩ := alloc_fresh hw.store k init
-  have e1 : (u.s.alloc k init).1 = p := by rw [halloc]
+  obtain ⟨-, -, -, hframe⟩ := alloc_fresh hw.store k init
+  have hother {j : K} (y : Ptr j) := slot_ne_alloc_of_alive u hw k init y
+  have hne_of_alive {j : K} (y : Ptr j) := ne_alloc_of_alive u hw k init y
+  have hwa := wf_alloc hw.store k init
   have e2 : (u.s.alloc k init).2 = st' := by rw [halloc]
-  have hwa : Wf st' := e2 ▸ wf_alloc hw.store k init
-  rw [e1, e2] at halivep hframe
-  rw [e1] at hdeadp
-  -- The slot the claim took was dead, so no live object is in it.
-  have hslot0 : slotOf p.raw = claimSlot (u.s.tab (cls k)) := by
-    rw [← e1, fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
-    exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
-  have hother : ∀ {k' : K} (y : Ptr k'), u.s.alive y = true →
-      cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf p.raw := by
-    intro k' y hy
-    refine if hc : cls k' = cls k then Or.inr fun hs => ?_ else Or.inl hc
-    have h1 := (alive_iff u.s y).mp hy
-    rw [hc, hs, hslot0] at h1
-    rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
-    exact absurd hdead0 (by simp)
-  have hne_of_alive : ∀ {k' : K} (y : Ptr k'), u.s.alive y = true →
-      kindIdx k' ≠ kindIdx k ∨ y.raw ≠ p.raw := fun y hy =>
-    (hother y hy).imp (fun hc e => hc (by rw [kindIdx_inj e])) (fun hs e => hs (by rw [e]))
+  rw [halloc] at hframe hother hne_of_alive hwa
   have halive : ∀ {k' : K} (q : Ptr k'),
       (((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0).s).alive q = st'.alive q :=
     fun q => by
@@ -1196,20 +1222,8 @@ theorem owf_alloc_of {u : OwnStore K} (hw : OWf u) (k : K) (init : (f : Field k)
       have hnex : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ p.raw :=
         if hk : kindIdx k' = kindIdx k then Or.inr fun e => hnew ⟨hk, e⟩ else Or.inl hk
       have hxold : u.s.alive x = true := (hframe x hnex).1.symm.trans hx
-      have hne : cls k' ≠ cls k ∨ slotOf x.raw ≠ slotOf p.raw := hother x hxold
-      have haddr : cls k' ≠ cls k ∨
-          ¬ (slotBase (slotWidth k) p.raw ≤ oaddr x o' ∧
-            oaddr x o' < slotEnd (slotWidth k) p.raw) := by
-        refine if hc : cls k' = cls k then Or.inr fun ⟨h1, h2⟩ => ?_ else Or.inl hc
-        exact hne.resolve_left (· hc)
-          (slot_eq_of_in_slot (x := x) (p := p) (j := oindex o') hc (oindex_lt o') h1 h2)
-      have hownW : (((OwnStore.clearOwns ⟨st', u.pars⟩ p).setPar k p.raw 0)).ownW x o' =
-          u.ownW x o' := by
-        rw [ownW_setPar, ownW_clearOwns_other ⟨st', u.pars⟩ p x o' hne]
-        simp only [ownW_eq]
-        show (st'.tab (cls k')).fld.read (oaddr x o') = _
-        rw [← e2]
-        exact read_fld_alloc hw.store k init (cls k') (oaddr x o') (e1 ▸ haddr)
+      have hownW := ownW_alloc_other u hw k init x o' hxold
+      rw [alloc_eq, halloc] at hownW
       rw [hownW]
       rcases hw.own x o' hxold with hz | ⟨hal, hpar⟩
       · exact Or.inl hz
@@ -1257,13 +1271,7 @@ theorem allocW_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) (wr :
     funext fun m => funext (h m)
   subst hwr
   -- The slot the claim takes is not in use, so its back-pointer is `0`.
-  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
-    exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hz : (u.par (cls k)).read (slotOf ((u.s.alloc k init).1).raw) = 0 := by
-    rw [hslot0]
-    exact hw.dead (cls k) _ (claim_slot_dead (hw.store.tabs (cls k))).1
+  have hz := hw.dead (cls k) _ (alloc_slot_dead u hw k init)
   rw [alloc_eq]
   obtain ⟨st, pars⟩ := u
   have e := allocW_clear st pars k (fun m base => initFields (K := K) m base init (fields k))
@@ -1604,25 +1612,6 @@ theorem get_clearOwns (u : OwnStore K) {k k' : K} (x : Ptr k) (q : Ptr k') (f : 
     obtain rfl : k = k' := kindIdx_inj hk
     exact oindex_ne (K := K) f o i.val hi (by omega)
 
-/-- A live object is not the object a claim is about to hand out: the claimed slot was dead. -/
-theorem ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
-    {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
-    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((u.s.alloc k init).1).raw := by
-  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
-    exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
-  by_cases hc : cls k' = cls k
-  case neg => exact Or.inl (fun e => hc (by rw [kindIdx_inj e]))
-  case pos =>
-    refine Or.inr (fun e => ?_)
-    have h1 := (alive_iff u.s y).mp hy
-    rw [hc, show slotOf y.raw = claimSlot (u.s.tab (cls k)) from by rw [e, hslot0]] at h1
-    rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
-    exact absurd hdead0 (by simp)
-
 /-- `free` kills the object it names. -/
 theorem alive_free_self (u : OwnStore K) {k : K} (p : Ptr k) :
     (u.free p).s.alive p = false := by
@@ -1878,44 +1867,9 @@ theorem child_alloc_other (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Fie
     {k' : K} (x : Ptr k') (o' : Own k') (hx : u.s.alive x)
     (hne : kindIdx k' ≠ kindIdx k ∨ x.raw ≠ ((u.s.alloc k init).1).raw) :
     (u.alloc k init).2.child x o' = u.child x o' := by
-  obtain ⟨halivep, hdeadp, -, hframe⟩ := alloc_fresh hw.store k init
-  -- The claimed slot was dead, so `x` is in another slot.
-  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
-    exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
-  have hother : cls k' ≠ cls k ∨ slotOf x.raw ≠ slotOf ((u.s.alloc k init).1).raw := by
-    by_cases hc : cls k' = cls k
-    case neg => exact Or.inl hc
-    case pos =>
-      refine Or.inr (fun hs => ?_)
-      have h1 := (alive_iff u.s x).mp hx
-      rw [hc, hs, hslot0] at h1
-      rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
-      exact absurd hdead0 (by simp)
-  have haddr : cls k' ≠ cls k ∨
-      ¬ (slotBase (slotWidth k) ((u.s.alloc k init).1).raw ≤ oaddr x o' ∧
-        oaddr x o' < slotEnd (slotWidth k) ((u.s.alloc k init).1).raw) := by
-    rcases hother with hc | hs
-    · exact Or.inl hc
-    · by_cases hc : cls k' = cls k
-      case neg => exact Or.inl hc
-      case pos =>
-        exact Or.inr (fun ⟨h1, h2⟩ =>
-          hs (slot_eq_of_in_slot (x := x) (p := (u.s.alloc k init).1) (j := oindex o') hc
-            (oindex_lt o') h1 h2))
-  have hword : (u.alloc k init).2.ownW x o' = u.ownW x o' := by
-    rw [alloc_eq]
-    simp only
-    rw [ownW_setPar, ownW_clearOwns_other ⟨(u.s.alloc k init).2, u.pars⟩ (u.s.alloc k init).1 x o'
-      hother]
-    simp only [ownW_eq]
-    show (((u.s.alloc k init).2).tab (cls k')).fld.read (oaddr x o') = _
-    exact read_fld_alloc hw.store k init (cls k') (oaddr x o') haddr
   unfold child
-  rw [alive_alloc u k init x, (hframe x hne).1, ite_eq_left hx, ite_eq_left hx, hword]
+  rw [alive_alloc u k init x, alive_alloc_other hw.store k init x hne,
+    ownW_alloc_other u hw k init x o' hx]
 
 /-- `alloc` clears the new object's owner word and no other. -/
 theorem owned_alloc_other (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f)
@@ -1966,26 +1920,6 @@ theorem ownW_eq_zero (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (hn : u.s.
   unfold child at h
   rw [ite_eq_left hn] at h
   exact congrArg Ptr?.raw h
-
-/-- A live object is not the one a claim is about to hand out, and not in its slot: the claimed
-slot was dead. -/
-theorem slot_ne_alloc_of_alive (u : OwnStore K) (hw : OWf u) (k : K) (init : (f : Field k) → Ty f)
-    {k' : K} (y : Ptr k') (hy : u.s.alive y = true) :
-    cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf ((u.s.alloc k init).1).raw := by
-  have hslot0 : slotOf ((u.s.alloc k init).1).raw = claimSlot (u.s.tab (cls k)) := by
-    rw [fst_alloc u.s k init, claim_eq (hw.store.tabs (cls k)) (kindIdx k)]
-    obtain ⟨-, hgen, -⟩ := claim_slot_dead (hw.store.tabs (cls k))
-    exact slotOf_mkRaw _ (by unfold claimGen; omega)
-  have hdead0 : hdrAlive ((u.s.tab (cls k)).hdr.read (claimSlot (u.s.tab (cls k)))) = false :=
-    (claim_slot_dead (hw.store.tabs (cls k))).1
-  by_cases hc : cls k' = cls k
-  case neg => exact Or.inl hc
-  case pos =>
-    refine Or.inr (fun hs => ?_)
-    have h1 := (alive_iff u.s y).mp hy
-    rw [hc, hs, hslot0] at h1
-    rw [h1, mkHdr_alive _ (genOf_le _)] at hdead0
-    exact absurd hdead0 (by simp)
 
 /-- `owf_put` with the conditions as a user states them. -/
 theorem owf_put' {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)

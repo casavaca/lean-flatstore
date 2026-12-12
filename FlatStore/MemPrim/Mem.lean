@@ -36,12 +36,11 @@ theorem getD_grow (a : Array Nat) (n j : Nat) : (grow a n).getD j 0 = a.getD j 0
   induction n generalizing a with
   | zero => rfl
   | succ n ih =>
-    simp only [grow, ih]
-    by_cases h : j < a.size
-    · have hne : j ≠ a.size := by omega
-      simp [Array.getD_eq_getD_getElem?, Array.getElem?_push, h, hne]
-    · simp [Array.getD_eq_getD_getElem?, Array.getElem?_push]
-      split <;> simp_all
+    simp only [grow, ih, Array.getD_eq_getD_getElem?, Array.getElem?_push]
+    split
+    · subst j
+      simp
+    · rfl
 
 /-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. This is the **growth
 path**: every word of a slot that has not been used before is written here, so a store that only
@@ -60,27 +59,20 @@ theorem getD_putGrow (a : Array Nat) (i v j : Nat) :
   split
   · rename_i hi
     subst hi
-    by_cases h : j = a.size
-    · simp [h, Array.getD_eq_getD_getElem?]
-    · simp [h, Array.getD_eq_getD_getElem?, Array.getElem?_push]
+    simp only [Array.getD_eq_getD_getElem?, Array.getElem?_push]
+    split <;> rfl
   have hs : i < (grow a (i + 1 - a.size)).size := by rw [size_grow]; omega
   rw [← getD_grow a (i + 1 - a.size) j]
-  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds]
-  by_cases h : j = i
-  · subst h; simp [hs]
-  · simp [h, Ne.symm h]
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds,
+    ite_eq_left hs, eq_comm (a := i)]
+  split <;> rfl
 
 theorem getD_put (a : Array Nat) (i v j : Nat) :
     (put a i v).getD j 0 = if j = i then v else a.getD j 0 := by
   unfold put
   split
-  · rename_i h
-    have := getD_putGrow a i v j
-    have e : putGrow a i v = a.set i v h := by
-      have hne : i ≠ a.size := by omega
-      simp [putGrow, hne, Nat.sub_eq_zero_of_le (by omega : i + 1 ≤ a.size), grow,
-        Array.setIfInBounds, h]
-    rw [← e]; exact this
+  · simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set, eq_comm (a := i)]
+    split <;> rfl
   · exact getD_putGrow a i v j
 
 /-- Two arrays are the same memory when every address reads the same. -/
@@ -254,9 +246,8 @@ theorem read_write_of_ne (m : Mem) {i j : Nat} (v : Nat) (h : j ≠ i) :
   simp [writeAtU64, writeU64]
 
 @[simp] theorem read_writeU64 (m : Mem) (i : Nat) (w : UInt64) (j : Nat) :
-    (m.writeU64 i w).read j = if j = i then w.toNat else m.read j := by
-  unfold writeU64
-  rw [read_write]
+    (m.writeU64 i w).read j = if j = i then w.toNat else m.read j :=
+  read_write m i w.toNat j
 
 @[simp] theorem readU64_writeU64_self (m : Mem) (i : Nat) (w : UInt64) :
     (m.writeU64 i w).readU64 i = w := by
@@ -273,10 +264,8 @@ theorem read_writeU64_of_ne (m : Mem) {i j : Nat} (w : UInt64) (h : j ≠ i) :
 
 /-- Two memories that read alike everywhere are equal. -/
 theorem ext {m n : Mem} (h : ∀ i, m.read i = n.read i) : m = n := by
-  induction m using Mem.ind with
-  | _ a =>
-    induction n using Mem.ind with
-    | _ b => exact Quotient.sound h
+  revert h
+  exact Quotient.inductionOn₂ m n fun _ _ h => Quotient.sound h
 
 /-! ## Writes against writes
 
@@ -293,8 +282,10 @@ theorem write_write_self (m : Mem) (i a b : Nat) : (m.write i a).write i b = m.w
 theorem write_comm (m : Mem) {i j : Nat} (h : i ≠ j) (a b : Nat) :
     (m.write i a).write j b = (m.write j b).write i a :=
   ext fun l => by
-    rw [read_write, read_write, read_write, read_write]
-    by_cases h1 : l = j <;> by_cases h2 : l = i <;> simp_all
+    by_cases hl : l = j
+    · subst l
+      rw [read_write_self, read_write_of_ne _ _ h.symm, read_write_self]
+    · rw [read_write_of_ne _ _ hl, read_write, read_write, read_write_of_ne _ _ hl]
 
 /-- Writing the value an address already holds changes nothing. -/
 theorem write_eq_self (m : Mem) {i v : Nat} (h : m.read i = v) : m.write i v = m :=
