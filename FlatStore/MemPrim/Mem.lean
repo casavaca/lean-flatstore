@@ -42,11 +42,16 @@ theorem getD_grow (a : Array Nat) (n j : Nat) : (grow a n).getD j 0 = a.getD j 0
       simp
     · rfl
 
+/-- Pad a gap before writing. Keeping this out of line lets the common append in `putGrow`
+tail-call `Array.push` without saving registers for the padding loop. -/
+@[noinline] private def putGap (a : Array Nat) (i v : Nat) : Array Nat :=
+  (grow a (i + 1 - a.size)).setIfInBounds i v
+
 /-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. This is the **growth
 path**: every word of a slot that has not been used before is written here, so a store that only
 allocates takes it for all of its allocation; a write to a slot that is being reused does not. -/
 @[noinline] def putGrow (a : Array Nat) (i v : Nat) : Array Nat :=
-  if i = a.size then a.push v else (grow a (i + 1 - a.size)).setIfInBounds i v
+  if i = a.size then a.push v else putGap a i v
 
 /-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. The address that is
 already in the array, which is nearly every write, is a bounds check and a store in place. -/
@@ -61,6 +66,7 @@ theorem getD_putGrow (a : Array Nat) (i v j : Nat) :
     subst hi
     simp only [Array.getD_eq_getD_getElem?, Array.getElem?_push]
     split <;> rfl
+  unfold putGap
   have hs : i < (grow a (i + 1 - a.size)).size := by rw [size_grow]; omega
   rw [← getD_grow a (i + 1 - a.size) j]
   simp only [Array.getD_eq_getD_getElem?, Array.getElem?_setIfInBounds,
