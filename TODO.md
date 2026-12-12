@@ -98,9 +98,16 @@
   flight, and 24 extra boxed-`Nat` additions on that path cost +112 ± 23 cycles a read with no
   extra traffic. `churn-gen`'s path carries the `USize` guard and a boxed `Nat` header compare
   (`lean_uint64_of_nat`, `uint64_mod`, `uint64_to_nat`, `lean_nat_dec_eq`, two `lean_dec`), and it
-  is 148–167 cycles a read behind `churn-wsplit` at 20 *fewer* instructions. The next experiment
-  is to keep the header word and the handle's generation as raw machine words so the liveness
-  test is a load and a `cmp`; roughly 4.7 cycles a read per instruction removed.
+  is 148–167 cycles a read behind `churn-wsplit` at 20 *fewer* instructions. That path was then
+  shortened and measured on the real store, both runs at n = 10⁶, 15 interleaved processes,
+  `taskset -c 5`, `churn-gen`'s `read` phase: the header compared as a raw word, with the
+  expected header built from the pointer's `USize` and `readAtU64` (the proof of `aliveRawU_eq`
+  replaced by `sorry`, for the measurement only) — 135.1 ms before and 135.1 ms after; and the
+  liveness test removed altogether, the fields read through the `U` accessors with an erased
+  proof — 140.4 → 121.8 ms, so the header read is worth 13% of `read` and the word compare
+  nothing. A gap of about 25 ms of 100 (`churn-gen` 129.2 ms, `churn-wsplit` 95.9 ms, `churn-null`
+  19.8 ms, same session) is left with neither the header, the header layout, the store-to-table
+  walk nor alignment as its cause. Next: `perf annotate` of the two read loops side by side.
 - **What the churn workload leaves out.** It is published (`docs/slotmap/benchmarks.md`), with
   Build your own, the same structure written by hand in the best layout we know
   (`churn-arena1l`), and a hash map compared against the store, a flat array of tombstones
