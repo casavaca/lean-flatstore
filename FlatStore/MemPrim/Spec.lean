@@ -272,9 +272,8 @@ theorem get_dead (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive 
 
 /-- `getA` reads what `get` reads. -/
 theorem getA_eq_get (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
-    st.getA p f h = st.get p f := by
-  simp only [Store.get_eq, Store.getA_eq]
-  rw [ite_eq_left h]
+    st.getA p f h = st.get p f :=
+  Store.getA_eq_get' st p f h
 
 /-- Writing a field of a live object, then reading it, gives the written value. -/
 theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
@@ -635,19 +634,23 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
       rw [Mem.read_write_of_ne _ _ hz]
       exact h.zero
 
+/-- After a single table update, only the updated table needs a new invariant proof. -/
+theorem wf_modifyTab {st : Store K} (h : Wf st) (c : Fin numCls) (g : Table → Table)
+    (hg : TabWf (g (st.tab c))) : Wf (st.modifyTab c g) := by
+  refine ⟨fun d => ?_⟩
+  by_cases hd : c = d
+  · subst d
+    rw [tab_modifyTab_self]
+    exact hg
+  · rw [tab_modifyTab_other st c d hd]
+    exact h.tabs d
+
 theorem wf_free {st : Store K} (h : Wf st) {k : K} (p : Ptr k) : Wf (st.free p) := by
   unfold Store.free
-  by_cases hp : st.alive p = true
-  case neg => rw [ite_eq_right hp]; exact h
-  case pos =>
-    rw [ite_eq_left hp]
-    refine ⟨fun c => ?_⟩
-    by_cases hc : c = cls k
-    · subst hc
-      rw [tab_modifyTab_self st (cls k) _]
-      exact tabWf_freeAt (h.tabs (cls k)) hp
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
-      exact h.tabs c
+  split
+  · rename_i hp
+    exact wf_modifyTab h _ _ (tabWf_freeAt (h.tabs (cls k)) hp)
+  · exact h
 
 /-- Liveness and reads only look at the class's table, so an untouched table says nothing
 changed, and a pointer dead on both sides reads the default on both sides. -/
@@ -1290,18 +1293,10 @@ theorem raw_ne_zero {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (ha : st.aliv
 /-- Writing a field leaves the headers, `next` and the free list alone. -/
 theorem wf_set {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     Wf (st.set p f v) := by
-  simp only [Store.set_eq]
-  by_cases hp : st.alive p = true
-  case neg => rw [ite_eq_right hp]; exact h
-  case pos =>
-    rw [ite_eq_left hp]
-    refine ⟨fun c => ?_⟩
-    by_cases hc : c = cls k
-    · subst hc
-      rw [tab_modifyTab_self st (cls k) _]
-      exact tabWf_fld (h.tabs (cls k)) _
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
-      exact h.tabs c
+  rw [Store.set_eq]
+  split
+  · exact wf_modifyTab h _ _ (tabWf_fld (h.tabs (cls k)) _)
+  · exact h
 
 /-- `setA` is the field write of a live pointer, so it keeps the invariant. -/
 theorem wf_setA {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
@@ -1373,11 +1368,14 @@ what two kinds of one size class do. -/
 def withCapacity (caps : List (K × Nat)) : MemMap K :=
   ⟨Store.withCapacity caps, by rw [Store.withCapacity_eq_empty]; exact wf_empty⟩
 
-@[simp] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
-    withCapacity caps = (empty : MemMap K) := by
-  unfold withCapacity empty
+private theorem eq_of_store_eq {a b : MemMap K} (h : a.store = b.store) : a = b := by
+  cases a
+  cases b
   congr 1
-  exact Store.withCapacity_eq_empty caps
+
+@[simp] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
+    withCapacity caps = (empty : MemMap K) :=
+  eq_of_store_eq (Store.withCapacity_eq_empty caps)
 
 /-- Whether `p` points at a live object. -/
 @[inline] def alive (u : MemMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
@@ -1439,7 +1437,6 @@ theorem allocW_eq (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesF
     (init : (f : Field k) → Ty f)
     (hi : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
     u.allocW k wr h = u.alloc k init := by
-  obtain ⟨st, hs⟩ := u
   have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
     funext m base; exact hi m base
   subst hwr; rfl
@@ -1482,12 +1479,8 @@ theorem get2_eq (u : MemMap K) {k : K} (p : Ptr k) (f g : Field k) :
 
 /-- One liveness check for a read and a write does what `set` of `get` does. -/
 theorem modify_eq (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
-    u.modify p f g = u.set p f (g (u.get p f)) := by
-  match u with
-  | ⟨st, h⟩ =>
-    unfold modify set
-    simp only [Store.modify_eq]
-    rfl
+    u.modify p f g = u.set p f (g (u.get p f)) :=
+  eq_of_store_eq (Store.modify_eq u.store p f g)
 
 theorem alive_set (u : MemMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (u.set p f v).alive q = u.alive q :=
@@ -1495,12 +1488,8 @@ theorem alive_set (u : MemMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
 
 /-- A write that skips the liveness check writes what `set` writes. -/
 theorem setA_eq_set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
-    (h : u.alive p) : u.setA p f v h = u.set p f v := by
-  match u with
-  | ⟨st, hw⟩ =>
-    have e : st.setA p f v h = st.set p f v := Store.setA_eq st p f v h
-    unfold setA set
-    simp only [e]
+    (h : u.alive p) : u.setA p f v h = u.set p f v :=
+  eq_of_store_eq (Store.setA_eq u.store p f v h)
 
 theorem raw_ne_zero (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
   MemPrim.raw_ne_zero u.wf p h

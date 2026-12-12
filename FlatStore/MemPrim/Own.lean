@@ -872,6 +872,12 @@ theorem code_eq_of_addr {k k' : K} {x : Ptr k} {y : Ptr k'} {o : Own k}
   unfold ownerCode
   rw [ha, hc]
 
+private theorem wf_setOwnW {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k)
+    (o : Own k) (v : Nat) : Wf (u.setOwnW n o v).s := by
+  simp only [setOwnW]
+  apply wf_modifyTab hw
+  exact tabWf_fld (hw.tabs (cls k)) _
+
 /-- The four conditions `putOk` tests, as propositions. -/
 theorem putOk_iff {u : OwnStore K} {k : K} {n : Ptr k} {o : Own k} {c : Ptr (target o)} :
     u.putOk n o c = true ↔
@@ -897,15 +903,7 @@ theorem owf_put {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
       (by rw [hdr_setOwnW u n o c.raw (cls (target o))]; exact hdrAlive_of_alive hc)⟩
   · -- The slot map is untouched but for one field word, which `Wf` does not speak about.
     rw [s_setPar]
-    obtain ⟨st, pars⟩ := u
-    refine ⟨fun cc => ?_⟩
-    show TabWf ((st.modifyTab (cls k) _).tab cc)
-    by_cases hcc : cc = cls k
-    · subst hcc
-      rw [tab_modifyTab_self]
-      exact tabWf_fld (hw.store.tabs _) _
-    · rw [tab_modifyTab_other st (cls k) cc (fun e => hcc e.symm) _]
-      exact hw.store.tabs cc
+    exact wf_setOwnW hw.store n o c.raw
   · rw [halive] at hx
     -- The field that was written, or another one.
     by_cases hsame : cls k' = cls k ∧ oaddr x o' = oaddr n o
@@ -973,15 +971,7 @@ theorem owf_take {u : OwnStore K} (hw : OWf u) {k : K} (n : Ptr k) (o : Own k)
   refine ⟨?_, fun {k'} x o' hx => ?_,
     deadPar_setPar_zero (deadPar_setOwnW hw.dead n o 0) (target o) (u.ownW n o)⟩
   · rw [s_setPar]
-    obtain ⟨st, pars⟩ := u
-    refine ⟨fun cc => ?_⟩
-    show TabWf ((st.modifyTab (cls k) _).tab cc)
-    by_cases hcc : cc = cls k
-    · subst hcc
-      rw [tab_modifyTab_self]
-      exact tabWf_fld (hw.store.tabs _) _
-    · rw [tab_modifyTab_other st (cls k) cc (fun e => hcc e.symm) _]
-      exact hw.store.tabs cc
+    exact wf_setOwnW hw.store n o 0
   · rw [halive] at hx
     by_cases hsame : cls k' = cls k ∧ oaddr x o' = oaddr n o
     · -- The emptied field reads `0`.
@@ -1129,12 +1119,9 @@ theorem alloc_eq (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
 is not what `Wf` speaks about. -/
 theorem wf_of_fld (st : Store K) (pars : Vector Mem numCls) {k : K} (x : Ptr k) (hw : Wf st) :
     Wf ((OwnStore.clearOwns ⟨st, pars⟩ x).s) := by
-  refine ⟨fun c => tabWf_of_hdr (hw.tabs c) (hdr_clearOwns ⟨st, pars⟩ x c) ?_ ?_⟩ <;>
-  · simp only [clearOwns]
-    by_cases hc : c = cls k
-    · subst hc
-      rw [tab_modifyTab_self st (cls k) _]
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+  simp only [clearOwns]
+  apply wf_modifyTab hw
+  exact tabWf_fld (hw.tabs (cls k)) _
 
 private theorem alloc_slot_dead (u : OwnStore K) (hw : OWf u) (k : K)
     (init : (f : Field k) → Ty f) :
@@ -1963,11 +1950,12 @@ It **is** `empty` (`withCapacity_eq_empty`), so every law below applies to it un
 def withCapacity (caps : List (K × Nat)) : OwnMap K :=
   ⟨OwnStore.withCapacity caps, by rw [OwnStore.withCapacity_eq_empty]; exact owf_empty⟩
 
+theorem mk_eq {a b : OwnStore K} (ha : OWf a) (hb : OWf b) (h : a = b) :
+    (⟨a, ha⟩ : OwnMap K) = ⟨b, hb⟩ := by subst h; rfl
+
 @[simp, own_facts] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
-    withCapacity caps = (empty : OwnMap K) := by
-  unfold withCapacity empty
-  congr 1
-  exact OwnStore.withCapacity_eq_empty caps
+    withCapacity caps = (empty : OwnMap K) :=
+  mk_eq _ _ (OwnStore.withCapacity_eq_empty caps)
 
 /-- Whether `p` points at a live object. -/
 @[inline] def alive (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
@@ -2040,7 +2028,6 @@ theorem allocW_eq (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesF
     (init : (f : Field k) → Ty f)
     (hi : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
     u.allocW k wr h = u.alloc k init := by
-  obtain ⟨st, hs⟩ := u
   have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
     funext m base; exact hi m base
   subst hwr; rfl
@@ -2144,21 +2131,13 @@ theorem slot_ne (u : OwnMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (hp : u.alive
 
 /-- A write that skips the check writes what `set` writes. -/
 @[own_facts] theorem setA_eq_set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
-    (h : u.alive p) : u.setA p f v h = u.set p f v := by
-  match u with
-  | ⟨st, hw⟩ =>
-    have e : st.setA p f v h = st.set p f v := OwnStore.setA_eq_set st p f v h
-    unfold setA set
-    simp only [e]
+    (h : u.alive p) : u.setA p f v h = u.set p f v :=
+  mk_eq _ _ (OwnStore.setA_eq_set u.store p f v h)
 
 /-- One liveness check for a read and a write does what `set` of `get` does. -/
 @[own_facts] theorem modify_eq (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k)
-    (g : Ty f → Ty f) : u.modify p f g = u.set p f (g (u.get p f)) := by
-  match u with
-  | ⟨st, hw⟩ =>
-    have e : st.modify p f g = st.set p f (g (st.get p f)) := OwnStore.modify_eq st p f g
-    unfold modify set get
-    simp only [e]
+    (g : Ty f → Ty f) : u.modify p f g = u.set p f (g (u.get p f)) :=
+  mk_eq _ _ (OwnStore.modify_eq u.store p f g)
 
 /-- An allocation leaves every object that is alive alive: the slot it took was dead. -/
 @[own_facts] theorem alive_alloc (u : OwnMap K) (k' : K) (init : (f : Field k') → Ty f)
@@ -2415,92 +2394,59 @@ theorem put?_eq_some (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (ta
     (hn : u.alive n) (hc : u.alive c) (hc0 : u.owned c = false)
     (he : u.child n o = Ptr?.nil) : u.put? n o c = some (u.put n o c hn hc hc0 he) := by
   have h : u.putOk n o c = true := (u.putOk_iff n o c).mpr ⟨hn, hc, hc0, he⟩
-  unfold put?
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [put?, dite_eq_left h]
 
 theorem put?_eq_none (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (h : u.putOk n o c = false) : u.put? n o c = none := by
-  unfold put?
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [put?, dite_eq_right (by simp [h])]
 
 theorem put!_eq_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (hn : u.alive n) (hc : u.alive c) (hc0 : u.owned c = false)
     (he : u.child n o = Ptr?.nil) : u.put! n o c = u.put n o c hn hc hc0 he := by
   have h : u.putOk n o c = true := (u.putOk_iff n o c).mpr ⟨hn, hc, hc0, he⟩
-  unfold put!
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [put!, dite_eq_left h]
 
 /-- When the conditions do not hold, `put!` panics and the store is the one it was given. -/
 theorem put!_eq_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
     (h : u.putOk n o c = false) : u.put! n o c = u := by
-  unfold put!
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [put!, dite_eq_right (by simp [h])]
+  rfl
 
 theorem take?_eq_some (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
     u.take? n o = some (u.take n o hn) := by
-  unfold take?
-  split
-  · rfl
-  · rename_i hf; exact absurd hn hf
+  rw [take?, dite_eq_left hn]
 
 theorem take?_eq_none (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (h : u.alive n = false) :
     u.take? n o = none := by
-  unfold take?
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [take?, dite_eq_right (by simp [h])]
 
 theorem take!_eq_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
     u.take! n o = u.take n o hn := by
-  unfold take!
-  split
-  · rfl
-  · rename_i hf; exact absurd hn hf
+  rw [take!, dite_eq_left hn]
 
 /-- When `n` is dead, `take!` panics and gives back `nil` and the store it was given. -/
 theorem take!_eq_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (h : u.alive n = false) :
     u.take! n o = ⟨Ptr?.nil, u⟩ := by
-  unfold take!
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [take!, dite_eq_right (by simp [h])]
+  rfl
 
 theorem free?_eq_some (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = false) :
     u.free? p = some (u.free p h) := by
-  unfold free?
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [free?, dite_eq_left h]
 
 theorem free?_eq_none (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = true) :
     u.free? p = none := by
-  unfold free?
-  split
-  · rename_i ht; rw [h] at ht; exact absurd ht (by simp)
-  · rfl
+  rw [free?, dite_eq_right (by simp [h])]
 
 theorem free!_eq_free (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = false) :
     u.free! p = u.free p h := by
-  unfold free!
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [free!, dite_eq_left h]
 
 /-- When something owns `p`, `free!` panics and the store is the one it was given. -/
 theorem free!_eq_self (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = true) :
     u.free! p = u := by
-  unfold free!
-  split
-  · rename_i ht; rw [h] at ht; exact absurd ht (by simp)
-  · rfl
+  rw [free!, dite_eq_right (by simp [h])]
+  rfl
 
 /-! ### What `put` and `take` do and leave alone -/
 
@@ -2589,17 +2535,12 @@ theorem owned_take_other (u : OwnMap K) {k k' : K} (n : Ptr k) (o : Own k) (hn) 
     (u.take n o hn).store.owned q = u.owned q :=
   OwnStore.owned_take_other u.store n o q hne
 
-/-- An empty field has nothing to take: the store is the one that went in. -/
-theorem mk_eq {a b : OwnStore K} (ha : OWf a) (hb : OWf b) (h : a = b) :
-    (⟨a, ha⟩ : OwnMap K) = ⟨b, hb⟩ := by subst h; rfl
-
 /-- Two allocations that handed out the same pointer and left the same store are equal. -/
 theorem alloced_eq {α : Type} (p : α) {a b : OwnMap K} (h : a.store = b.store) :
-    (⟨p, a⟩ : Alloced α (OwnMap K)) = ⟨p, b⟩ := by
-  obtain ⟨sa, ha⟩ := a
-  obtain ⟨sb, hb⟩ := b
-  exact congrArg _ (mk_eq ha hb h)
+    (⟨p, a⟩ : Alloced α (OwnMap K)) = ⟨p, b⟩ :=
+  congrArg (Alloced.mk p) (mk_eq a.wf b.wf h)
 
+/-- An empty field has nothing to take: the store is the one that went in. -/
 theorem take_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn)
     (hz : u.store.ownW n o = 0) : (u.take n o hn).store = u := by
   obtain ⟨st, hw⟩ := u
@@ -2713,56 +2654,36 @@ theorem allocInto?_eq_some (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (init : (f : Field (target o)) → Ty f) (hn : u.alive n) (he : u.child n o = Ptr?.nil) :
     u.allocInto? n o init = some (u.allocInto n o init hn he) := by
   have h : u.allocIntoOk n o = true := (u.allocIntoOk_iff n o).mpr ⟨hn, he⟩
-  unfold allocInto?
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [allocInto?, dite_eq_left h]
 
 theorem allocInto?_eq_none (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (init : (f : Field (target o)) → Ty f) (h : u.allocIntoOk n o = false) :
     u.allocInto? n o init = none := by
-  unfold allocInto?
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [allocInto?, dite_eq_right (by simp [h])]
 
 theorem allocInto!_eq_allocInto (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (init : (f : Field (target o)) → Ty f) (hn : u.alive n) (he : u.child n o = Ptr?.nil) :
     u.allocInto! n o init = u.allocInto n o init hn he := by
   have h : u.allocIntoOk n o = true := (u.allocIntoOk_iff n o).mpr ⟨hn, he⟩
-  unfold allocInto!
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [allocInto!, dite_eq_left h]
 
 theorem freeAt?_eq_some (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
     u.freeAt? n o = some (u.freeAt n o hn) := by
-  unfold freeAt?
-  split
-  · rfl
-  · rename_i hf; exact absurd hn hf
+  rw [freeAt?, dite_eq_left hn]
 
 theorem freeAt?_eq_none (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (h : u.alive n = false) :
     u.freeAt? n o = none := by
-  unfold freeAt?
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [freeAt?, dite_eq_right (by simp [h])]
 
 theorem freeAt!_eq_freeAt (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
     u.freeAt! n o = u.freeAt n o hn := by
-  unfold freeAt!
-  split
-  · rfl
-  · rename_i hf; exact absurd hn hf
+  rw [freeAt!, dite_eq_left hn]
 
 /-- When `n` is dead, `freeAt!` panics and the store is the one it was given. -/
 theorem freeAt!_eq_self (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (h : u.alive n = false) :
     u.freeAt! n o = u := by
-  unfold freeAt!
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [freeAt!, dite_eq_right (by simp [h])]
+  rfl
 
 /-- `allocInto` is the allocation and then the `put`, which is what it is defined as. -/
 theorem allocInto_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
@@ -2993,27 +2914,18 @@ theorem allocOwning?_eq_some (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (ta
     (init : (f : Field k) → Ty f) (hc : u.alive child) (hc0 : u.owned child = false) :
     u.allocOwning? k o child init = some (u.allocOwning k o child init hc hc0) := by
   have h : u.allocOwningOk child = true := (u.allocOwningOk_iff child).mpr ⟨hc, hc0⟩
-  unfold allocOwning?
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [allocOwning?, dite_eq_left h]
 
 theorem allocOwning?_eq_none (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
     (init : (f : Field k) → Ty f) (h : u.allocOwningOk child = false) :
     u.allocOwning? k o child init = none := by
-  unfold allocOwning?
-  split
-  · rename_i ht; rw [ht] at h; exact absurd h (by simp)
-  · rfl
+  rw [allocOwning?, dite_eq_right (by simp [h])]
 
 theorem allocOwning!_eq_allocOwning (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
     (init : (f : Field k) → Ty f) (hc : u.alive child) (hc0 : u.owned child = false) :
     u.allocOwning! k o child init = u.allocOwning k o child init hc hc0 := by
   have h : u.allocOwningOk child = true := (u.allocOwningOk_iff child).mpr ⟨hc, hc0⟩
-  unfold allocOwning!
-  split
-  · rfl
-  · rename_i hf; exact absurd h hf
+  rw [allocOwning!, dite_eq_left h]
 
 /-- `allocOwning` is the allocation and then the `put`, which is what it is defined as. -/
 theorem allocOwning_ptr (u : OwnMap K) (k : K) (o : Own k) (child : Ptr (target o))
