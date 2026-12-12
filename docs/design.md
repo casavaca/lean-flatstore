@@ -57,9 +57,9 @@ address reads the same" cannot depend on how long the array is or on what the un
 holds. There is nothing to seal.
 
 **What the quotient costs.** `Array.getD` of an address inside the array is a bounds check and a
-load. A write inside the array is a bounds check and a store in place; at the end of the array it
-is a `push`; further out it pushes zeros first. Those two are the **growth path**, `Mem.putGrow`:
-every word of a slot that has not been used before takes it. The array is not unboxed: a value
+load. `Mem.put` tests for an append first. With `size = 6`, a write to word 6 pushes the
+value, a write to word 5 overwrites it in place if the array is unique, and a write to word 8
+calls `putGap` to grow the array with zeros before setting word 8. The array is not unboxed: a value
 is a tagged word, and replacing one is a test of the old value for a reference count, which is
 nothing for a scalar.
 
@@ -75,11 +75,13 @@ variant's is 1.77 at n = 10⁵ and 2.12 at n = 4·10⁵). `put`,
 `write` and `writeU64` are inlined, `read` and `readU64` are not, and the four at a word address
 follow them: `writeAt` and `writeAtU64` inlined, `readAt` and `readAtU64` not.
 
-Inlining the write side saved 2.5% of the instructions of `gen` when it was measured, for 4%
-more object code: a write that lands inside the array becomes a bounds compare and a store at the
-call site, and `putGrow`, which is `@[noinline]`, stays one call away. A write takes its memory
-owned, so inlining it hands the caller no reference it did not already have, and every `lincheck`
-ratio stays at 2.0.
+The ring initializes eleven words per node in the plain store. The node has a header and two
+fields, and each of its two edges has a header and three fields. After the initial gap for slot
+zero in each field array, these writes append. Testing `i = size` first saves the bounds test and
+the call to `putGrow` on each append. At n = 10⁶ this saves 96 million user instructions on
+`b-gen` and 114 million on `b-own-gen` relative to 9f16f40. Reusing a slot costs an extra equality
+test on a `Nat` write. Word-addressed updates through `putAt`, including the two updates to the
+node's list head, still check the bounds first and go straight to `uset`.
 
 ## The array under a memory
 

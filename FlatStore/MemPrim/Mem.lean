@@ -42,21 +42,20 @@ theorem getD_grow (a : Array Nat) (n j : Nat) : (grow a n).getD j 0 = a.getD j 0
       simp
     · rfl
 
-/-- Pad a gap before writing. Keeping this out of line lets the common append in `putGrow`
-tail-call `Array.push` without saving registers for the padding loop. -/
+/-- Keep the padding loop out of the sequential write path. -/
 @[noinline] private def putGap (a : Array Nat) (i v : Nat) : Array Nat :=
   (grow a (i + 1 - a.size)).setIfInBounds i v
 
-/-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. This is the **growth
-path**: every word of a slot that has not been used before is written here, so a store that only
-allocates takes it for all of its allocation; a write to a slot that is being reused does not. -/
+/-- The growth case of `put`, used in its proof when `a.size ≤ i`. -/
 @[noinline] def putGrow (a : Array Nat) (i v : Nat) : Array Nat :=
   if i = a.size then a.push v else putGap a i v
 
-/-- `a` with `v` at index `i`, grown with zeros to reach it if it does not. The address that is
-already in the array, which is nearly every write, is a bounds check and a store in place. -/
+/-- Write `v` at `i`, padding any gap with zeros. A fresh slot usually writes consecutive
+words, so test for append first. Each such word takes one comparison and a push. Updates
+through `putAt` still go straight to `uset` when the address is in bounds. -/
 @[inline] def put (a : Array Nat) (i v : Nat) : Array Nat :=
-  if h : i < a.size then a.set i v h else putGrow a i v
+  if i = a.size then a.push v
+  else if h : i < a.size then a.set i v h else putGap a i v
 
 theorem getD_putGrow (a : Array Nat) (i v j : Nat) :
     (putGrow a i v).getD j 0 = if j = i then v else a.getD j 0 := by
@@ -75,11 +74,11 @@ theorem getD_putGrow (a : Array Nat) (i v j : Nat) :
 
 theorem getD_put (a : Array Nat) (i v j : Nat) :
     (put a i v).getD j 0 = if j = i then v else a.getD j 0 := by
-  unfold put
-  split
-  · simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set, eq_comm (a := i)]
+  by_cases h : i < a.size
+  · rw [put, ite_eq_right (Nat.ne_of_lt h), dite_eq_left h]
+    simp only [Array.getD_eq_getD_getElem?, Array.getElem?_set, eq_comm (a := i)]
     split <;> rfl
-  · exact getD_putGrow a i v j
+  · simpa only [put, dite_eq_right h, putGrow] using getD_putGrow a i v j
 
 /-- Two arrays are the same memory when every address reads the same. -/
 instance setoid : Setoid (Array Nat) where
@@ -134,7 +133,7 @@ theorem putAt_eq_put (arr : Array Nat) (a : USize) (v : Nat) :
   split
   · rename_i h
     rw [Array.uset_eq_set]
-    simp [lt_size_of_lt_usize h]
+    simp [lt_size_of_lt_usize h, Nat.ne_of_lt (lt_size_of_lt_usize h)]
   · rfl
 
 end Mem
@@ -158,8 +157,8 @@ something a memory can be asked about: `Array.emptyWithCapacity c` is `#[]`, wit
 `c` elements allocated, so the quotient takes the two to the same memory and every law of `empty`
 is a law of this one with no proof at all.
 
-What it buys is at run time. A write to an address the array does not reach takes the growth path
-(`putGrow`), which ends in `Array.push`, and a `push` past the capacity allocates a new block and
+What it buys is at run time. A write to an address the array does not reach takes one or more
+`Array.push` calls, and a `push` past the capacity allocates a new block and
 copies: filling a table of `n` slots from `empty` therefore copies the whole memory about `log₂ n`
 times. Given the capacity up front, those pushes write into the block that is already there.
 -/
@@ -171,9 +170,8 @@ instance : Inhabited Mem := ⟨empty⟩
 def read (m : @& Mem) (i : Nat) : Nat :=
   Quotient.lift (fun a => a.getD i 0) (fun _ _ h => getD_of_equiv h i) m
 
-/-- The memory with `v` at address `i`. Inlined: the address that is already in the array, which
-is nearly every write, becomes a bounds compare and a store where the write is made, and the
-growth path stays one call to `putGrow`. -/
+/-- The memory with `v` at address `i`. Inline the append and overwrite cases of `put`,
+leaving only gap padding out of line. -/
 @[inline] def write (m : Mem) (i v : Nat) : Mem :=
   Quotient.lift (fun a => Quotient.mk _ (put a i v))
     (fun _ _ h => Quotient.sound fun j => by
