@@ -636,17 +636,17 @@ and how to reproduce them: [`benchmarks.md`](benchmarks.md).
 | n = 10⁶, FlatStore = 100% | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | **eight phases** |
 |---|---|---|---|---|---|---|---|---|---|
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| Build your own | 77% | 68% | 271% | 105% | 112% | 89% | 88% | 132% | **96%** |
-| `Std.HashMap` | 89% | 235% | 586% | 163% | 85% | 191% | 319% | 8130% | **228%** |
-| *tombstones, flat: does not reclaim, not compared* | *38%* | *80%* | *125%* | *86%* | *21%* | *64%* | *63%* | *200%* | *70%* |
+| Build your own | 74% | 66% | 176% | 109% | 105% | 75% | 96% | 134% | **90%** |
+| `Std.HashMap` | 86% | 230% | 381% | 160% | 77% | 203% | 315% | 8899% | **229%** |
+| *tombstones, flat: does not reclaim, not compared* | *37%* | *71%* | *80%* | *84%* | *19%* | *49%* | *63%* | *205%* | *61%* |
 
 | eight phases, FlatStore = 100% | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| Build your own | 87% | 96% | 91% |
-| `Std.HashMap` | 169% | 228% | 215% |
+| Build your own | 90% | 90% | 87% |
+| `Std.HashMap` | 195% | 229% | 218% |
 
 - **Build your own**, the same structure written by hand in the best layout we know, with no
-  theorems, **is faster: 96%, and 87% when small.** The aim is to be level with this row.
+  theorems, **is faster: 90%, and 87–90% at the other sizes.** The aim is to be level with this row.
 - **`Std.HashMap` takes more than twice FlatStore's time.** It is faster only to insert.
 - **`fill` is the one phase where FlatStore is behind both**, with every row's room reserved.
 

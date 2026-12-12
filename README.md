@@ -24,8 +24,8 @@ On this memory FlatStore implements:
   | ring (frees nothing): `Array` + index, `for` loops | 92% |
   | ring: `Array` + index, loops by hand | 62% |
   | ring: `Std.HashMap` | 144% |
-  | churn (deletes, reuses, reads stale handles): Build your own | 96% |
-  | churn: `Std.HashMap` | 228% |
+  | churn (deletes, reuses, reads stale handles): Build your own | 90% |
+  | churn: `Std.HashMap` | 229% |
 
   Build your own is the same structure written by hand in the best layout we know, with no
   theorems; the aim is to be level with it. Neither `Array` row can free an object. Every phase

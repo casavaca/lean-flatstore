@@ -41,9 +41,9 @@ to use.** One that does not is doing less work; its row is shown and not compare
 | n = 10⁶, FlatStore = 100% | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | **eight phases** |
 |---|---|---|---|---|---|---|---|---|---|
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| Build your own | 77% | 68% | 271% | 105% | 112% | 89% | 88% | 132% | **96%** |
-| `Std.HashMap` | 89% | 235% | 586% | 163% | 85% | 191% | 319% | 8130% | **228%** |
-| *tombstones, flat: does not reclaim, not compared* | *38%* | *80%* | *125%* | *86%* | *21%* | *64%* | *63%* | *200%* | *70%* |
+| Build your own | 74% | 66% | 176% | 109% | 105% | 75% | 96% | 134% | **90%** |
+| `Std.HashMap` | 86% | 230% | 381% | 160% | 77% | 203% | 315% | 8899% | **229%** |
+| *tombstones, flat: does not reclaim, not compared* | *37%* | *71%* | *80%* | *84%* | *19%* | *49%* | *63%* | *205%* | *61%* |
 
 Every cell has the benchmark's own driver, its random numbers and handle table, taken off.
 **Build your own** is the same structure written by hand, in the best layout we know, with no
@@ -51,15 +51,15 @@ theorems.
 
 | eight phases, FlatStore = 100% | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| Build your own | 87% | 96% | 91% |
-| `Std.HashMap` | 169% | 228% | 215% |
+| Build your own | 90% | 90% | 87% |
+| `Std.HashMap` | 195% | 229% | 218% |
 
-- **Build your own is faster: 96% of FlatStore's time, and 87% when the structure is small.** It
+- **Build your own is faster: 90% of FlatStore's time, and 87–90% at the other two sizes.** It
   fills in three quarters of the time and reads in two thirds. FlatStore deletes faster: Build
-  your own takes 271% there. The aim is for FlatStore to be level with this row.
+  your own takes 176% there. The aim is for FlatStore to be level with this row.
 - **`Std.HashMap` takes more than twice FlatStore's time**, and more in every phase that reads or
-  deletes. It inserts faster, 89% in `fill` and 85% in `refill`.
-- **`fill` is the one phase where FlatStore is behind both**, 77% and 89%. Every row is given
+  deletes. It inserts faster, 86% in `fill` and 77% in `refill`.
+- **`fill` is the one phase where FlatStore is behind both**, 74% and 86%. Every row is given
   its room before the phase starts, FlatStore through `withCapacity`, so no row there is on the
   **growth path**.
 
@@ -127,11 +127,11 @@ The churn at n = 10⁶, ms, before the driver is taken off:
 
 | n = 10⁶, ms | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | eight phases |
 |---|---|---|---|---|---|---|---|---|---|
-| FlatStore | 38.7 | 120.4 | 26.2 | 111.9 | 38.7 | 254.2 | 57.7 | 2.7 | 650.5 |
-| Build your own | 33.0 | 87.4 | 61.1 | 116.8 | 42.8 | 230.6 | 52.7 | 3.2 | 627.5 |
-| `Std.HashMap` | 35.9 | 259.5 | 125.1 | 170.2 | 33.6 | 451.1 | 153.8 | 111.5 | 1340.7 |
-| tombstones, flat | 23.5 | 99.5 | 31.2 | 99.3 | 11.8 | 177.1 | 41.3 | 4.1 | 487.8 |
-| driver alone | 14.1 | 17.1 | 5.9 | 18.8 | 4.8 | 37.4 | 13.8 | 1.4 | 113.1 |
+| FlatStore | 39.2 | 134.3 | 41.8 | 125.0 | 43.2 | 212.4 | 62.5 | 2.7 | 661.1 |
+| Build your own | 32.8 | 95.9 | 69.0 | 134.8 | 45.2 | 166.1 | 60.8 | 3.2 | 607.7 |
+| `Std.HashMap` | 35.8 | 282.9 | 142.1 | 187.9 | 34.3 | 404.8 | 166.5 | 118.4 | 1372.7 |
+| tombstones, flat | 23.5 | 101.7 | 34.7 | 108.4 | 12.2 | 116.9 | 44.6 | 4.1 | 446.1 |
+| driver alone | 14.4 | 20.1 | 6.1 | 21.0 | 4.8 | 26.1 | 14.0 | 1.4 | 107.9 |
 
 FlatStore's `drop` is 1.4 ms with the driver off, which is why the hash map's 110 ms is 8130%.
 
@@ -145,10 +145,10 @@ checksum.
 
 | writing | variant | allocates on a delete or a reuse | eight phases, FlatStore = 100% |
 |---|---|---|---|
-| a record per slot, updated with `Array.modify` | `churn-arena-rec` | once each | 187% |
-| four parallel arrays | `churn-arena` | no | 115% |
-| generations in one array, key and value interleaved in another | `churn-arena2l` | no | 101% |
-| generation, key and value in one array | `churn-arena1l` | no | 96% |
+| a record per slot, updated with `Array.modify` | `churn-arena-rec` | once each | 189% |
+| four parallel arrays | `churn-arena` | no | 110% |
+| generations in one array, key and value interleaved in another | `churn-arena2l` | no | 97% |
+| generation, key and value in one array | `churn-arena1l` | no | 93% |
 
 The first is the writing that comes to mind, `slots.modify i fun s => { s with … }`. It reads as
 an update in place, and it allocates a record on every delete and every reuse. Nothing in its
@@ -159,10 +159,10 @@ counted with `scripts/alloc-count.sh` at n = 10⁵, good to ±4.
 
 | over the driver | `fill`, 10⁵ inserts | `delete`, 5·10⁴ | `stale`, 10⁵ probes | `refill`, 5·10⁴ inserts |
 |---|---|---|---|---|
-| FlatStore | 2 | 2 | 1 | 0 |
-| Build your own | 4 | 5 | 0 | 3 |
-| `Std.HashMap` | 200,002 | 2 | 50,000 | 100,001 |
-| tombstones, flat | 2 | 2 | 0 | 1 |
+| FlatStore | 0 | 1 | −1 | 1 |
+| Build your own | 5 | 3 | −1 | 4 |
+| `Std.HashMap` | 200,003 | −1 | 50,000 | 100,003 |
+| tombstones, flat | 1 | 1 | −1 | 2 |
 
 FlatStore, Build your own and the flat tombstones allocate nothing per operation. The hash map
 allocates two objects per insertion and one per probe that hits.

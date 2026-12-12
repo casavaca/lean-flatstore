@@ -91,27 +91,27 @@ The tuned tier:
 
 | phase | ops | `gen` | `hashmap-pack` | `arena` | `arena2l` | `arena1l` | `tomb-flat` |
 |---|---|---|---|---|---|---|---|
-| `fill` | 10⁵ insertions | 1 | 100,001 | 5 | 4 | 4 | 2 |
-| `read` | 10⁵ reads | 1 | 0 | 0 | 0 | 0 | 3 |
-| `delete` | 5·10⁴ deletions | 1 | 2 | 3 | 2 | 2 | 1 |
-| `stale` | 10⁵ probes, half live | −1 | 50,000 | −1 | 1 | 0 | −1 |
-| `refill` | 5·10⁴ reuse insertions | 2 | 50,002 | 7 | 4 | 6 | 4 |
-| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,089 | 169,305 | 50,088 | 50,072 | 50,071 | 50,036 |
-| `scan` | 10⁵ reads | 1 | 1 | 0 | 1 | 0 | 3 |
-| `drop` | | −1 | 0 | −1 | −1 | −1 | 0 |
+| `fill` | 10⁵ insertions | 0 | 100,002 | 5 | 5 | 5 | 1 |
+| `read` | 10⁵ reads | 1 | 2 | 1 | 0 | 0 | 3 |
+| `delete` | 5·10⁴ deletions | 1 | −1 | 3 | 3 | 3 | 1 |
+| `stale` | 10⁵ probes, half live | −1 | 1 | −1 | 0 | −1 | −1 |
+| `refill` | 5·10⁴ reuse insertions | 1 | 50,001 | 6 | 3 | 4 | 2 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 52 | 50,053 | 104 | 87 | 87 | 54 |
+| `scan` | 10⁵ reads | 2 | 2 | 1 | 2 | 3 | 4 |
+| `drop` | | 0 | 1 | −1 | 0 | −2 | −2 |
 
 The naive tier, the same run:
 
 | phase | ops | `gen-naive` | `hashmap` | `arena-rec` | `tomb` |
 |---|---|---|---|---|---|
-| `fill` | 10⁵ insertions | 3 | 200,003 | 100,001 | 200,001 |
-| `read` | 10⁵ reads | −1 | −1 | 1 | 2 |
-| `delete` | 5·10⁴ deletions | 1 | 1 | 50,002 | 2 |
-| `stale` | 10⁵ probes, half live | 100,000 | 50,001 | −1 | 0 |
-| `refill` | 5·10⁴ reuse insertions | 3 | 100,003 | 50,003 | 100,001 |
-| `mixed` | 5·10⁴ each way, 10⁵ probes | 127,087 | 288,571 | 296,372 | 227,089 |
-| `scan` | 10⁵ reads | 1 | 1 | 1 | 2 |
-| `drop` | | −1 | −1 | 0 | 0 |
+| `fill` | 10⁵ insertions | 1 | 200,003 | 100,002 | 200,001 |
+| `read` | 10⁵ reads | 2 | 1 | 1 | 2 |
+| `delete` | 5·10⁴ deletions | 0 | −1 | 50,002 | 0 |
+| `stale` | 10⁵ probes, half live | 100,000 | 50,000 | 0 | 1 |
+| `refill` | 5·10⁴ reuse insertions | 0 | 100,003 | 50,002 | 100,000 |
+| `mixed` | 5·10⁴ each way, 10⁵ probes | 53 | 238,586 | 169,319 | 100,053 |
+| `scan` | 10⁵ reads | 2 | 3 | 2 | 4 |
+| `drop` | | −2 | −2 | −1 | −1 |
 
 Read every row but `mixed` as "per operation", and every cell as ±4 (`alloc-count.sh`'s header
 says why):
@@ -119,8 +119,9 @@ says why):
 * **two heap objects per hash-map insertion, one once the fields are packed.** `hashmap` pays
   200,003 in `fill` for 10⁵ inserts — the `Rec` and the bucket's list cell — and `hashmap-pack`
   pays 100,001, the list cell alone. That is the measurement that the packed `Nat` is a tagged
-  scalar and not a bignum here. The `Option` of `m[p]?` is unavoidable in both: `stale` probes 10⁵
-  handles of which half are live, and both pay almost exactly 50,000.
+  scalar and not a bignum here. `hashmap` builds an `Option` with `m[p]?` on every hit, and `stale`
+  probes 10⁵ handles of which half are live, so it pays almost exactly 50,000; `hashmap-pack`
+  asks `m.getD p 0` instead, since a live packed entry is never 0, and pays none.
 * **two heap objects per tombstone insertion, none when it is flat.** 200,001 in `fill` against
   `tomb-flat`'s 2; 100,001 in `refill` against 4.
 * **one heap object per `Array Slot` update.** `arena-rec`'s `delete` is 50,002 for 50,000
@@ -134,12 +135,13 @@ Two cells need a word. `gen-naive`'s `stale` is 100,000, one object per probe th
 `churn-gen`'s loop nor the driver's pays; callgrind attributes all three of its allocations a probe
 to the loop body itself, and nothing on a FlatStore read path can allocate — `alive` is a `Bool`
 and the getters return `UInt32` — so this is the loop's own accumulator boxing changing with the
-shape of the branch, a cost of that writing rather than of the API. And **`mixed` is not comparable
-across the columns**, because `churn-null`'s `mixed` body has no liveness branch and no `miss`
-accumulator, so each contestant's loop carries a different state and boxes a different number of
-`UInt64`s per round: `arena`'s residual is 50,088, one per probe pair and none per store operation,
-and `tomb-flat`'s 50,036 is the same thing. Compare `mixed` between two writings of the *same*
-contestant and not down the row.
+shape of the branch, a cost of that writing rather than of the API. And **`mixed`'s residuals** are what each writing's own
+store operations allocate: every `for` loop of the phase was written as a tail recursion, so the
+`UInt64`s that a `for` boxes on every iteration (the accumulators, the generator state, the
+position) are parameters in every contestant and in `churn-null`, and the six flat contestants are
+down to 52–104 in the whole phase. What is left in the other four is the `Rec`, the `Option` and
+the bucket cell their API builds: 50,053 for `hashmap-pack` (one cell per fresh insertion),
+238,586 for `hashmap`, 169,319 for `arena-rec`, 100,053 for `tomb`.
 
 Growing an array does not appear in those tables: a block that large comes from `mi_malloc` and not
 from the small-object allocator. Counted there, over `churn-null`, at n = 10⁵, the `fill` of
@@ -298,6 +300,34 @@ structure St where
 
 def St.init : St := ⟨Flat.Store.empty, #[], #[], #[], seed, 0, 0, 0, 0⟩
 
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the four `UInt64`s it
+carries are parameters and stay unboxed from one probe pair to the next. -/
+def probeLoop (n : Nat) (live hs0 : Array Flat.EntPtr) :
+    Nat → Flat.Store → UInt64 → UInt64 → UInt64 → UInt64 →
+      Flat.Store × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, s, r, acc, miss, pos => (s, r, acc, miss, pos)
+  | k + 1, s, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let pos := pos + 1
+    let (s, acc, miss) :=
+      if h : Flat.ent.alive s p then
+        let k := Flat.ent.keyU s p h
+        let v := Flat.ent.valueU s p h
+        (Flat.ent.setValueU s p (v + 1) h, acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (s, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let pos := pos + 1
+    let (s, acc, miss) :=
+      if h : Flat.ent.alive s q then
+        let k := Flat.ent.keyU s q h
+        let v := Flat.ent.valueU s q h
+        (Flat.ent.setValueU s q (v + 1) h, acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (s, acc, miss + 1)
+    probeLoop n live hs0 k s r acc miss pos
+
+
 /-- Phase `ph` of the workload at size `n`, with `mkStore n` the store the `fill` writes into.
 
 The store is made in the `prep` phase, where the two handle tables are made, and `mkStore` is the
@@ -380,27 +410,8 @@ def phaseFrom (mkStore : Nat → Flat.Store) (n ph : Nat) (st : St) : St :=
           let a := Flat.ent.new s key (mkVal r)
           s := a.store
           live := live.push a.ptr
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          pos := pos + 1
-          if h : Flat.ent.alive s p then
-            let k := Flat.ent.keyU s p h
-            let v := Flat.ent.valueU s p h
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            s := Flat.ent.setValueU s p (v + 1) h
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          if h : Flat.ent.alive s q then
-            let k := Flat.ent.keyU s q h
-            let v := Flat.ent.valueU s q h
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            s := Flat.ent.setValueU s q (v + 1) h
-          else
-            miss := miss + 1
+        let (s', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) s r acc miss pos
+        s := s'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -464,6 +475,34 @@ structure St where
   key : UInt32
 
 def St.init : St := ⟨Flat.Store.empty, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Flat.EntPtr) :
+    Nat → Flat.Store → UInt64 → UInt64 → UInt64 → UInt64 →
+      Flat.Store × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, s, r, acc, miss, pos => (s, r, acc, miss, pos)
+  | k + 1, s, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let pos := pos + 1
+    let (s, acc, miss) :=
+      if Flat.ent.alive s p then
+        let k := Flat.ent.key s p
+        let v := Flat.ent.value s p
+        (Flat.ent.setValue s p (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (s, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let pos := pos + 1
+    let (s, acc, miss) :=
+      if Flat.ent.alive s q then
+        let k := Flat.ent.key s q
+        let v := Flat.ent.value s q
+        (Flat.ent.setValue s q (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (s, acc, miss + 1)
+    probeLoop n live hs0 k s r acc miss pos
+
 
 /-- The store is asked for room in `prep`, as `churn-gen`'s is: `withCapacity` is the API for it
 either way, and the naive-to-tuned span this contestant measures is the reads and the writes. -/
@@ -540,27 +579,8 @@ def phase (n ph : Nat) (st : St) : St :=
           let a := Flat.ent.new s key (mkVal r)
           s := a.store
           live := live.push a.ptr
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          pos := pos + 1
-          if Flat.ent.alive s p then
-            let k := Flat.ent.key s p
-            let v := Flat.ent.value s p
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            s := Flat.ent.setValue s p (v + 1)
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          if Flat.ent.alive s q then
-            let k := Flat.ent.key s q
-            let v := Flat.ent.value s q
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            s := Flat.ent.setValue s q (v + 1)
-          else
-            miss := miss + 1
+        let (s', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) s r acc miss pos
+        s := s'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨s, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -618,6 +638,34 @@ structure St where
   id : Nat
 
 def St.init : St := ⟨{}, #[], #[], #[], seed, 0, 0, 0, 0, 1⟩
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → Std.HashMap Nat Rec → UInt64 → UInt64 → UInt64 → UInt64 →
+      Std.HashMap Nat Rec × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, m, r, acc, miss, pos => (m, r, acc, miss, pos)
+  | k + 1, m, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let pos := pos + 1
+    let (m, acc, miss) :=
+      match m[p]? with
+      | some rc =>
+        let k := rc.key; let v := rc.value
+        (m.insert p ⟨k, v + 1⟩, acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      | none => (m, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let pos := pos + 1
+    let (m, acc, miss) :=
+      match m[q]? with
+      | some rc =>
+        let k := rc.key; let v := rc.value
+        (m.insert q ⟨k, v + 1⟩, acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      | none => (m, acc, miss + 1)
+    probeLoop n live hs0 k m r acc miss pos
+
 
 def phase (n ph : Nat) (st : St) : St :=
   match st with
@@ -689,23 +737,8 @@ def phase (n ph : Nat) (st : St) : St :=
           m := m.insert id ⟨key, mkVal r⟩
           live := live.push id
           id := id + 1
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          pos := pos + 1
-          match m[p]? with
-          | some rc =>
-            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
-            m := m.insert p ⟨rc.key, rc.value + 1⟩
-          | none => miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          match m[q]? with
-          | some rc =>
-            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
-            m := m.insert q ⟨rc.key, rc.value + 1⟩
-          | none => miss := miss + 1
+        let (m', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) m r acc miss pos
+        m := m'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -725,8 +758,8 @@ end Hash
 The tuned tier of the hash-map column, and the flattest a `Std.HashMap` gets: `Std.HashMap Nat Nat`
 with the key in the high 32 bits of the stored number and the value in the low 32. A `Nat` that is
 a tagged scalar is not a heap object, so a live entry is the bucket's list cell and nothing else,
-where `churn-hashmap`'s is that cell *and* a `Rec`; and `m[p]?`'s `Option` on a hit stays, because
-it is the API's and not the value's.
+where `churn-hashmap`'s is that cell *and* a `Rec`. A probe is `m.getD p 0` and not `m[p]?`: the
+keys start at 1, so a live entry is never 0 and 0 can say "absent" without building an `Option`.
 
 **What it depends on.** A `Nat` is a tagged scalar exactly up to `LEAN_MAX_SMALL_NAT`, which is
 `SIZE_MAX >> 1` = `2 ^ 63 - 1` (`lean.h`), so `k * 2 ^ 32 + v` is unboxed exactly while
@@ -758,6 +791,34 @@ structure St where
   id : Nat
 
 def St.init : St := ⟨{}, #[], #[], #[], seed, 0, 0, 0, 0, 1⟩
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → Std.HashMap Nat Nat → UInt64 → UInt64 → UInt64 → UInt64 →
+      Std.HashMap Nat Nat × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, m, r, acc, miss, pos => (m, r, acc, miss, pos)
+  | k + 1, m, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let pos := pos + 1
+    let (m, acc, miss) :=
+      let x := m.getD p 0
+      if x != 0 then
+        let k := pkey x; let v := pval x
+        (m.insert p (pack k (v + 1)), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (m, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let pos := pos + 1
+    let (m, acc, miss) :=
+      let x := m.getD q 0
+      if x != 0 then
+        let k := pkey x; let v := pval x
+        (m.insert q (pack k (v + 1)), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (m, acc, miss + 1)
+    probeLoop n live hs0 k m r acc miss pos
+
 
 def phase (n ph : Nat) (st : St) : St :=
   match st with
@@ -799,9 +860,9 @@ def phase (n ph : Nat) (st : St) : St :=
       for j in [:n] do
         let p := hs0[perm[j]!]!
         pos := pos + 1
-        match m[p]? with
-        | some x => acc := acc + ((pval x).toUInt64 + 1) * pos + (pkey x).toUInt64
-        | none => miss := miss + 1
+        let x := m.getD p 0
+        if x != 0 then acc := acc + ((pval x).toUInt64 + 1) * pos + (pkey x).toUInt64
+        else miss := miss + 1
       return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
     | 6 => Id.run do
       let mut m := m; let mut live := live; let mut key := key; let mut id := id
@@ -829,25 +890,8 @@ def phase (n ph : Nat) (st : St) : St :=
           m := m.insert id (pack key (mkVal r))
           live := live.push id
           id := id + 1
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          pos := pos + 1
-          match m[p]? with
-          | some x =>
-            let k := pkey x; let v := pval x
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            m := m.insert p (pack k (v + 1))
-          | none => miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          match m[q]? with
-          | some x =>
-            let k := pkey x; let v := pval x
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            m := m.insert q (pack k (v + 1))
-          | none => miss := miss + 1
+        let (m', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) m r acc miss pos
+        m := m'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨m, hs0, live, perm, r, acc, miss, pos, key, id⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -988,6 +1032,36 @@ all three at the same index in three different arrays. -/
   let i := hSlot h
   if gens[i]! == hGen h then (keys[i]!, vals[i]!) else (0, 0)
 
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) (gens : Array Nat) (keys : Array UInt32) :
+    Nat → Array UInt32 → UInt64 → UInt64 → UInt64 → UInt64 →
+      Array UInt32 × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, vals, r, acc, miss, pos => (vals, r, acc, miss, pos)
+  | k + 1, vals, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let i := hSlot p
+    let pos := pos + 1
+    let (vals, acc, miss) :=
+      if gens[hSlot p]! == hGen p then
+        let v := vals[i]!
+        let k := keys[i]!
+        (vals.set! i (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (vals, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let i := hSlot q
+    let pos := pos + 1
+    let (vals, acc, miss) :=
+      if gens[hSlot q]! == hGen q then
+        let v := vals[i]!
+        let k := keys[i]!
+        (vals.set! i (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (vals, acc, miss + 1)
+    probeLoop n live hs0 gens keys k vals r acc miss pos
+
+
 def phase (n ph : Nat) (st : St) : St :=
   match st with
   | ⟨gens, links, keys, vals, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩ =>
@@ -1069,31 +1143,8 @@ def phase (n ph : Nat) (st : St) : St :=
           let (h, g2, l2, k2, v2, fh) := ins gens links keys vals freeHead key (mkVal r)
           gens := g2; links := l2; keys := k2; vals := v2; freeHead := fh
           live := live.push h
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          -- The write back is one `set!` into the array of values: a `UInt32` is a tagged scalar
-          -- in an `Array`, so there is nothing to allocate and nothing to free.
-          let i := hSlot p
-          let g := gens[i]!
-          pos := pos + 1
-          if g == hGen p then
-            let v := vals[i]!
-            acc := acc + (v.toUInt64 + 1) * pos + keys[i]!.toUInt64
-            vals := vals.set! i (v + 1)
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          let i := hSlot q
-          let g := gens[i]!
-          pos := pos + 1
-          if g == hGen q then
-            let v := vals[i]!
-            acc := acc + (v.toUInt64 + 1) * pos + keys[i]!.toUInt64
-            vals := vals.set! i (v + 1)
-          else
-            miss := miss + 1
+        let (vals', r', acc', miss', pos') := probeLoop n live hs0 gens keys (probePairs n) vals r acc miss pos
+        vals := vals'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨gens, links, keys, vals, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -1177,6 +1228,36 @@ compare. -/
   let sl := slots[hSlot h]!
   if sl.gen == hGen h then (sl.key, sl.value) else (0, 0)
 
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → Array Slot → UInt64 → UInt64 → UInt64 → UInt64 →
+      Array Slot × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, slots, r, acc, miss, pos => (slots, r, acc, miss, pos)
+  | k + 1, slots, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let i := hSlot p
+    let pos := pos + 1
+    let (slots, acc, miss) :=
+      if slots[hSlot p]!.gen == hGen p then
+        let sl := slots[i]!
+        let k := sl.key; let v := sl.value
+        (slots.modify i fun s => { s with value := v + 1 }, acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (slots, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let i := hSlot q
+    let pos := pos + 1
+    let (slots, acc, miss) :=
+      if slots[hSlot q]!.gen == hGen q then
+        let sl := slots[i]!
+        let k := sl.key; let v := sl.value
+        (slots.modify i fun s => { s with value := v + 1 }, acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (slots, acc, miss + 1)
+    probeLoop n live hs0 k slots r acc miss pos
+
+
 def phase (n ph : Nat) (st : St) : St :=
   match st with
   | ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩ =>
@@ -1253,33 +1334,8 @@ def phase (n ph : Nat) (st : St) : St :=
           let (h, sl, fh) := ins slots freeHead key (mkVal r)
           slots := sl; freeHead := fh
           live := live.push h
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          -- The scalars come out of the slot before `modify` is called, which was meant to leave
-          -- the record exclusive inside it. It does not: the count says this `mixed` is 296,372
-          -- allocations over the driver's against the four-array writing's 50,088, and the
-          -- section above is why reading the scalars out first cannot help.
-          let i := hSlot p
-          let sl := slots[i]!
-          let g := sl.gen; let k := sl.key; let v := sl.value
-          pos := pos + 1
-          if g == hGen p then
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            slots := slots.modify i fun s => { s with value := v + 1 }
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          let i := hSlot q
-          let sl := slots[i]!
-          let g := sl.gen; let k := sl.key; let v := sl.value
-          pos := pos + 1
-          if g == hGen q then
-            acc := acc + (v.toUInt64 + 1) * pos + k.toUInt64
-            slots := slots.modify i fun s => { s with value := v + 1 }
-          else
-            miss := miss + 1
+        let (slots', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) slots r acc miss pos
+        slots := slots'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨slots, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -1346,6 +1402,36 @@ structure St where
   key : UInt32
 
 def St.init : St := ⟨#[], #[], #[], 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) (gens : Array Nat) :
+    Nat → Array UInt32 → UInt64 → UInt64 → UInt64 → UInt64 →
+      Array UInt32 × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, kv, r, acc, miss, pos => (kv, r, acc, miss, pos)
+  | k + 1, kv, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let i := hSlot p
+    let pos := pos + 1
+    let (kv, acc, miss) :=
+      if gens[hSlot p]! == hGen p then
+        let v := kv[2 * i + 1]!
+        let k := kv[2 * i]!
+        (kv.set! (2 * i + 1) (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (kv, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let i := hSlot q
+    let pos := pos + 1
+    let (kv, acc, miss) :=
+      if gens[hSlot q]! == hGen q then
+        let v := kv[2 * i + 1]!
+        let k := kv[2 * i]!
+        (kv.set! (2 * i + 1) (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (kv, acc, miss + 1)
+    probeLoop n live hs0 gens k kv r acc miss pos
+
 
 def phase (n ph : Nat) (st : St) : St :=
   match st with
@@ -1476,29 +1562,8 @@ def phase (n ph : Nat) (st : St) : St :=
               kv := (kv.set! (2 * i) key).set! (2 * i + 1) v
               pure (hMake i g)
           live := live.push h
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          let i := hSlot p
-          let g := gens[i]!
-          pos := pos + 1
-          if g == hGen p then
-            let v := kv[2 * i + 1]!
-            acc := acc + (v.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
-            kv := kv.set! (2 * i + 1) (v + 1)
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          let i := hSlot q
-          let g := gens[i]!
-          pos := pos + 1
-          if g == hGen q then
-            let v := kv[2 * i + 1]!
-            acc := acc + (v.toUInt64 + 1) * pos + kv[2 * i]!.toUInt64
-            kv := kv.set! (2 * i + 1) (v + 1)
-          else
-            miss := miss + 1
+        let (kv', r', acc', miss', pos') := probeLoop n live hs0 gens (probePairs n) kv r acc miss pos
+        kv := kv'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨gens, links, kv, freeHead, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -1542,6 +1607,36 @@ def St.init : St := ⟨#[], #[], 0, 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
 /-- The handle, with the generation taken as a `UInt32`: it is a word of `w` here, not a `Nat`. -/
 @[inline] def hMk (i : Nat) (g : UInt32) : Nat := i * 4294967296 + g.toNat
 @[inline] def hG (h : Nat) : UInt32 := (h % 4294967296).toUInt32
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → Array UInt32 → UInt64 → UInt64 → UInt64 → UInt64 →
+      Array UInt32 × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, w, r, acc, miss, pos => (w, r, acc, miss, pos)
+  | k + 1, w, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let i := hSlot p
+    let pos := pos + 1
+    let (w, acc, miss) :=
+      if w[3 * hSlot p]! == hG p then
+        let v := w[3 * i + 2]!
+        let k := w[3 * i + 1]!
+        (w.set! (3 * i + 2) (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (w, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let i := hSlot q
+    let pos := pos + 1
+    let (w, acc, miss) :=
+      if w[3 * hSlot q]! == hG q then
+        let v := w[3 * i + 2]!
+        let k := w[3 * i + 1]!
+        (w.set! (3 * i + 2) (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (w, acc, miss + 1)
+    probeLoop n live hs0 k w r acc miss pos
+
 
 def phase (n ph : Nat) (st : St) : St :=
   match st with
@@ -1670,29 +1765,8 @@ def phase (n ph : Nat) (st : St) : St :=
               w := (w.set! (3 * i + 1) key).set! (3 * i + 2) v
               pure (hMk i g)
           live := live.push h
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          let i := hSlot p
-          let g := w[3 * i]!
-          pos := pos + 1
-          if g == hG p then
-            let v := w[3 * i + 2]!
-            acc := acc + (v.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
-            w := w.set! (3 * i + 2) (v + 1)
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          let i := hSlot q
-          let g := w[3 * i]!
-          pos := pos + 1
-          if g == hG q then
-            let v := w[3 * i + 2]!
-            acc := acc + (v.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
-            w := w.set! (3 * i + 2) (v + 1)
-          else
-            miss := miss + 1
+        let (w', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) w r acc miss pos
+        w := w'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨w, links, freeHead, slots, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut pos := pos
@@ -1764,6 +1838,30 @@ write backs. -/
     | some rc => some { rc with value := v + 1 }
     | none => none
 
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → Array (Option Rec) → UInt64 → UInt64 → UInt64 → UInt64 →
+      Array (Option Rec) × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, slots, r, acc, miss, pos => (slots, r, acc, miss, pos)
+  | k + 1, slots, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let pos := pos + 1
+    let (slots, acc, miss) :=
+      match slots[p]! with
+      | some rc => (bump slots p rc.value, acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64, miss)
+      | none => (slots, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let pos := pos + 1
+    let (slots, acc, miss) :=
+      match slots[q]! with
+      | some rc => (bump slots q rc.value, acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64, miss)
+      | none => (slots, acc, miss + 1)
+    probeLoop n live hs0 k slots r acc miss pos
+
+
 def phase (n ph : Nat) (st : St) : St :=
   match st with
   | ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩ =>
@@ -1831,23 +1929,8 @@ def phase (n ph : Nat) (st : St) : St :=
           r := step r
           live := live.push slots.size
           slots := slots.push (some ⟨key, mkVal r⟩)
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          pos := pos + 1
-          match slots[p]! with
-          | some rc =>
-            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
-            slots := bump slots p rc.value
-          | none => miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          match slots[q]! with
-          | some rc =>
-            acc := acc + (rc.value.toUInt64 + 1) * pos + rc.key.toUInt64
-            slots := bump slots q rc.value
-          | none => miss := miss + 1
+        let (slots', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) slots r acc miss pos
+        slots := slots'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨slots, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut miss := miss; let mut pos := pos
@@ -1902,6 +1985,36 @@ structure St where
   key : UInt32
 
 def St.init : St := ⟨#[], 0, #[], #[], #[], seed, 0, 0, 0, 0⟩
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → Array UInt32 → UInt64 → UInt64 → UInt64 → UInt64 →
+      Array UInt32 × UInt64 × UInt64 × UInt64 × UInt64
+  | 0, w, r, acc, miss, pos => (w, r, acc, miss, pos)
+  | k + 1, w, r, acc, miss, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let i := p
+    let pos := pos + 1
+    let (w, acc, miss) :=
+      if w[3 * p]! == 1 then
+        let v := w[3 * i + 2]!
+        let k := w[3 * i + 1]!
+        (w.set! (3 * i + 2) (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (w, acc, miss + 1)
+    let r := step r
+    let q := hs0[pick r n]!
+    let i := q
+    let pos := pos + 1
+    let (w, acc, miss) :=
+      if w[3 * q]! == 1 then
+        let v := w[3 * i + 2]!
+        let k := w[3 * i + 1]!
+        (w.set! (3 * i + 2) (v + 1), acc + (v.toUInt64 + 1) * pos + k.toUInt64, miss)
+      else (w, acc, miss + 1)
+    probeLoop n live hs0 k w r acc miss pos
+
 
 def phase (n ph : Nat) (st : St) : St :=
   match st with
@@ -1979,25 +2092,8 @@ def phase (n ph : Nat) (st : St) : St :=
           live := live.push cnt
           w := ((w.push 1).push key).push (mkVal r)
           cnt := cnt + 1
-        for _ in [:probePairs n] do
-          r := step r
-          let i := live[pick r live.size]!
-          pos := pos + 1
-          if w[3 * i]! == 1 then
-            let v := w[3 * i + 2]!
-            acc := acc + (v.toUInt64 + 1) * pos + w[3 * i + 1]!.toUInt64
-            w := w.set! (3 * i + 2) (v + 1)
-          else
-            miss := miss + 1
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          if w[3 * q]! == 1 then
-            let v := w[3 * q + 2]!
-            acc := acc + (v.toUInt64 + 1) * pos + w[3 * q + 1]!.toUInt64
-            w := w.set! (3 * q + 2) (v + 1)
-          else
-            miss := miss + 1
+        let (w', r', acc', miss', pos') := probeLoop n live hs0 (probePairs n) w r acc miss pos
+        w := w'; r := r'; acc := acc'; miss := miss'; pos := pos'
       return ⟨w, cnt, hs0, live, perm, r, acc, miss, pos, key⟩
     | 8 => Id.run do
       let mut acc := acc; let mut miss := miss; let mut pos := pos
@@ -2052,6 +2148,23 @@ structure St where
   id : Nat
 
 def St.init : St := ⟨#[], #[], #[], seed, 0, 0, 0, 1⟩
+
+/-- The `mixed` phase's probe-and-write loop as a tail recursion, so that the `UInt64`s it carries
+are parameters and stay unboxed from one probe pair to the next (a `for` boxes them). -/
+def probeLoop (n : Nat) (live hs0 : Array Nat) :
+    Nat → UInt64 → UInt64 → UInt64 → UInt64 × UInt64 × UInt64
+  | 0, r, acc, pos => (r, acc, pos)
+  | k + 1, r, acc, pos =>
+    let r := step r
+    let p := live[pick r live.size]!
+    let pos := pos + 1
+    let acc := acc + (pos + 1) * pos + p.toUInt64
+    let r := step r
+    let q := hs0[pick r n]!
+    let pos := pos + 1
+    let acc := acc + (pos + 1) * pos + q.toUInt64
+    probeLoop n live hs0 k r acc pos
+
 
 def phase (n ph : Nat) (st : St) : St :=
   match st with
@@ -2113,15 +2226,8 @@ def phase (n ph : Nat) (st : St) : St :=
           r := step r
           live := live.push id
           id := id + 1
-        for _ in [:probePairs n] do
-          r := step r
-          let p := live[pick r live.size]!
-          pos := pos + 1
-          acc := acc + (pos + 1) * pos + p.toUInt64
-          r := step r
-          let q := hs0[pick r n]!
-          pos := pos + 1
-          acc := acc + (pos + 1) * pos + q.toUInt64
+        let (r', acc', pos') := probeLoop n live hs0 (probePairs n) r acc pos
+        r := r'; acc := acc'; pos := pos'
       return ⟨hs0, live, perm, r, acc, miss, pos, id⟩
     | 8 => Id.run do
       let mut acc := acc; let mut miss := miss; let mut pos := pos
