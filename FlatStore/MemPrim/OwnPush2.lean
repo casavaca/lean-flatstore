@@ -208,6 +208,39 @@ theorem alloc_slot_dead' {st : Store K} (hw : Wf st) (k : K) (init : (f : Field 
   simp only [slotOf_mkRaw _ (show claimGen (st.tab (cls k)) ≤ maxGen by unfold claimGen; omega)]
   exact hd
 
+/-- `allocTabW` and `allocTab` both come from the one `claim` call on the same table, and differ
+in nothing but the field memory it hands back. -/
+theorem hdr_allocTabW_eq_allocTab (t : Table) (k : K) (wr : Mem → Nat → Mem)
+    (init : (f : Field k) → Ty f) :
+    (allocTabW t k wr).hdr = (allocTab t k init).hdr := by
+  unfold allocTabW allocTab
+  obtain ⟨r, s, tab⟩ := claim t (kindIdx k)
+  cases tab
+  rfl
+
+/-- The pointer, and every other pointer's liveness, that `allocW` leaves is what `alloc` leaves:
+the pointer and `alive` read the header and nothing else, and the header is the one `claim`
+writes, the same for `allocW` as for `alloc`. -/
+theorem allocW_eq_alloc_alive {st : Store K} (k : K) (wr : Mem → Nat → Mem)
+    (init : (f : Field k) → Ty f) :
+    (st.allocW k wr).1 = (st.alloc k init).1 ∧
+      ∀ {k' : K} (q : Ptr k'), (st.allocW k wr).2.alive q = (st.alloc k init).2.alive q := by
+  rw [allocW_eq', alloc_eq]
+  refine ⟨rfl, fun {k'} q => ?_⟩
+  unfold Store.alive
+  rw [aliveRaw_eq, aliveRaw_eq]
+  show
+    (((⟨st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (cls k).isLt⟩ : Store K).tab
+          (cls k')).hdr.read (slotOf q.raw) == mkHdr (kindIdx k') (genOf q.raw)) =
+      (((⟨st.tabs.set (cls k).val (allocTab (st.tab (cls k)) k init) (cls k).isLt⟩ :
+            Store K).tab (cls k')).hdr.read (slotOf q.raw) == mkHdr (kindIdx k') (genOf q.raw))
+  simp only [Store.tab]
+  by_cases hc : cls k' = cls k
+  · rw [hc, Vector.getElem_set_self, Vector.getElem_set_self,
+      hdr_allocTabW_eq_allocTab (init := init)]
+  · rw [Vector.getElem_set_ne (cls k).isLt (cls k').isLt (fun e => hc (Fin.ext e.symm)),
+      Vector.getElem_set_ne (cls k).isLt (cls k').isLt (fun e => hc (Fin.ext e.symm))]
+
 /-- A live object is not the one a claim of another kind is about to hand out. -/
 theorem ne_alloc_of_alive' {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
     {k' : K} (y : Ptr k') (hy : st.alive y = true) :
@@ -219,20 +252,30 @@ theorem ne_alloc_of_alive' {st : Store K} (hw : Wf st) (k : K) (init : (f : Fiel
     contradiction
   · exact Or.inl fun e => hc (by rw [← kindIdx_inj e])
 
-/-- `ne_alloc_of_alive'` for a run of writes. -/
+/-- `ne_alloc_of_alive'` for a run of writes, whatever it writes: `allocW_eq_alloc_alive` moves it
+to `alloc`, with a dummy field assignment that is never read. -/
 theorem ne_allocW_of_alive' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
-    (hwr : WritesFields k wr) {k' : K} (y : Ptr k') (hy : st.alive y = true) :
+    {k' : K} (y : Ptr k') (hy : st.alive y = true) :
     kindIdx k' ≠ kindIdx k ∨ y.raw ≠ (st.allocW k wr).1.raw := by
-  obtain ⟨init, hi⟩ := hwr
-  rw [Store.allocW_eq st k init wr hi]
-  exact ne_alloc_of_alive' hw k init y hy
+  rw [(allocW_eq_alloc_alive k wr fun f => dflt f).1]
+  exact ne_alloc_of_alive' hw k _ y hy
 
 /-- The object an allocation hands out is alive after it, whatever the run of writes writes. -/
-theorem alive_allocW_self' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
-    (hwr : WritesFields k wr) : (st.allocW k wr).2.alive (st.allocW k wr).1 := by
-  obtain ⟨init, hi⟩ := hwr
-  rw [Store.allocW_eq st k init wr hi]
-  exact (alloc_fresh hw k init).1
+theorem alive_allocW_self' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem) :
+    (st.allocW k wr).2.alive (st.allocW k wr).1 := by
+  obtain ⟨hp, ha⟩ := allocW_eq_alloc_alive k wr fun f => dflt f
+  rw [hp, ha]
+  exact (alloc_fresh hw k _).1
+
+/-- An allocation leaves every other pointer's liveness alone, whatever the run of writes
+writes. -/
+theorem alive_allocW_other' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    {k' : K} (q : Ptr k') (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (st.allocW k wr).1.raw) :
+    (st.allocW k wr).2.alive q = st.alive q := by
+  obtain ⟨hp, ha⟩ := allocW_eq_alloc_alive k wr fun f => dflt f
+  rw [ha]
+  rw [hp] at hne
+  exact alive_alloc_other hw k _ q hne
 
 /-- Writing an own word changes no header, so it keeps the invariant: `Wf` is only about the
 header and the free list of each class, and `setOwnW` never touches either. -/
@@ -248,6 +291,41 @@ theorem wf_setOwnW {u : OwnStore K} (hw : Wf u.s) {k : K} (x : Ptr k) (o : Own k
     exact tabWf_fld (hw.tabs _) _
   · rw [tab_modifyTab_other _ _ _ (fun e => hc e.symm)]
     exact hw.tabs c
+
+/-- `modifyPar` never touches `.s`, so it never touches an own word. -/
+@[simp] theorem ownW_modifyPar (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem) {k : K}
+    (x : Ptr k) (o : Own k) : (u.modifyPar c g).ownW x o = u.ownW x o := by
+  simp only [OwnStore.ownW_eq]
+  rw [OwnStore.modifyPar_eq]
+
+@[simp] theorem ownWN_modifyPar (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem) {k : K}
+    (x : Ptr k) (o : Own k) : (u.modifyPar c g).ownWN x o = u.ownWN x o := by
+  rw [OwnStore.ownWN_eq, OwnStore.ownWN_eq, ownW_modifyPar]
+
+@[simp] theorem ownWN_setPar (u : OwnStore K) (k'' : K) (w v : Nat) {k : K}
+    (x : Ptr k) (o : Own k) : (u.setPar k'' w v).ownWN x o = u.ownWN x o := by
+  rw [OwnStore.ownWN_eq, OwnStore.ownWN_eq, OwnStore.ownW_setPar]
+
+@[simp] theorem ownWN_setOwnW_self (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    (u.setOwnW x o v).ownWN x o = v := by
+  rw [OwnStore.ownWN_eq, OwnStore.ownW_setOwnW_self]
+
+/-- A back-pointer write never touches `.s`, so it commutes with any allocation. -/
+theorem setPar_allocW_comm (u : OwnStore K) (k'' : K) (w v : Nat) (k : K)
+    (wr : Mem → Nat → Mem) :
+    (u.setPar k'' w v).allocW k wr = ((u.allocW k wr).1, (u.allocW k wr).2.setPar k'' w v) := by
+  obtain ⟨s, pars⟩ := u
+  rfl
+
+/-- A pass over one class's back-pointer memory never touches `.s`, so it commutes with any
+allocation. -/
+theorem modifyPar_allocW_comm (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem) (k : K)
+    (wr : Mem → Nat → Mem) :
+    (u.modifyPar c g).allocW k wr = ((u.allocW k wr).1, (u.allocW k wr).2.modifyPar c g) := by
+  obtain ⟨s, pars⟩ := u
+  simp only [OwnStore.modifyPar_eq]
+  rfl
+
 
 /-- `pushOwn2CW` with the emptying of the own fields written out: both allocations become plain
 `allocLinkW`, so only `wr1` and `wr2` are left. -/
@@ -265,6 +343,78 @@ theorem pushOwn2CW_eq_allocLinkW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k
             OwnStore.writeParG m p1.raw (OwnStore.ownerCodeG p2 o')) := by
   unfold OwnStore.pushOwn2CW
   simp only [OwnStore.allocLinkCW_eq _ _ _ _ _ _ hc]
+
+/-- `pushOwnW`, with the allocation `allocLinkW_eq` already bridges to a plain `allocW`, and `put`
+unfolded to its two writes: the explicit normal form the proof below rewrites both sides to. -/
+theorem pushOwnW_explicit {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (wr : Mem → Nat → Mem) :
+    u.pushOwnW n o o' wr =
+      let w := u.ownWN n o
+      let A := u.allocW (target o) wr
+      (A.1,
+        (((A.2.setOwnW A.1 o' w).setOwnW n o A.1.raw).setPar (target o) A.1.raw
+            (OwnStore.ownerCodeG n o)).modifyPar (cls (target o')) fun m =>
+          if w == 0 then m else OwnStore.writeParG m w (OwnStore.ownerCodeG A.1 o')) := by
+  unfold OwnStore.pushOwnW OwnStore.put
+  simp only [OwnStore.allocLinkW_eq u hw]
+
+theorem pushOwnCW_pushOwnCW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hwr1 : WritesFields (target o) wr1) (hwr2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.s.alive n) :
+    u.pushOwn2CW n o o' wr1 wr2 cl =
+      (u.pushOwnCW n o o' wr1 cl).2.pushOwnCW n o o' wr2 cl := by
+  rw [pushOwn2CW_eq_allocLinkW u n o o' wr1 wr2 cl hc,
+    OwnStore.pushOwnCW_eq u n o o' wr1 cl hc,
+    OwnStore.pushOwnCW_eq (u.pushOwnW n o o' wr1).2 n o o' wr2 cl hc,
+    pushOwnW_explicit hw n o o' wr1]
+  have hw1 : Wf (((((u.allocW (target o) wr1).2.setOwnW (u.allocW (target o) wr1).1 o'
+          (u.ownWN n o)).setOwnW n o (u.allocW (target o) wr1).1.raw).setPar (target o)
+        (u.allocW (target o) wr1).1.raw (OwnStore.ownerCodeG n o)).modifyPar (cls (target o'))
+      fun m => if u.ownWN n o == 0 then m
+        else OwnStore.writeParG m (u.ownWN n o)
+          (OwnStore.ownerCodeG (u.allocW (target o) wr1).1 o')).s := by
+    rw [OwnStore.modifyPar_eq]
+    exact wf_setOwnW
+      (wf_setOwnW (u := (u.allocW (target o) wr1).2)
+        (wf_allocW_any hw (target o)
+          (fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o))))
+        (u.allocW (target o) wr1).1 o' (u.ownWN n o))
+      n o (u.allocW (target o) wr1).1.raw
+  rw [pushOwnW_explicit hw1 n o o' wr2]
+  simp only [OwnStore.allocLinkW_eq u hw]
+  generalize hw0_def : u.ownWN n o = w0
+  generalize hp1_def : (u.allocW (target o) wr1).1 = p1
+  generalize hs1_def : (u.allocW (target o) wr1).2 = s1
+  have hw_s1 : Wf s1.s := by
+    rw [← hs1_def]
+    exact wf_allocW_any hw (target o)
+      (fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o)))
+  have hp1_alive : s1.s.alive p1 := by
+    rw [← hs1_def, ← hp1_def]
+    exact alive_allocW_self' hw (target o)
+      (fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o)))
+  have hne_n_p1 : kindIdx k ≠ kindIdx (target o) ∨ n.raw ≠ p1.raw := by
+    rw [← hp1_def]
+    exact ne_allocW_of_alive' hw (target o)
+      (fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o))) n hn
+  have hn_s1 : s1.s.alive n := by
+    rw [← hs1_def]
+    show (u.s.allocW (target o)
+        (fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o)))).2.alive n = true
+    rw [alive_allocW_other' hw (target o)
+      (fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o))) n
+      (hp1_def ▸ hne_n_p1)]
+    exact hn
+  have hn_s1' : (s1.setOwnW p1 o' w0).s.alive n := by
+    rw [OwnStore.alive_setOwnW]; exact hn_s1
+  rw [OwnStore.allocLinkW_eq (s1.setOwnW p1 o' w0) (wf_setOwnW hw_s1 p1 o' w0) (target o) o'
+    p1.raw wr2,
+    modifyPar_allocW_comm _ _ _ (target o) wr2,
+    setPar_allocW_comm _ _ _ _ (target o) wr2,
+    setOwnW_allocW_comm (wf_setOwnW hw_s1 p1 o' w0) n o p1.raw hn_s1' (target o) wr2 hwr2,
+    setOwnW_allocW_comm hw_s1 p1 o' w0 hp1_alive (target o) wr2 hwr2]
+  sorry
 
 end MemPrim
 end FlatStore
