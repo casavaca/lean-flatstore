@@ -751,6 +751,21 @@ def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store :=
   buildOwnGenFrom (OwnGraph.Store.withCapacity (node := n) (edge := 2 * n)) n
 
 open Macro in
+/-- ESTIMATE (unproven fused push): two pushes on `a` in one pass. -/
+def buildOwnGen2 (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
+  let mut s := OwnGraph.Store.withCapacity (node := n) (edge := 2 * n)
+  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
+  for i in [:n] do
+    let r := OwnGraph.node.new s i.toUInt32
+    s := r.store
+    ns := ns.push r.ptr
+  for i in [:n] do
+    let a := ns[i]!
+    if h : OwnGraph.node.alive s a then
+      s := (OwnGraph.node.push2FirstEdge s a a ns[(i + 1) % n]! a ns[(i + n / 2) % n]! h).store
+  return (ns, s)
+
+open Macro in
 /-- The owning store's memories doubling as they fill, which is what `own-gen-grow` prices. -/
 def buildOwnGenGrow (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store :=
   buildOwnGenFrom OwnGraph.Store.empty n

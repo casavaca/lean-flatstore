@@ -422,6 +422,20 @@ the bridge, and no law below is stated about this form. -/
     (p, u2.modifyPar (cls (target o')) fun m =>
       if w == 0 then m else writeParG m w (ownerCodeG p o'))
 
+/-- Two pushes onto the same list in one pass (UNPROVEN estimate): the intermediate head is neither
+written to `n` nor read back, and the back-pointer of the first object is written once. -/
+@[inline] def pushOwn2CW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (wr1 wr2 cl : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
+  let w := u.ownWN n o
+  match u.allocLinkCW (target o) o' w wr1 cl with
+  | (p1, u1) =>
+    match u1.allocLinkCW (target o) o' p1.raw wr2 cl with
+    | (p2, u2) =>
+      let u3 := u2.put n o p2
+      (p2, u3.modifyPar (cls (target o')) fun m =>
+        let m := if w == 0 then m else writeParG m w (ownerCodeG p1 o')
+        writeParG m p1.raw (ownerCodeG p2 o'))
+
 theorem pushOwnCW_eq (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
     (wr cl : Mem → Nat → Mem) (hc : ClearsOwns (target o) cl) :
     u.pushOwnCW n o o' wr cl = u.pushOwnW n o o' wr := by
@@ -3622,6 +3636,13 @@ per node against the plain store's 393.
     rw [OwnStore.pushOwnCW_eq u.store n o o' wr cl hc,
       pushOwnW_store_eq u n o o' htgt wr hw hn]
     exact (u.pushRefW n o o' htgt wr hw hn).store.wf⟩⟩
+
+/-- UNPROVEN estimate of two `pushOwnCW`. -/
+@[inline] def pushOwn2CW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hn : u.alive n := by own_tactic) : Alloced (Ptr (target o)) (OwnMap K) :=
+  let r := u.store.pushOwn2CW n o o' wr1 wr2 cl
+  ⟨r.1, ⟨r.2, sorry⟩⟩
 
 @[simp, own_facts high] theorem pushOwnCW_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (o' : Own (target o)) (htgt : target o' = target o) (wr cl : Mem → Nat → Mem)

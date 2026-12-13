@@ -738,6 +738,30 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
               (hp : $aliveId s p := by own_tactic) :
               _root_.FlatStore.Alloced $tgtPtrId $storeId :=
             s.pushOwnCW p $ownPat $linkPat rfl $wrStx $tgtClStx $pfStx $tgtClPfStx hp))
+        -- UNPROVEN estimate: two pushes in one pass, the second's fields suffixed `2`.
+        let mut binders2 :
+            Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
+          #[]
+        let mut args1 : Array (TSyntax `term) := #[]
+        let mut args2 : Array (TSyntax `term) := #[]
+        let funBs : TSyntaxArray `Lean.Parser.Term.funBinder := tgtBinders.map fun b => ⟨b.raw⟩
+        for f in tgtSpec.fields do
+          let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+          let n2 := Name.mkSimple (f.name.getString! ++ "2")
+          binders2 := binders2.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+            #[mkAtom "(", mkNullNode #[mkIdent n2],
+              mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[], mkAtom ")"]⟩
+          args1 := args1.push (mkIdent f.name)
+          args2 := args2.push (mkIdent n2)
+        elabCommand (← `(command|
+          @[own_facts, inline]
+          def $(mkIdent (ns ++ Name.mkSimple ("push2" ++ o.name.getString!.capitalize)))
+              (s : $storeId) (p : $ptrId) $tgtBinders* $binders2*
+              (hp : $aliveId s p := by own_tactic) :
+              _root_.FlatStore.Alloced $tgtPtrId $storeId :=
+            s.pushOwn2CW p $ownPat $linkPat rfl
+              ((fun $funBs* => $wrStx) $args1*) ((fun $funBs* => $wrStx) $args2*)
+              $tgtClStx hp))
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a
