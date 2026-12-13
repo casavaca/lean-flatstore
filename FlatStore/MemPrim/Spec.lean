@@ -1234,6 +1234,106 @@ theorem alive_free_other {st : Store K} {k : K} (p : Ptr k)
     {k' : K} (q : Ptr k') (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) :
     (st.free p).alive q = st.alive q := ((free_dead p).2 q hne).1
 
+/-! ### Moving a field write across an allocation -/
+
+private theorem read_writeField (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) (j : Nat) :
+    (writeField m o f v).read j =
+      if h : o ≤ j ∧ j < o + (codec f).words then (codec f).encN v ⟨j - o, by omega⟩
+      else m.read j := by
+  split
+  · rename_i h; exact read_writeField_self m o f v h.1 h.2
+  · rename_i h; exact read_writeField_other m o f v h
+
+/-- Initializing a different slot leaves a field write free to move across the initializer. -/
+private theorem initFields_writeField {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (init : (g : Field k') → Ty g) (s : Nat) (hc : cls k = cls k')
+    (hs : slotOf p.raw ≠ s) (fs : List (Field k')) (m : Mem) :
+    initFields (K := K) (writeField m (off (slotWidth k) p.raw (index f)) f v)
+      (baseOf (slotWidth k') s) init fs =
+    writeField (initFields (K := K) m (baseOf (slotWidth k') s) init fs)
+      (off (slotWidth k) p.raw (index f)) f v := by
+  induction fs generalizing m with
+  | nil => rfl
+  | cons g gs ih =>
+    simp only [initFields, ← ih]
+    congr 1
+    apply Mem.ext
+    intro j
+    simp only [read_writeField]
+    split <;> split <;> try rfl
+    -- A word touched by both fields would put the pointers in the same slot.
+    rename_i hg hf
+    have hw := slotWidth_cls hc
+    have fit := index_fit (K := K) f
+    unfold off slotBase at hf
+    unfold baseOf at hg
+    rw [hw] at hf fit
+    exact absurd (slot_eq_of_mem (s := slotOf p.raw) (s' := s)
+      (a := j - slotOf p.raw * slotWidth k') (by omega)
+      (index_fit (K := K) g) (by omega) (by omega)).1 hs
+
+/-- A later write to the same field replaces the earlier one, also for multiword fields. -/
+theorem set_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v w : Ty f) :
+    (st.set p f v).set p f w = st.set p f w := by
+  rw [Store.set_eq, alive_set]
+  by_cases hp : st.alive p = true
+  · simp only [Store.set_eq, hp, ite_true, modifyTab_modifyTab_self]
+    congr 1
+    funext t
+    cases t
+    congr 1
+    apply Mem.ext
+    intro j
+    simp only [read_writeField]
+    split <;> rfl
+  · simp only [Store.set_eq, ite_eq_right hp]
+
+/-- Allocation and a write to a live object commute. The handle returned is unchanged too. -/
+theorem alloc_set {st : Store K} (hw : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (hp : st.alive p) (k' : K) (init : (g : Field k') → Ty g) :
+    (st.set p f v).alloc k' init =
+      ((st.alloc k' init).1, (st.alloc k' init).2.set p f v) := by
+  have ha : (st.alloc k' init).2.alive p := by
+    rw [alive_alloc_other hw k' init p ?_]
+    · exact hp
+    by_cases hk : kindIdx k = kindIdx k'
+    · have e := kindIdx_inj hk
+      subst k'
+      right
+      intro he
+      have he' : p = (st.alloc k init).1 := by cases p; exact congrArg Ptr.mk he
+      rw [he', (alloc_fresh hw k init).2.1] at hp
+      contradiction
+    · exact Or.inl hk
+  let upd := fun t : Table =>
+    { t with fld := writeField t.fld (off (slotWidth k) p.raw (index f)) f v }
+  have eq (u : Store K) : u.alloc k' init =
+      (⟨(claim (u.tab (cls k')) (kindIdx k')).1⟩,
+        u.modifyTab (cls k') (fun t => allocTab t k' init)) := by
+    rw [alloc_eq, modifyTab_eq]; rfl
+  rw [Store.set_eq (st.alloc k' init).2, ite_eq_left ha, Store.set_eq, ite_eq_left hp]
+  change (st.modifyTab (cls k) upd).alloc k' init =
+    ((st.alloc k' init).1, (st.alloc k' init).2.modifyTab (cls k) upd)
+  rw [eq, eq st]
+  by_cases hc : cls k = cls k'
+  · rw [hc, tab_modifyTab_self, modifyTab_modifyTab_self, modifyTab_modifyTab_self]
+    -- A live slot cannot be the dead slot at the free-list head or the next unused slot.
+    have ht := hw.tabs (cls k')
+    have hs : slotOf p.raw ≠ claimSlot (st.tab (cls k')) := by
+      intro h
+      have hd := (claim_slot_dead ht).1
+      have hl := (alive_iff st p).mp hp
+      rw [hc, h] at hl
+      rw [hl, mkHdr_alive _ (genOf_le _)] at hd
+      contradiction
+    have hu : TabWf (upd (st.tab (cls k'))) := tabWf_fld ht _
+    have proj : st.tabs[(cls k').val] = st.tab (cls k') := rfl
+    have slot : claimSlot (upd (st.tab (cls k'))) = claimSlot (st.tab (cls k')) := rfl
+    simp only [modifyTab_eq, proj, allocTab, claim_eq ht, claim_eq hu, slot]
+    simp only [upd, initFields_writeField p f v init _ hc hs]
+    rfl
+  · rw [tab_modifyTab_other _ _ _ hc, modifyTab_modifyTab_comm _ _ _ hc]
+
 /-! ## A freed pointer stays dead
 
 `free` establishes `Freed`, every operation preserves it, and it implies the pointer is dead. So a
@@ -1534,6 +1634,26 @@ theorem alive_set (u : MemMap K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f)
 theorem setA_eq_set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (h : u.alive p) : u.setA p f v h = u.set p f v :=
   eq_of_store_eq (Store.setA_eq u.store p f v h)
+
+/-- A second write to a field supersedes the first. -/
+theorem set_set_self (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v w : Ty f) :
+    (u.set p f v).set p f w = u.set p f w :=
+  eq_of_store_eq (MemPrim.set_set_self u.store p f v w)
+
+/-- A generated allocation commutes with a field write on a live object, even when both
+objects use the same size class. The initializer is held fixed across the write. -/
+theorem allocW_set (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (hp : u.alive p) (k' : K) (wr : Mem → Nat → Mem) (hw : WritesFields k' wr) :
+    (u.set p f v).allocW k' wr hw =
+      ⟨(u.allocW k' wr hw).ptr, (u.allocW k' wr hw).store.set p f v⟩ := by
+  refine Exists.elim hw fun init hi => ?_
+  rw [allocW_eq _ _ _ hw init hi, allocW_eq _ _ _ hw init hi]
+  have h := MemPrim.alloc_set u.wf p f v hp k' init
+  change Alloced.mk _ _ = Alloced.mk _ _
+  congr 1
+  · have hptr := congrArg Prod.fst h
+    exact hptr
+  · exact eq_of_store_eq (congrArg Prod.snd h)
 
 theorem raw_ne_zero (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) : p.raw ≠ 0 :=
   MemPrim.raw_ne_zero u.wf p h

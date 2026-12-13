@@ -423,6 +423,32 @@ read it back for the second. The list is `e2 → e1 → old`, as it is after the
   else s
 
 open Macro in
+/-- The intermediate head is read back by the second push. Move its write past the second
+allocation, where the final head immediately overwrites it. -/
+theorem genPushEdge2_eq (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
+    genPushEdge2 s a b c = genPushEdge (genPushEdge s a b) a c := by
+  by_cases h : Graph.node.alive s a
+  · let r := Graph.edge.new s a b (Graph.node.firstEdge s a)
+    have ha : Graph.node.alive r.store a := by
+      unfold r Graph.edge.new
+      rw [Graph.node.alive_allocW_edge]
+      exact h
+    have first : genPushEdge s a b = Graph.node.setFirstEdge r.store a (.of r.ptr) := by
+      simp only [genPushEdge, dite_eq_left h, Graph.node.setFirstEdgeU_eq, Graph.node.firstEdgeU_eq]
+      rfl
+    rw [first]
+    have ha' : Graph.node.alive (Graph.node.setFirstEdge r.store a (.of r.ptr)) a := by
+      rw [Graph.node.alive_set_node_firstEdge]
+      exact ha
+    simp only [genPushEdge2, genPushEdge, dite_eq_left h, dite_eq_left ha',
+      Graph.node.setFirstEdgeU_eq, Graph.node.firstEdgeU_eq, Graph.node.firstEdge_set_self _ _ _ ha]
+    unfold Graph.edge.new Graph.node.setFirstEdge
+    rw [MemMap.allocW_set _ _ _ _ ha]
+    simp only [MemMap.set_set_self]
+    rfl
+  · simp only [genPushEdge2, genPushEdge, dite_eq_right h]
+
+open Macro in
 /-- The ring, starting from whichever empty store it is given: `buildGen` hands it one asked for
 room for the `n` nodes and `2n` edges the ring holds and `buildGenGrow` hands it
 `Graph.Store.empty`, and that initial value is the only difference between the store variants and
@@ -459,6 +485,14 @@ edges per node. `buildAI` and `buildHM` reserve their arrays and their maps the 
 `build` column is a comparison of the structures and not of who asked for memory. -/
 def buildGen (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store :=
   buildGenFrom (Graph.Store.withCapacity (node := n) (edge := 2 * n)) n
+
+open Macro in
+theorem buildGenPairFrom_eq (s : Graph.Store) (n : Nat) :
+    buildGenPairFrom s n = buildGenFrom s n := by
+  simp only [buildGenPairFrom, buildGenFrom, genPushEdge2_eq]
+
+theorem buildGenPair_eq (n : Nat) : buildGenPair n = buildGen n :=
+  buildGenPairFrom_eq _ n
 
 open Macro in
 /-- The store's memories starting empty and doubling as they fill, which is what the
