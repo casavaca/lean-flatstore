@@ -562,6 +562,27 @@ from. -/
     exact ((u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc
       (by own_tactic)).store.owf)⟩
 
+/-- `pushOwn2CW`'s `OwnMap` form read as a rule: pushing `b` then `c` with two `pushOwnCW` calls is
+one `pushOwn2CW`. Both `.toStore`s unfold, by the two operations' own definitions, to the
+`OwnStore`-level composition `pushOwnCW_pushOwnCW_eq` (above `OwnMap`, in this file) already
+settles; `toStore_inj` lifts that to the `OwnMap` values themselves. -/
+theorem pushOwnCW_twice_eq (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hw1 : WritesFields (target o) wr1) (hw2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.alive n := by own_tactic)
+    (hn' : (u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.alive n := by own_tactic) :
+    ((u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc hn').store
+      = (u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn).store := by
+  apply toStore_inj
+  show ((u.toStore.pushOwnCW n o o' wr1 cl).2.pushOwnCW n o o' wr2 cl).2
+    = (u.toStore.pushOwn2CW n o o' wr1 wr2 cl).2
+  have hw0 : u.toStore.ownWN n o = 0 ∨
+      u.toStore.s.alive (⟨u.toStore.ownWN n o⟩ : Ptr (target o)) = true := by
+    rw [OwnStore.ownWN_eq]
+    exact u.ownW_zero_or_alive n o hn
+  exact congrArg Prod.snd
+    (MemPrim.pushOwnCW_pushOwnCW_eq u.owf.store n o o' htgt wr1 wr2 cl hw2 hc hn hw0).symm
+
 end OwnMap
 
 end MemPrim

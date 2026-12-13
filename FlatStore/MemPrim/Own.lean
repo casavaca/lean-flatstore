@@ -1981,6 +1981,12 @@ theorem owf (u : OwnMap K) : OWf u.toStore := u.wf
 
 @[simp] theorem toStore_ofStore (s : OwnStore K) (h : OWf s) : (ofStore s h).toStore = s := rfl
 
+/-- Two `OwnMap`s with the same store beneath are the same `OwnMap`: the invariant is a `Prop`, so
+proof irrelevance settles the rest. Lets a lemma proved on `toStore` alone, such as
+`pushOwnCW_pushOwnCW_eq` (`OwnPush2.lean`), conclude an `OwnMap` equality. -/
+theorem toStore_inj {a b : OwnMap K} (h : a.toStore = b.toStore) : a = b := by
+  cases a; cases b; subst h; rfl
+
 @[simp, own_facts] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
     withCapacity caps = (empty : OwnMap K) :=
   mk_eq _ _ (OwnStore.withCapacity_eq_empty caps)
