@@ -807,6 +807,43 @@ def buildGen0e (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store := Id.run 
     ns := ns.push r.ptr
   return (ns, s)
 
+open Macro FlatStore FlatStore.MemPrim in
+/-- The node writer `Graph.node.new` hands `allocW`, for node `i`: label `i`, no first edge. -/
+@[inline] def nodeWr (i : Nat) : Mem → Nat → Mem := fun m base =>
+  m.writeBatch base
+    (fun a => pushField (k := Graph.Kind.node)
+      (pushField (k := Graph.Kind.node) a Graph.NodeField.label
+        (i.toUInt32 : Schema.Ty (k := Graph.Kind.node) Graph.NodeField.label) rfl)
+      Graph.NodeField.firstEdge
+      ((.nil : Ptr? Graph.Kind.edge) : Schema.Ty (k := Graph.Kind.node) Graph.NodeField.firstEdge)
+      rfl)
+    (fun m base => writeField (k := Graph.Kind.node)
+      (writeField (k := Graph.Kind.node) m (base + 0) Graph.NodeField.label
+        (i.toUInt32 : Schema.Ty (k := Graph.Kind.node) Graph.NodeField.label))
+      (base + 1) Graph.NodeField.firstEdge
+      ((.nil : Ptr? Graph.Kind.edge) : Schema.Ty (k := Graph.Kind.node) Graph.NodeField.firstEdge))
+    (by intro a
+        simp only [pushField_eq, size_pushField]
+        <;> rfl)
+
+open Macro FlatStore FlatStore.MemPrim in
+theorem nodeWr_writes (i : Nat) : WritesFields Graph.Kind.node (nodeWr i) :=
+  writesFields_of Graph.Kind.node _
+    (fun f => match f with
+      | Graph.NodeField.label => i.toUInt32
+      | Graph.NodeField.firstEdge => (.nil : Ptr? Graph.Kind.edge))
+    (by intro m base
+        unfold nodeWr
+        rw [Mem.writeBatch_eq]
+        <;> rfl)
+
+open Macro FlatStore FlatStore.MemPrim in
+/-- `buildGen0e` with the node loop one batch: the table is taken out once. -/
+def buildGen0eBatch (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store :=
+  let r := (Graph.Store.withCapacity (node := n)).allocBatchW Graph.Kind.node nodeWr nodeWr_writes
+    n (Array.emptyWithCapacity n)
+  (r.1, r.2)
+
 open Macro in
 def buildOwnGen0e (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
   let mut s := OwnGraph.Store.withCapacity (node := n)

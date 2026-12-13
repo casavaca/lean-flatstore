@@ -809,6 +809,39 @@ theorem Store.allocW_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f)
     funext m base; exact h m base
   subst hwr; rfl
 
+/-- `m` allocations of kind `k` one after another, the `i`-th writing its fields with `wr i`: the
+handles in order, appended to `out`, and the final store. This is the specification of
+`Store.allocBatchW`; it is not meant to run. -/
+def Store.allocSeqW (st : Store K) (k : K) (wr : Nat → Mem → Nat → Mem) :
+    Nat → Nat → Array (Ptr k) → Array (Ptr k) × Store K
+  | 0, _, out => (out, st)
+  | m + 1, i, out =>
+    match st.allocW k (wr i) with
+    | (p, st') => st'.allocSeqW k wr m (i + 1) (out.push p)
+
+/-- The loop of `allocBatchW` on the one table: claim a slot, write the fields at the slot's base,
+and carry on with the table the claim and the writes left. The table is a loop variable, so it is
+never put back into the vector in between. -/
+@[specialize] def allocLoopW (k : K) (wr : Nat → Mem → Nat → Mem) :
+    Nat → Nat → Table → Array (Ptr k) → Table × Array (Ptr k)
+  | 0, _, t, out => (t, out)
+  | m + 1, i, t, out =>
+    match claim t (kindIdx k) with
+    | (r, s, ⟨hdr, fld, next, head⟩) =>
+      allocLoopW k wr m (i + 1) ⟨hdr, wr i fld (baseOf (slotWidth k) s), next, head⟩
+        (out.push ⟨r⟩)
+
+/-- `m` allocations of kind `k` in one go: the table of `k`'s class is taken out of the vector once,
+the loop runs on it, and it is put back once. -/
+@[inline] def Store.allocBatchW (st : Store K) (k : K) (wr : Nat → Mem → Nat → Mem)
+    (m : Nat) (out : Array (Ptr k)) : Array (Ptr k) × Store K :=
+  match st with
+  | ⟨tabs⟩ =>
+    let t := tabs[(cls k).val]
+    let tabs := clearTab tabs (cls k) t
+    match allocLoopW k wr m 0 t out with
+    | (t', out') => (out', ⟨tabs.set (cls k).val t' (cls k).isLt⟩)
+
 /-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
 at its last generation is retired instead and stays off the list. -/
 @[inline] def freeAt (t : Table) (r : Nat) : Table :=

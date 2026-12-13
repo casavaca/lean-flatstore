@@ -939,6 +939,28 @@ theorem allocW_eq' (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
   cases st with
   | mk tabs => simp only [Store.allocW, Store.tab, allocTabW, clearTab_eq, Vector.set_set]
 
+/-- The batch loop is the sequence of `allocW`s, on the one table. -/
+theorem allocSeqW_eq (k : K) (wr : Nat → Mem → Nat → Mem) :
+    ∀ (m i : Nat) (st : Store K) (out : Array (Ptr k)),
+      st.allocSeqW k wr m i out =
+        ((allocLoopW k wr m i (st.tab (cls k)) out).2,
+          ⟨st.tabs.set (cls k).val (allocLoopW k wr m i (st.tab (cls k)) out).1 (cls k).isLt⟩)
+  | 0, i, st, out => by
+    cases st with
+    | mk tabs =>
+      simp [Store.allocSeqW, allocLoopW, Store.tab]
+  | m + 1, i, st, out => by
+    rw [Store.allocSeqW, allocW_eq' st k (wr i)]
+    simp only
+    rw [allocSeqW_eq k wr m (i + 1)]
+    simp only [Store.tab, Vector.getElem_set_self, Vector.set_set, allocLoopW, allocTabW]
+
+theorem allocBatchW_eq (st : Store K) (k : K) (wr : Nat → Mem → Nat → Mem) (m : Nat)
+    (out : Array (Ptr k)) : st.allocBatchW k wr m out = st.allocSeqW k wr m 0 out := by
+  rw [allocSeqW_eq]
+  cases st with
+  | mk tabs => simp only [Store.allocBatchW, clearTab_eq, Vector.set_set, Store.tab]
+
 theorem allocTabW_post (t : Table) (ht : TabWf t) (k : K) (wr : Mem → Nat → Mem) (j v : Nat) :
     allocTabW t k (fun m base => (wr m base).write (base + j) v) =
       (match allocTabW t k wr with
@@ -1025,6 +1047,13 @@ theorem wf_allocW {st : Store K} (h : Wf st) (k : K) (wr : Mem → Nat → Mem)
   obtain ⟨init, hi⟩ := hwr
   rw [Store.allocW_eq st k init wr hi]
   exact wf_alloc h k init
+
+theorem wf_allocSeqW (k : K) (wr : Nat → Mem → Nat → Mem) (hwr : ∀ i, WritesFields k (wr i)) :
+    ∀ (m i : Nat) (st : Store K) (out : Array (Ptr k)), Wf st → Wf (st.allocSeqW k wr m i out).2
+  | 0, _, _, _, h => h
+  | m + 1, i, st, out, h => by
+    rw [Store.allocSeqW]
+    exact wf_allocSeqW k wr hwr m (i + 1) _ _ (wf_allocW h k (wr i) (hwr i))
 
 /-! ### What a run of field writes reads back -/
 
@@ -1440,6 +1469,21 @@ theorem allocW_eq (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesF
   have hwr : wr = fun m base => initFields (K := K) m base init (fields k) := by
     funext m base; exact hi m base
   subst hwr; rfl
+
+/-- `m` new objects of kind `k`, the `i`-th written by `wr i`, with their handles in order
+appended to `out`. The size class's table is taken out of the store once for all of them;
+`allocBatchW_eq` and `allocSeqW` say it is `m` calls of `allocW`. -/
+@[inline] def allocBatchW (u : MemMap K) (k : K) (wr : Nat → Mem → Nat → Mem)
+    (h : ∀ i, WritesFields k (wr i)) (m : Nat) (out : Array (Ptr k)) :
+    Array (Ptr k) × MemMap K :=
+  match u with
+  | ⟨st, hs⟩ =>
+    let r := st.allocBatchW k wr m out
+    ⟨r.1, ⟨r.2, by
+      have e := allocBatchW_eq st k wr m out
+      have := wf_allocSeqW k wr h m 0 st out hs
+      rw [← e] at this
+      exact this⟩⟩
 
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
 @[inline] def free (u : MemMap K) {k : K} (p : Ptr k) : MemMap K :=

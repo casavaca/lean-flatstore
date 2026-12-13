@@ -203,6 +203,8 @@ entry is called as it stands: one entry per size class, with the count of the ki
 /-! The `build`-only runners the `b-*` variants use. -/
 @[noinline] def runBuildGen0e (n : Nat) :
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen0e n)
+@[noinline] def runBuildGen0eBatch (n : Nat) :
+    IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen0eBatch n)
 @[noinline] def runBuildGen1e (n : Nat) :
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen1e n)
 @[noinline] def runBuildOwnGen0e (n : Nat) :
@@ -478,6 +480,12 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     return some (#[t0, t1, t1, t1, t4], 0)
   | "b-gen-1e" =>
     let (ns, s) ← runBuildGen1e n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
+  | "b-gen-0e-batch" =>
+    let (ns, s) ← runBuildGen0eBatch n
     let t1 ← IO.monoNanosNow
     release s ns
     let t4 ← IO.monoNanosNow
