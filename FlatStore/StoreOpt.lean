@@ -13,7 +13,7 @@ the body with the registered rules, wherever they match, and when anything chang
 
 The logic never sees the replacement: `f` still unfolds to its original body.
 
-A rule is any theorem `∀ xs, fast = slow`. The rewriting reads it from `slow` to `fast`, so the
+A rule is any theorem `∀ xs, slow = fast`, read left to right as `simp` reads one, so the
 rule fires wherever an instance of `slow` occurs in the body: the whole result, a `let`-bound
 value, an argument, the body of a `for` loop. It runs to a fixpoint, so a rule's output may be the
 input of another, or of itself: a rule that fuses two pushes fuses a chain of four into two. The
@@ -45,7 +45,7 @@ private def checkNoSorry (thm : Name) : CoreM Unit := do
   if axs.contains ``sorryAx then
     throwError "`{thm}` depends on `sorry`"
 
-/-- `store_opt_rule thm`: registers `thm : ∀ xs, fast = slow` as a rule. -/
+/-- `store_opt_rule thm`: registers `thm : ∀ xs, slow = fast` as a rule. -/
 syntax (name := storeOptRule) "store_opt_rule " ident : command
 
 open Command in
@@ -55,11 +55,11 @@ open Command in
     liftTermElabM do
       let info ← getConstInfo thm
       forallTelescope info.type fun _ body => do
-        let some (_, _, slow) := body.eq? |
-          throwError "rule theorem `{thm}` must prove an equation `fast = slow`, but it has \
+        let some (_, slow, _) := body.eq? |
+          throwError "rule theorem `{thm}` must prove an equation `slow = fast`, but it has \
             type{indentExpr body}"
         unless slow.getAppFn.isConst do
-          throwError "the `slow` side of rule `{thm}` must be an application of a constant, \
+          throwError "the left side of rule `{thm}` must be an application of a constant, \
             but it is{indentExpr slow}"
     liftCoreM <| checkNoSorry thm
     modifyEnv (ruleExt.addEntry · thm)
@@ -70,12 +70,12 @@ no rule applied. -/
 private def rewrite (rs : Array Name) (body : Expr) : MetaM (Option (Expr × Expr × Array Name)) := do
   let mut thms : SimpTheorems := {}
   for r in rs do
-    thms ← thms.addConst r (inv := true)
+    thms ← thms.addConst r
   let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (res, stats) ← Simp.main body ctx (methods := Simp.mkDefaultMethodsCore #[])
   if res.expr == body then return none
   let proof ← res.getProof
-  let used := rs.filter fun r => stats.usedTheorems.map.contains (.decl r true true)
+  let used := rs.filter fun r => stats.usedTheorems.map.contains (.decl r true false)
   return some (res.expr, proof, used)
 
 /-- Builds `f.storeOptImpl` and `f.storeOptEq` for `f` and registers the second with `csimp`,

@@ -449,8 +449,14 @@ theorem genPushEdge2_eq (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
     rfl
   · simp only [genPushEdge2, genPushEdge, dite_eq_right h]
 
--- Two pushes on one node are one `genPushEdge2`; a chain of pushes becomes a chain of them.
-store_opt_rule genPushEdge2_eq
+open Macro in
+/-- `genPushEdge2_eq` read the way a rule is: two pushes on one node are one `genPushEdge2`. -/
+theorem genPushEdge2_rule (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
+    genPushEdge (genPushEdge s a b) a c = genPushEdge2 s a b c :=
+  (genPushEdge2_eq s a b c).symm
+
+-- A chain of pushes becomes a chain of fused pairs.
+store_opt_rule genPushEdge2_rule
 
 open Macro in
 /-- The ring, starting from whichever empty store it is given: `buildGen` hands it one asked for

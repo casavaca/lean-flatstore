@@ -11,7 +11,7 @@ open FlatStore Macro FlatStore.StoreOpt
   genPushEdge2 s a c b
 
 theorem swapped_eq (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
-    genPushEdge2Swapped s a b c = genPushEdge (genPushEdge s a b) a c := sorry
+    genPushEdge (genPushEdge s a b) a c = genPushEdge2Swapped s a b c := sorry
 
 /-- error: `Example.swapped_eq` depends on `sorry` -/
 #guard_msgs in
@@ -20,7 +20,7 @@ store_opt_rule swapped_eq
 theorem not_eq : True := trivial
 
 /--
-error: rule theorem `Example.not_eq` must prove an equation `fast = slow`, but it has type
+error: rule theorem `Example.not_eq` must prove an equation `slow = fast`, but it has type
   True
 -/
 #guard_msgs in
