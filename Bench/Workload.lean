@@ -811,7 +811,7 @@ open Macro in
 /-- `buildGen0e` with the node loop one batch: the table is taken out once. -/
 def buildGen0eBatch (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store :=
   let r := Graph.node.newBatch (Graph.Store.withCapacity (node := n)) n
-    (Array.emptyWithCapacity n) (fun i => i.toUInt32) (fun _ => .nil)
+    (fun i => i.toUInt32) (fun _ => .nil)
   (r.1, r.2)
 
 open Macro in

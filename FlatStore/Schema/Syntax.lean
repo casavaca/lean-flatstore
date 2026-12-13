@@ -528,7 +528,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
           _root_.FlatStore.Alloced $ptrId $storeId :=
         $newBody))
     -- `newBatch`: `m` new objects in one go, the `i`-th taking each field's value from that
-    -- field's function at `i`, with their pointers in order appended to `out`. The size class's
+    -- field's function at `i`, with their pointers in order in a new array that has room for `m`. The size class's
     -- table is taken out of the store once for all of them (`MemMap.allocBatchW`), which an
     -- owning store has no counterpart of yet. Each field's function is named after the field with
     -- `At` after it, and the writer is `new`'s line with its values `let`-bound to those.
@@ -551,9 +551,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let wrI ← `(fun ($iId : Nat) => $wrB)
       let pfI ← `(fun ($iId : Nat) => $pfB)
       elabCommand (← `(command|
-        @[inline] def $(mkIdent (ns ++ `newBatch)) (s : $storeId) (m : Nat)
-            (out : Array $ptrId) $bBinders* : Array $ptrId × $storeId :=
-          s.allocBatchW $kindId $wrI $pfI m out))
+        @[inline] def $(mkIdent (ns ++ `newBatch)) (s : $storeId) (m : Nat) $bBinders* : Array $ptrId × $storeId :=
+          s.allocBatchW $kindId $wrI $pfI m (Array.emptyWithCapacity m)))
     let freeId := mkIdent (ns ++ `free)
     let ownedId := mkIdent (ns ++ `owned)
     if owning then
