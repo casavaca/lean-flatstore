@@ -18,6 +18,22 @@ open Schema OwnSchema
 
 variable {K : Type} [OwnSchema K]
 
+/-- Any allocation keeps the invariant, whatever its run of writes writes: `claim` alone decides
+the header, the free list and the next slot, and `wr` only ever reaches the field memory, which
+`Wf` says nothing about. `wf_allocW` gets the same conclusion from `WritesFields`, which this does
+not need. -/
+theorem wf_allocW_any {st : Store K} (h : Wf st) (k : K) (wr : Mem → Nat → Mem) :
+    Wf (st.allocW k wr).2 := by
+  rw [allocW_eq']
+  refine ⟨fun c => ?_⟩
+  show TabWf ((st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (cls k).isLt)[c.val])
+  by_cases hc : c = cls k
+  · subst hc
+    rw [Vector.getElem_set_self]
+    exact tabWf_fld (tabWf_claim (h.tabs (cls k)) (kindIdx k)) _
+  · rw [Vector.getElem_set_ne (cls k).isLt c.isLt (fun e => hc (Fin.ext e.symm))]
+    exact h.tabs c
+
 /-- A field write across an address outside the window it is not in. -/
 theorem writeField_write_comm (m : Mem) {k : K} (f : Field k) (v : Ty f) (o a w : Nat)
     (ha : a < o ∨ o + (codec f).words ≤ a) :
@@ -181,6 +197,23 @@ theorem setOwnW_allocW_comm {u : OwnStore K} (hw : Wf u.s) {k' : K} (p : Ptr k')
         (ptr0, ((⟨s0, pars⟩ : OwnStore K).setOwnW p o v)))
   rw [key]
   rfl
+
+/-- `pushOwn2CW` with the emptying of the own fields written out: both allocations become plain
+`allocLinkW`, so only `wr1` and `wr2` are left. -/
+theorem pushOwn2CW_eq_allocLinkW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (wr1 wr2 cl : Mem → Nat → Mem) (hc : OwnStore.ClearsOwns (target o) cl) :
+    u.pushOwn2CW n o o' wr1 wr2 cl =
+      let w := u.ownWN n o
+      match u.allocLinkW (target o) o' w wr1 with
+      | (p1, u1) =>
+        match u1.allocLinkW (target o) o' p1.raw wr2 with
+        | (p2, u2) =>
+          let u3 := u2.put n o p2
+          (p2, u3.modifyPar (cls (target o')) fun m =>
+            let m := if w == 0 then m else OwnStore.writeParG m w (OwnStore.ownerCodeG p1 o')
+            OwnStore.writeParG m p1.raw (OwnStore.ownerCodeG p2 o')) := by
+  unfold OwnStore.pushOwn2CW
+  simp only [OwnStore.allocLinkCW_eq _ _ _ _ _ _ hc]
 
 end MemPrim
 end FlatStore
