@@ -1,4 +1,5 @@
 import Test.Graph
+import FlatStore.StoreOpt
 import Test.Macro
 
 /-!
@@ -448,12 +449,15 @@ theorem genPushEdge2_eq (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
     rfl
   · simp only [genPushEdge2, genPushEdge, dite_eq_right h]
 
+-- Two pushes on one node are one `genPushEdge2`; a chain of pushes becomes a chain of them.
+store_opt_rule genPushEdge2_eq
+
 open Macro in
 /-- The ring, starting from whichever empty store it is given: `buildGen` hands it one asked for
 room for the `n` nodes and `2n` edges the ring holds and `buildGenGrow` hands it
 `Graph.Store.empty`, and that initial value is the only difference between the store variants and
 the `gen-proof-grow` probe. The shape is `buildHMFrom`'s, for the same reason. -/
-def buildGenFrom (s₀ : Graph.Store) (n : Nat) :
+@[store_opt] def buildGenFrom (s₀ : Graph.Store) (n : Nat) :
     Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
   -- The `n` nodes are independent allocations of one kind with nothing read in between, so they
   -- are one batch: the node table leaves the store once.

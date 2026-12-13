@@ -1,9 +1,11 @@
-import Bench.StoreOptRules
+import Bench.Workload
 
 /-! Fixture for `@[store_opt]`: what it matches, what it leaves alone, and that the logic still
 sees the original body. -/
 
 namespace Example
+open FlatStore in
+abbrev N := Ptr Macro.Graph.Kind.node
 open FlatStore Macro
 
 
@@ -46,6 +48,36 @@ def origStore (s : Graph.Store) (a b c : N) : Graph.Store :=
 @[store_opt]
 def between (s : Graph.Store) (a b c : N) : Graph.Store :=
   genPushEdge (Graph.node.setFirstEdge (genPushEdge s a b) a (Graph.node.firstEdge s a)) a c
+
+/-! Generality: the rule is a rewrite, so it applies in a chain, inside a larger expression and in
+the body of a loop. -/
+
+/-- Four pushes become two fused pairs. -/
+@[store_opt]
+def four (s : Graph.Store) (a b c d e : N) : Graph.Store :=
+  let s := genPushEdge s a b
+  let s := genPushEdge s a c
+  let s := genPushEdge s a d
+  genPushEdge s a e
+
+/-- Five: two pairs and a single push. -/
+@[store_opt]
+def five (s : Graph.Store) (a b c d e f : N) : Graph.Store :=
+  genPushEdge (genPushEdge (genPushEdge (genPushEdge (genPushEdge s a b) a c) a d) a e) a f
+
+/-- Not the whole result: a pair of pushes is one argument of a larger expression. -/
+@[store_opt]
+def inside (s : Graph.Store) (a b c : N) : Graph.Store :=
+  Graph.node.setFirstEdge (genPushEdge (genPushEdge s a b) a c) a (Graph.node.firstEdge s a)
+
+/-- The body of a loop. -/
+@[store_opt]
+def loop (s : Graph.Store) (ns : Array N) : Graph.Store := Id.run do
+  let mut s := s
+  for i in [:ns.size] do
+    s := genPushEdge s ns[i]! ns[0]!
+    s := genPushEdge s ns[i]! ns[1]!
+  return s
 
 /-- Unannotated control with the same body. -/
 def control (s : Graph.Store) (a b c : N) : Graph.Store :=

@@ -1,4 +1,4 @@
-import Bench.StoreOptRules
+import Bench.StoreOpt
 
 /-! Negative cases: a rule whose theorem is not a proof registers nothing, and a rule whose
 theorem has the wrong statement is refused. -/
@@ -15,23 +15,18 @@ theorem swapped_eq (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
 
 /-- error: `Example.swapped_eq` depends on `sorry` -/
 #guard_msgs in
-store_opt_rule genPushEdge => genPushEdge2Swapped by swapped_eq
+store_opt_rule swapped_eq
 
-/-- The statement is the other way round: refused when the rule is registered. -/
-theorem rev_eq (s : Graph.Store) (a b c : Ptr Graph.Kind.node) :
-    genPushEdge (genPushEdge s a b) a c = genPushEdge2 s a b c :=
-  (genPushEdge2_eq s a b c).symm
+theorem not_eq : True := trivial
 
 /--
-error: rule theorem `Example.rev_eq` has type
-  genPushEdge (genPushEdge s a b) a c = genPushEdge2 s a b c
-but a rule `Example.genPushEdge => Example.genPushEdge2` needs
-  genPushEdge2 s a b c = genPushEdge (genPushEdge s a b) a c
+error: rule theorem `Example.not_eq` must prove an equation `fast = slow`, but it has type
+  True
 -/
 #guard_msgs in
-store_opt_rule genPushEdge => genPushEdge2 by rev_eq
+store_opt_rule not_eq
 
-/-- Still only the real rule is registered, so this matches it and nothing else. -/
+/-- Neither failed rule is registered, so the real one still applies. -/
 @[store_opt] def ok (s : Graph.Store) (a b c : N) : Graph.Store :=
   genPushEdge (genPushEdge s a b) a c
 

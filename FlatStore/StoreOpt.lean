@@ -1,37 +1,34 @@
 import Lean
 
 /-!
-# `@[store_opt]`: a proven faster implementation for an ordinary definition
+# `@[store_opt]`: proven faster implementations for an ordinary definition
 
-A definition tagged `@[store_opt]` keeps its body, its type and its callers. When its body, with
-the named operations still visible, is an instance of a registered rule, the attribute
+A definition tagged `@[store_opt]` keeps its body, its type and its callers. The attribute rewrites
+the body with the registered rules, wherever they match, and when anything changed it
 
-1. builds `f.storeOptImpl`, the same function with the rule's right-hand side in place of the
-   matched call tree;
-2. proves `f.storeOptEq : f = f.storeOptImpl` from the rule's theorem, and has the kernel check it;
+1. builds `f.storeOptImpl`, the same function with the rewritten body;
+2. proves `f.storeOptEq : f = f.storeOptImpl` from the rewriting's own proof, and has the kernel
+   check it;
 3. registers that theorem with `csimp`, so code compiled afterwards calls `f.storeOptImpl`.
 
 The logic never sees the replacement: `f` still unfolds to its original body.
 
-The one rule shape so far is a push done twice, `src (src s a b) a c ↦ dst s a b c`, with the
-theorem `∀ s a b c, dst s a b c = src (src s a b) a c`. It is stated by
-`store_opt_rule src => dst by thm`, which sits in the module that knows the schema.
+A rule is any theorem `∀ xs, fast = slow`. The rewriting reads it from `slow` to `fast`, so the
+rule fires wherever an instance of `slow` occurs in the body: the whole result, a `let`-bound
+value, an argument, the body of a `for` loop. It runs to a fixpoint, so a rule's output may be the
+input of another, or of itself: a rule that fuses two pushes fuses a chain of four into two. The
+rewriting is `simp` with only the registered rules, so every step has a proof term, and the
+equation is accepted only after the kernel has checked it.
 
-`set_option trace.store_opt true` reports what each tagged definition matched, or why it did not.
+`store_opt_rule thm` registers `thm`, in the module that knows the schema.
+`set_option trace.store_opt true` reports the rules each tagged definition used.
 -/
 
 open Lean Meta Elab
 
 namespace FlatStore.StoreOpt
 
-/-- `dst s a b c = src (src s a b) a c` for every argument, proved by `thm`. -/
-structure Rule where
-  src : Name
-  dst : Name
-  thm : Name
-  deriving Inhabited
-
-initialize ruleExt : SimplePersistentEnvExtension Rule (Array Rule) ←
+initialize ruleExt : SimplePersistentEnvExtension Name (Array Name) ←
   registerSimplePersistentEnvExtension {
     addEntryFn := Array.push
     addImportedFn := fun es => es.foldl (· ++ ·) #[]
@@ -39,21 +36,8 @@ initialize ruleExt : SimplePersistentEnvExtension Rule (Array Rule) ←
 
 initialize registerTraceClass `store_opt
 
-/-- The rules in scope. -/
-def rules (env : Environment) : Array Rule := ruleExt.getState env
-
-/-- Whether `thm` proves `∀ s a b c, dst s a b c = src (src s a b) a c`, as the rule says. -/
-private def checkRuleType (r : Rule) : MetaM Unit := do
-  let info ← getConstInfo r.thm
-  forallTelescope info.type fun xs body => do
-    unless xs.size == 4 do
-      throwError "rule theorem `{r.thm}` must take the four arguments `s a b c`"
-    let [s, a, b, c] := xs.toList | unreachable!
-    let expected ← mkEq (mkApp4 (mkConst r.dst) s a b c)
-      (mkApp3 (mkConst r.src) (mkApp3 (mkConst r.src) s a b) a c)
-    unless ← isDefEq body expected do
-      throwError "rule theorem `{r.thm}` has type{indentExpr body}\nbut a rule `{r.src} => {r.dst}` \
-        needs{indentExpr expected}"
+/-- The rules in scope, oldest first. -/
+def rules (env : Environment) : Array Name := ruleExt.getState env
 
 /-- Rejects a theorem that depends on `sorryAx`. -/
 private def checkNoSorry (thm : Name) : CoreM Unit := do
@@ -61,39 +45,41 @@ private def checkNoSorry (thm : Name) : CoreM Unit := do
   if axs.contains ``sorryAx then
     throwError "`{thm}` depends on `sorry`"
 
-/-- `store_opt_rule src => dst by thm`: registers the rule that rewrites two pushes. -/
-syntax (name := storeOptRule) "store_opt_rule " ident " => " ident " by " ident : command
+/-- `store_opt_rule thm`: registers `thm : ∀ xs, fast = slow` as a rule. -/
+syntax (name := storeOptRule) "store_opt_rule " ident : command
 
 open Command in
 @[command_elab storeOptRule] def elabStoreOptRule : CommandElab
-  | `(store_opt_rule $src => $dst by $thm) => do
-    let src ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo src
-    let dst ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo dst
+  | `(store_opt_rule $thm) => do
     let thm ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo thm
-    let r : Rule := { src, dst, thm }
-    liftTermElabM <| checkRuleType r
+    liftTermElabM do
+      let info ← getConstInfo thm
+      forallTelescope info.type fun _ body => do
+        let some (_, _, slow) := body.eq? |
+          throwError "rule theorem `{thm}` must prove an equation `fast = slow`, but it has \
+            type{indentExpr body}"
+        unless slow.getAppFn.isConst do
+          throwError "the `slow` side of rule `{thm}` must be an application of a constant, \
+            but it is{indentExpr slow}"
     liftCoreM <| checkNoSorry thm
-    modifyEnv (ruleExt.addEntry · r)
+    modifyEnv (ruleExt.addEntry · thm)
   | _ => throwUnsupportedSyntax
 
-/-- The replacement for the complete result `e` of a definition, with the proof's rule: matches
-`src (src s a b) a c` where the two sources are one local variable. -/
-private def matchRule (r : Rule) (e : Expr) : Option (Array Expr) := do
-  guard (e.isAppOfArity r.src 3)
-  let inner := e.appFn!.appFn!.appArg!
-  guard (inner.isAppOfArity r.src 3)
-  let a := e.appFn!.appArg!
-  let a' := inner.appFn!.appArg!
-  guard (a.isFVar && a == a')
-  some #[inner.appFn!.appFn!.appArg!, a, inner.appArg!, e.appArg!]
-
-/-- Peels `mdata` and zeta-reduces the `let`s the body is built from. -/
-private def normalize (e : Expr) : MetaM Expr := do
-  let e ← zetaReduce (← instantiateMVars e)
-  return e.consumeMData
+/-- Rewrites `body` with the rules, giving the new body and a proof `body = new`, or `none` when
+no rule applied. -/
+private def rewrite (rs : Array Name) (body : Expr) : MetaM (Option (Expr × Expr × Array Name)) := do
+  let mut thms : SimpTheorems := {}
+  for r in rs do
+    thms ← thms.addConst r (inv := true)
+  let ctx ← Simp.mkContext (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let (res, stats) ← Simp.main body ctx (methods := Simp.mkDefaultMethodsCore #[])
+  if res.expr == body then return none
+  let proof ← res.getProof
+  let used := rs.filter fun r => stats.usedTheorems.map.contains (.decl r true true)
+  return some (res.expr, proof, used)
 
 /-- Builds `f.storeOptImpl` and `f.storeOptEq` for `f` and registers the second with `csimp`,
-or leaves everything alone when no rule matches. -/
+or leaves everything alone when no rule applies. -/
 def optimize (f : Name) : AttrM Unit := do
   let info ← getConstInfo f
   let some value := info.value? (allowOpaque := false) |
@@ -108,20 +94,21 @@ def optimize (f : Name) : AttrM Unit := do
   let rs := rules env
   if rs.isEmpty then
     throwError "`@[store_opt]`: no rule is registered; import the module with `store_opt_rule`"
-  -- Open the binders, match the whole result, and build both the replacement function and the
-  -- proof `∀ xs, f xs = impl xs`, which is the symmetry of the rule's theorem.
+  -- Open the binders, rewrite the body and build `∀ xs, f xs = impl xs` from the rewriting's
+  -- proof, then abstract the binders with function extensionality.
   let found? ← (lambdaTelescope value fun xs body => do
-    let body ← normalize body
-    for r in rs do
-      if let some args := matchRule r body then
-        trace[store_opt] "{f}: matched `{r.src}` twice, replacing with `{r.dst}`"
-        let impl ← mkLambdaFVars xs (mkAppN (mkConst r.dst) args)
-        let mut pf ← mkEqSymm (← mkAppM r.thm args)
-        for x in xs.reverse do
-          pf ← mkFunExt (← mkLambdaFVars #[x] pf)
-        return some (impl, pf)
-    trace[store_opt] "{f}: no rule matches"
-    return none : MetaM _).run'
+    let fxs := mkAppN (mkConst f (info.levelParams.map mkLevelParam)) xs
+    let body ← instantiateMVars (← zetaReduce body)
+    let some (new, pf, used) ← rewrite rs body | do
+      trace[store_opt] "{f}: no rule applies"
+      return none
+    trace[store_opt] "{f}: used {used}"
+    let impl ← mkLambdaFVars xs new
+    -- `f xs` and `body` are definitionally equal, which the kernel checks by unfolding `f`
+    let mut pf ← mkExpectedTypeHint pf (← mkEq fxs new)
+    for x in xs.reverse do
+      pf ← mkFunExt (← mkLambdaFVars #[x] pf)
+    return some (impl, pf) : MetaM _).run'
   let some (impl, eqProof) := found? | return
   let lvls := info.levelParams.map mkLevelParam
   addAndCompile <| .defnDecl {
