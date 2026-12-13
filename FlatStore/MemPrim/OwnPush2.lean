@@ -198,6 +198,57 @@ theorem setOwnW_allocW_comm {u : OwnStore K} (hw : Wf u.s) {k' : K} (p : Ptr k')
   rw [key]
   rfl
 
+/-- A claimed slot is dead: `OwnStore.alloc_slot_dead` without its `OWf`, which the claim itself
+never reads — only the header and the free list, both `Wf`'s. -/
+theorem alloc_slot_dead' {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f) :
+    hdrAlive ((st.tab (cls k)).hdr.read (slotOf (st.alloc k init).1.raw)) = false := by
+  have ht := hw.tabs (cls k)
+  obtain ⟨hd, hg, -⟩ := claim_slot_dead ht
+  rw [fst_alloc, claim_eq ht]
+  simp only [slotOf_mkRaw _ (show claimGen (st.tab (cls k)) ≤ maxGen by unfold claimGen; omega)]
+  exact hd
+
+/-- A live object is not the one a claim of another kind is about to hand out. -/
+theorem ne_alloc_of_alive' {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
+    {k' : K} (y : Ptr k') (hy : st.alive y = true) :
+    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((st.alloc k init).1).raw := by
+  by_cases hc : cls k' = cls k
+  · refine Or.inr fun hs => ?_
+    have ha := hdrAlive_of_alive hy
+    rw [hc, hs, alloc_slot_dead' hw k init] at ha
+    contradiction
+  · exact Or.inl fun e => hc (by rw [← kindIdx_inj e])
+
+/-- `ne_alloc_of_alive'` for a run of writes. -/
+theorem ne_allocW_of_alive' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    (hwr : WritesFields k wr) {k' : K} (y : Ptr k') (hy : st.alive y = true) :
+    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ (st.allocW k wr).1.raw := by
+  obtain ⟨init, hi⟩ := hwr
+  rw [Store.allocW_eq st k init wr hi]
+  exact ne_alloc_of_alive' hw k init y hy
+
+/-- The object an allocation hands out is alive after it, whatever the run of writes writes. -/
+theorem alive_allocW_self' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    (hwr : WritesFields k wr) : (st.allocW k wr).2.alive (st.allocW k wr).1 := by
+  obtain ⟨init, hi⟩ := hwr
+  rw [Store.allocW_eq st k init wr hi]
+  exact (alloc_fresh hw k init).1
+
+/-- Writing an own word changes no header, so it keeps the invariant: `Wf` is only about the
+header and the free list of each class, and `setOwnW` never touches either. -/
+theorem wf_setOwnW {u : OwnStore K} (hw : Wf u.s) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    Wf (u.setOwnW x o v).s := by
+  obtain ⟨s, pars⟩ := u
+  refine ⟨fun c => ?_⟩
+  show TabWf ((s.modifyTab (cls k) fun t =>
+    Table.mk t.hdr (OwnStore.writeOwnG t.fld x.raw o v) t.next t.freeHead).tab c)
+  by_cases hc : c = cls k
+  · subst hc
+    rw [tab_modifyTab_self]
+    exact tabWf_fld (hw.tabs _) _
+  · rw [tab_modifyTab_other _ _ _ (fun e => hc e.symm)]
+    exact hw.tabs c
+
 /-- `pushOwn2CW` with the emptying of the own fields written out: both allocations become plain
 `allocLinkW`, so only `wr1` and `wr2` are left. -/
 theorem pushOwn2CW_eq_allocLinkW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
