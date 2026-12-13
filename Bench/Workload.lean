@@ -410,12 +410,10 @@ room for the `n` nodes and `2n` edges the ring holds and `buildGenGrow` hands it
 the `gen-proof-grow` probe. The shape is `buildHMFrom`'s, for the same reason. -/
 def buildGenFrom (s₀ : Graph.Store) (n : Nat) :
     Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
-  let mut s := s₀
-  let mut ns : Array (Ptr Graph.Kind.node) := Array.emptyWithCapacity n
-  for i in [:n] do
-    let r := Graph.node.new s i.toUInt32 .nil
-    s := r.store
-    ns := ns.push r.ptr
+  -- The `n` nodes are independent allocations of one kind with nothing read in between, so they
+  -- are one batch: the node table leaves the store once.
+  let (ns, s₁) := Graph.node.newBatch s₀ n (fun i => i.toUInt32) (fun _ => .nil)
+  let mut s := s₁
   for i in [:n] do
     let a := ns[i]!
     s := genPushEdge s a ns[(i + 1) % n]!
