@@ -6,4 +6,5 @@ import FlatStore.MemPrim.Bits
 import FlatStore.MemPrim.Store
 import FlatStore.MemPrim.Spec
 import FlatStore.MemPrim.Own
+import FlatStore.MemPrim.OwnPush2
 import FlatStore.Schema.Syntax

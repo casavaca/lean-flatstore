@@ -541,5 +541,28 @@ theorem pushOwnCW_pushOwnCW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k
       OwnStore.setPar_setPar_comm _ (target o') w0 (OwnStore.ownerCodeG p1 o') B.1.raw
         (OwnStore.ownerCodeG n o) hslot_w0_p2.symm]
 
+namespace OwnMap
+
+/-- Push `b` then `c` onto the head of the own list the field `o` of `n` starts, in one pass:
+`pushOwnCW_pushOwnCW_eq` is what it equals two `pushOwnCW`s, which is where the invariant comes
+from. -/
+@[inline] def pushOwn2CW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
+    (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hw1 : WritesFields (target o) wr1) (hw2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.alive n := by own_tactic) :
+    Alloced (Ptr (target o)) (OwnMap K) :=
+  let r := u.toStore.pushOwn2CW n o o' wr1 wr2 cl
+  ⟨r.1, OwnMap.ofStore r.2 (by
+    show OwnStore.OWf (u.toStore.pushOwn2CW n o o' wr1 wr2 cl).2
+    have hw0 : u.toStore.ownWN n o = 0 ∨
+        u.toStore.s.alive (⟨u.toStore.ownWN n o⟩ : Ptr (target o)) = true := by
+      rw [OwnStore.ownWN_eq]
+      exact u.ownW_zero_or_alive n o hn
+    rw [pushOwnCW_pushOwnCW_eq u.owf.store n o o' htgt wr1 wr2 cl hw2 hc hn hw0]
+    exact ((u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc
+      (by own_tactic)).store.owf)⟩
+
+end OwnMap
+
 end MemPrim
 end FlatStore

@@ -1967,12 +1967,33 @@ def withCapacity (caps : List (K × Nat)) : OwnMap K :=
 theorem mk_eq {a b : OwnStore K} (ha : OWf a) (hb : OWf b) (h : a = b) :
     (⟨a, ha⟩ : OwnMap K) = ⟨b, hb⟩ := by subst h; rfl
 
+/-- The slot map beneath, for a lemma elsewhere that reasons about it directly: `OwnMap`'s own
+fields are private to this file so that nothing outside can build one that does not keep the
+invariant, and this is the one door `pushOwn2CW` (`OwnPush2.lean`) needs through it, since its
+proof needs `pushOwnCW_pushOwnCW_eq`, which imports this file and so cannot be proved in it. -/
+@[inline] def toStore (u : OwnMap K) : OwnStore K := u.store
+
+/-- The invariant `u.toStore` keeps. -/
+theorem owf (u : OwnMap K) : OWf u.toStore := u.wf
+
+/-- Build an `OwnMap` from a store already known to keep the invariant. -/
+@[inline] def ofStore (s : OwnStore K) (h : OWf s) : OwnMap K := ⟨s, h⟩
+
+@[simp] theorem toStore_ofStore (s : OwnStore K) (h : OWf s) : (ofStore s h).toStore = s := rfl
+
 @[simp, own_facts] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
     withCapacity caps = (empty : OwnMap K) :=
   mk_eq _ _ (OwnStore.withCapacity_eq_empty caps)
 
 /-- Whether `p` points at a live object. -/
 @[inline] def alive (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
+
+/-- What `OWf.own` gives for `n`'s own field `o`, with the back-pointer half dropped: the old
+head of the list `o` is the start of is nil or alive. -/
+theorem ownW_zero_or_alive (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (hn : u.alive n := by own_tactic) :
+    u.toStore.ownW n o = 0 ∨ u.toStore.s.alive (⟨u.toStore.ownW n o⟩ : Ptr (target o)) = true :=
+  (u.wf.own n o hn).imp_right And.left
 
 /-- A data field of `p`; a dead pointer reads `dflt f`. -/
 @[inline] def get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f := u.store.get p f
@@ -3637,12 +3658,8 @@ per node against the plain store's 393.
       pushOwnW_store_eq u n o o' htgt wr hw hn]
     exact (u.pushRefW n o o' htgt wr hw hn).store.wf⟩⟩
 
-/-- UNPROVEN estimate of two `pushOwnCW`. -/
-@[inline] def pushOwn2CW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
-    (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
-    (hn : u.alive n := by own_tactic) : Alloced (Ptr (target o)) (OwnMap K) :=
-  let r := u.store.pushOwn2CW n o o' wr1 wr2 cl
-  ⟨r.1, ⟨r.2, sorry⟩⟩
+-- `pushOwn2CW`'s `OwnMap` form is in `OwnPush2.lean`: its proof needs
+-- `pushOwnCW_pushOwnCW_eq`, which imports this file, so it cannot live here too.
 
 @[simp, own_facts high] theorem pushOwnCW_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (o' : Own (target o)) (htgt : target o' = target o) (wr cl : Mem → Nat → Mem)
