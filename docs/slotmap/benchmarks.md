@@ -1,12 +1,12 @@
 # Slot map benchmarks
 
-Two workloads. **The ring** frees nothing while it runs: it prices FlatStore's guarantees for a
-program that does not use them. **The churn** deletes objects, reuses their slots and reads
-handles that have died: it prices a program that does use them. One core of a Ryzen 7 3700X,
-Lean v4.37.0-rc1, each run in its own process, the median of 40 processes.
+**The ring** builds and walks a graph without freeing individual objects. **The churn**
+deletes objects, reuses slots and reads stale handles. We measured both on 2026-12-12
+on CPU 6 of a Ryzen 7 3700X with Lean v4.37.0-rc1, using 40 independent processes per
+variant and size.
 
-**How to read every table here: FlatStore is 100%.** A cell is that row's time as a share of
-FlatStore's. Above 100% the row is slower than FlatStore; below 100% it is faster.
+**FlatStore is 100% in the main comparison tables.** A percentage above 100% means the
+row took longer than FlatStore. Below 100% means it finished sooner.
 
 ## The ring
 
@@ -15,21 +15,22 @@ reads along every edge, `free` drops the whole structure.
 
 | n = 10⁶, FlatStore = 100% | `build` | `bump` | `sum` | `free` | **whole** |
 |---|---|---|---|---|---|
-| `Array` + index, loops by hand | 46% | 66% | 50% | 461% | **62%** |
-| `Array` + index, `for` loops | 46% | 102% | 195% | 622% | **92%** |
+| `Array` + index, loops by hand | 51% | 83% | 45% | 480% | **69%** |
+| `Array` + index, `for` loops | 51% | 100% | 175% | 634% | **97%** |
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| FlatStore, own field | 139% | 95% | 95% | 117% | **123%** |
-| `Std.HashMap` | 77% | 126% | 247% | 1391% | **144%** |
+| FlatStore, own field | 146% | 96% | 94% | 117% | **126%** |
+| `Std.HashMap` | 180% | 118% | 201% | 1449% | **203%** |
 
 The four phase columns are time. **whole** is the process's cycles, a cycle being one tick of the
 core's clock, with the cost of starting Lean's runtime taken off.
 
-- **An `Array` under an index is faster over the whole ring**: 92% with `for` loops, 62% with its
-  loops optimized by hand. It builds in 46% of the time. It can free no object.
-- **FlatStore reads in half the time of the `for` loops** (195%) and writes level with them
-  (102%); the loops by hand read in half of FlatStore's time (50%). **Dropping is its best
-  phase**: the `Array` rows and the hash map take 5 to 14 times as long.
-- **`Std.HashMap` takes 144%.** It builds faster, 77%, and writes, reads and drops slower.
+- **The hand-written `Array` loops take 69% of FlatStore's cycles.** The `for` version is
+  close to FlatStore at 97%. Both build in about half the time. Neither can free an object.
+- The `for` version matches FlatStore on `bump` and takes 175% on `sum`. The hand-written
+  version takes 45% on `sum`. Dropping the graph takes FlatStore 5.4 ms and the two arrays
+  25.9 and 34.2 ms.
+- **`Std.HashMap` takes 203% overall.** Its build time varied widely with time spent in the
+  kernel. See the [measurements](#measurements) below.
 
 ## The churn
 
@@ -41,9 +42,9 @@ to use.** One that does not is doing less work; its row is shown and not compare
 | n = 10⁶, FlatStore = 100% | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | **eight phases** |
 |---|---|---|---|---|---|---|---|---|---|
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| Build your own | 74% | 66% | 176% | 109% | 105% | 75% | 96% | 134% | **90%** |
-| `Std.HashMap` | 86% | 230% | 381% | 160% | 77% | 203% | 315% | 8899% | **229%** |
-| *tombstones, flat: does not reclaim, not compared* | *37%* | *71%* | *80%* | *84%* | *19%* | *49%* | *63%* | *205%* | *61%* |
+| Build your own | 81% | 69% | 257% | 106% | 112% | 77% | 93% | 135% | **93%** |
+| `Std.HashMap` | 97% | 240% | 582% | 168% | 87% | 209% | 338% | 8232% | **244%** |
+| *tombstones, flat: does not reclaim, not compared* | *40%* | *84%* | *119%* | *90%* | *22%* | *53%* | *66%* | *203%* | *68%* |
 
 Every cell has the benchmark's own driver, its random numbers and handle table, taken off.
 **Build your own** is the same structure written by hand, in the best layout we know, with no
@@ -51,17 +52,16 @@ theorems.
 
 | eight phases, FlatStore = 100% | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| Build your own | 90% | 90% | 87% |
-| `Std.HashMap` | 195% | 229% | 218% |
+| Build your own | 88% | 93% | 86% |
+| `Std.HashMap` | 179% | 244% | 232% |
 
-- **Build your own is faster: 90% of FlatStore's time, and 87–90% at the other two sizes.** It
-  fills in three quarters of the time and reads in two thirds. FlatStore deletes faster: Build
-  your own takes 176% there. The aim is for FlatStore to be level with this row.
-- **`Std.HashMap` takes more than twice FlatStore's time**, and more in every phase that reads or
-  deletes. It inserts faster, 86% in `fill` and 77% in `refill`.
-- **`fill` is the one phase where FlatStore is behind both**, 74% and 86%. Every row is given
-  its room before the phase starts, FlatStore through `withCapacity`, so no row there is on the
-  **growth path**.
+- **Build your own takes 93% of FlatStore's time** at 10⁶ objects and 86–88% at the other
+  sizes. It leads in `read` (69%), `mixed` (77%) and `fill` (81%). FlatStore has its largest
+  advantage in `delete`, where Build your own takes 257%.
+- **`Std.HashMap` takes 244% overall** at 10⁶ objects. It is close on `fill` (97%) and ahead
+  on `refill` (87%). FlatStore wins every phase that reads or deletes.
+- Each row reserves capacity before `fill`. FlatStore still appends the words of each fresh
+  slot. Reserving space avoids copying a growing array, while the first writes touch new pages.
 
 <details>
 <summary>What each row is</summary>
@@ -104,36 +104,54 @@ has no operation that visits every live object of a kind.
 
 </details>
 
+<a id="measurements"></a>
+
 <details>
 <summary>The measurements in ms, cycles and instructions</summary>
 
-The ring at n = 10⁶. An **instruction** is one machine instruction executed; cycles and
-instructions are counted over the whole process. **Startup** is what a process spends starting
-Lean's runtime, 0.127·10⁹ cycles and 30.1 ms for every row; **whole** above has it subtracted.
+The ring at n = 10⁶. The process columns count user and kernel cycles together and
+instructions in user space only. They include startup, which took a median of 0.128·10⁹
+cycles and 30.5 ms. The **whole** ratios above subtract startup cycles.
 
 | n = 10⁶ | `build` ms | `bump` ms | `sum` ms | `free` ms | process ms | cycles ×10⁹ | instructions ×10⁹ |
 |---|---|---|---|---|---|---|---|
-| `Array` + index, loops by hand | 59.0 | 29.1 | 12.6 | 24.9 | 156.3 | 0.655 | 1.549 |
-| `Array` + index, `for` loops | 58.6 | 45.0 | 49.0 | 33.6 | 216.8 | 0.906 | 2.257 |
-| FlatStore | 128.6 | 44.2 | 25.1 | 5.4 | 233.8 | 0.976 | 3.111 |
-| FlatStore, own field | 178.8 | 42.0 | 23.8 | 6.3 | 281.1 | 1.174 | 3.532 |
-| `Std.HashMap` | 99.5 | 55.8 | 62.1 | 75.1 | 323.8 | 1.353 | 3.460 |
+| `Array` + index, loops by hand | 60.6 | 38.6 | 12.7 | 25.9 | 168.1 | 0.703 | 1.549 |
+| `Array` + index, `for` loops | 60.7 | 46.6 | 49.9 | 34.2 | 223.1 | 0.929 | 2.256 |
+| FlatStore | 117.8 | 46.4 | 28.5 | 5.4 | 230.2 | 0.957 | 2.814 |
+| FlatStore, own field | 171.8 | 44.4 | 26.9 | 6.3 | 280.4 | 1.169 | 3.234 |
+| `Std.HashMap` | 212.1 | 54.5 | 57.3 | 78.2 | 433.5 | 1.810 | 3.460 |
 
-`build` is 63% of FlatStore's four phases and 31% of the `Array` `for` row's, so the whole-ring
-figure is mostly the build. The **whole** column at the other sizes, for the four other rows
-top to bottom: 56%, 82%, 126% and 128% at n = 125000; 62%, 94%, 124% and 149% at n = 2·10⁶.
+`build` accounts for 59.5% of FlatStore's four phases and 32% of the `Array` `for` row's.
+The middle half of the 40 build times spans 115.5–120.2 ms for FlatStore and 190.3–236.2 ms
+for the hash map.
+
+The **whole** ratios include kernel cycles. To show how much these contribute, the last two
+columns give median kernel cycles per process, including startup, in billions.
+
+| Ring | whole at 125000 | whole at 10⁶ | whole at 2·10⁶ | kernel at 10⁶ | kernel at 2·10⁶ |
+|---|---|---|---|---|---|
+| `Array` + index, loops by hand | 62% | 69% | 91% | 0.061 | 0.555 |
+| `Array` + index, `for` loops | 84% | 97% | 122% | 0.062 | 0.544 |
+| FlatStore | 100% | 100% | 100% | 0.054 | 0.110 |
+| FlatStore, own field | 126% | 126% | 144% | 0.061 | 0.446 |
+| `Std.HashMap` | 128% | 203% | 313% | 0.567 | 2.919 |
+
+At 2·10⁶ the `Array` `for` row used slightly fewer user cycles than FlatStore (1.641 vs
+1.693 billion). Its higher kernel cost reverses the order for **whole**. The large-size
+ratios and the hash map's build time are particularly sensitive to memory conditions.
 
 The churn at n = 10⁶, ms, before the driver is taken off:
 
 | n = 10⁶, ms | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | eight phases |
 |---|---|---|---|---|---|---|---|---|---|
-| FlatStore | 39.2 | 134.3 | 41.8 | 125.0 | 43.2 | 212.4 | 62.5 | 2.7 | 661.1 |
-| Build your own | 32.8 | 95.9 | 69.0 | 134.8 | 45.2 | 166.1 | 60.8 | 3.2 | 607.7 |
-| `Std.HashMap` | 35.8 | 282.9 | 142.1 | 187.9 | 34.3 | 404.8 | 166.5 | 118.4 | 1372.7 |
-| tombstones, flat | 23.5 | 101.7 | 34.7 | 108.4 | 12.2 | 116.9 | 44.6 | 4.1 | 446.1 |
-| driver alone | 14.4 | 20.1 | 6.1 | 21.0 | 4.8 | 26.1 | 14.0 | 1.4 | 107.9 |
+| FlatStore | 37.2 | 117.9 | 27.1 | 108.3 | 38.5 | 191.3 | 55.7 | 2.7 | 578.7 |
+| Build your own | 33.0 | 87.0 | 60.3 | 113.9 | 42.4 | 151.7 | 52.7 | 3.2 | 544.3 |
+| `Std.HashMap` | 36.4 | 259.3 | 129.1 | 169.6 | 34.0 | 376.6 | 154.8 | 110.5 | 1270.4 |
+| tombstones, flat | 23.6 | 102.2 | 31.2 | 99.0 | 12.2 | 111.2 | 41.3 | 4.1 | 424.9 |
+| driver alone | 14.5 | 17.0 | 5.9 | 18.9 | 4.8 | 21.4 | 14.0 | 1.4 | 97.9 |
 
-FlatStore's `drop` is 1.4 ms with the driver off, which is why the hash map's 110 ms is 8130%.
+Percentages use unrounded phase medians. After subtracting the driver, `drop` takes 1.325 ms
+for FlatStore and 109.075 ms for the hash map, giving 8232%.
 
 </details>
 
@@ -141,14 +159,15 @@ FlatStore's `drop` is 1.4 ms with the driver off, which is why the hash map's 11
 <summary>Build your own in four writings, and what each structure allocates</summary>
 
 The Build your own row was written four ways. All four run in the churn and reach the same
-checksum.
+checksum. This table uses the probe run, where `churn-arena1l` took 94% of FlatStore's time.
+The main run measured 93%.
 
 | writing | variant | allocates on a delete or a reuse | eight phases, FlatStore = 100% |
 |---|---|---|---|
-| a record per slot, updated with `Array.modify` | `churn-arena-rec` | once each | 189% |
-| four parallel arrays | `churn-arena` | no | 110% |
-| generations in one array, key and value interleaved in another | `churn-arena2l` | no | 97% |
-| generation, key and value in one array | `churn-arena1l` | no | 93% |
+| a record per slot, updated with `Array.modify` | `churn-arena-rec` | once each | 192% |
+| four parallel arrays | `churn-arena` | no | 112% |
+| generations in one array, key and value interleaved in another | `churn-arena2l` | no | 98% |
+| generation, key and value in one array | `churn-arena1l` | no | 94% |
 
 The first is the writing that comes to mind, `slots.modify i fun s => { s with … }`. It reads as
 an update in place, and it allocates a record on every delete and every reuse. Nothing in its
@@ -159,10 +178,10 @@ counted with `scripts/alloc-count.sh` at n = 10⁵, good to ±4.
 
 | over the driver | `fill`, 10⁵ inserts | `delete`, 5·10⁴ | `stale`, 10⁵ probes | `refill`, 5·10⁴ inserts |
 |---|---|---|---|---|
-| FlatStore | 0 | 1 | −1 | 1 |
-| Build your own | 5 | 3 | −1 | 4 |
-| `Std.HashMap` | 200,003 | −1 | 50,000 | 100,003 |
-| tombstones, flat | 1 | 1 | −1 | 2 |
+| FlatStore | 1 | 1 | −1 | 3 |
+| Build your own | 5 | 4 | −1 | 4 |
+| `Std.HashMap` | 200,003 | 2 | 49,999 | 100,003 |
+| tombstones, flat | 1 | 2 | 0 | 2 |
 
 FlatStore, Build your own and the flat tombstones allocate nothing per operation. The hash map
 allocates two objects per insertion and one per probe that hits.
@@ -178,10 +197,10 @@ The ring:
 - Objects are visited in the order they were allocated.
 - Every edge list has two edges, so a walk's fixed cost is spread over two steps.
 - The whole figure is one `build`, one `bump`, one `sum` and one `free`.
-- Every row is given its room before it builds, so no row pays for growing.
+- Every row reserves capacity before filling. First writes still touch new pages.
 - FlatStore's row uses the generated walks and the `Array` rows do not. With a `for` and a cursor
-  on both sides (`arrayidx` against `gen-for`) the `Array` takes 69% of FlatStore's cycles; with
-  a hand-written tail recursion on both (`arrayidx2` against `gen`) it takes 67%.
+  on both sides (`arrayidx` against `gen-for`) the `Array` takes 71% of FlatStore's cycles. With
+  a hand-written tail recursion on both (`arrayidx2` against `gen`) it takes 73%.
 
 The churn:
 
@@ -193,7 +212,8 @@ The churn:
 - `stale` runs before `refill`, so a stale handle to a reused slot is probed only in `mixed`.
 - `read` and `stale` walk the same permutation.
 - The driver's time is an estimate: `churn-null` meets no dead handle, so its loops lack a
-  branch the others have. `delete` leans on it most, the driver being 22% of FlatStore's.
+  branch the others have. The driver accounts for 22% of FlatStore's `delete` time and about
+  half of its `drop` time.
 - The eight phases added up are this benchmark's weighting; a program weighs them its own way.
 
 </details>
@@ -207,54 +227,64 @@ off).
 
 | probe | compared with (= 100%) | what differs | takes |
 |---|---|---|---|
-| `gen` | FlatStore (ring) | edge lists walked by a hand-written tail recursion, two fields read under one test | 93% |
-| `gen-proofmod` | FlatStore (ring) | the write is one `modifyLabel` instead of a read and a `setLabel` | 100% |
-| `gen-for` | FlatStore (ring) | no generated walk: a `for` with a cursor the user keeps | 134% |
-| `gen-proof-grow` | FlatStore (ring) | the store starts empty and grows | 105% |
-| `own-gen3` | FlatStore, own field | a push written as `take`, `newInto` and `put` instead of `pushFirstEdge` | 119% |
-| `own-gen-grow` | FlatStore, own field | the store starts empty and grows | 106% |
-| `hashmap-grow` | `Std.HashMap` (ring) | the maps start empty and grow | 125% |
-| `churn-gen-naive` | FlatStore (churn) | a checked getter and setter per field, no proof passed on | 104% |
-| `churn-gen-grow` | FlatStore (churn) | the store starts empty and grows | 100% |
-| `churn-arena2l` | Build your own | key and value interleaved in a second array | 104% |
-| `churn-arena` | Build your own | four parallel arrays | 118% |
-| `churn-arena-rec` | Build your own | a record per slot, updated with `Array.modify` | 192% |
-| `churn-hashmap-pack` | `Std.HashMap` (churn) | the record packed into one `Nat`; needs keys below 2³¹ | 63% |
-| `churn-tomb` | tombstones, flat | `Array (Option Rec)`: two heap objects per live entry | 229% |
+| `gen` | FlatStore (ring) | edge lists walked by a hand-written tail recursion, two fields read under one test | 90% |
+| `gen-proofmod` | FlatStore (ring) | the write is one `modifyLabel` instead of a read and a `setLabel` | 97% |
+| `gen-for` | FlatStore (ring) | no generated walk: a `for` with a cursor the user keeps | 137% |
+| `gen-proof-grow` | FlatStore (ring) | the store starts empty and grows | 158% |
+| `own-gen3` | FlatStore, own field | a push written as `take`, `newInto` and `put` instead of `pushFirstEdge` | 116% |
+| `own-gen-grow` | FlatStore, own field | the store starts empty and grows | 157% |
+| `hashmap-grow` | `Std.HashMap` (ring) | the maps start empty and grow | 115% |
+| `churn-gen-naive` | FlatStore (churn) | a checked getter and setter per field, no proof passed on | 108% |
+| `churn-gen-grow` | FlatStore (churn) | the store starts empty and grows | 102% |
+| `churn-arena2l` | Build your own | key and value interleaved in a second array | 105% |
+| `churn-arena` | Build your own | four parallel arrays | 119% |
+| `churn-arena-rec` | Build your own | a record per slot, updated with `Array.modify` | 205% |
+| `churn-hashmap-pack` | `Std.HashMap` (churn) | the record packed into one `Nat`; needs keys below 2³¹ | 59% |
+| `churn-tomb` | tombstones, flat | `Array (Option Rec)`: two heap objects per live entry | 231% |
 
-`gen`'s 93% is its `sum`, which takes 60% of FlatStore's: the hand-written recursion reads two
-fields under one liveness test. The checked accessors of `churn-gen-naive` cost 15% in `stale`
-and little elsewhere. Starting empty costs FlatStore 8% of the ring's `build` and 14% of the
-churn's `fill`, which over the churn's eight phases is half a point; it costs the hash map 74%
-of its `build`.
+The hand-written recursion in `gen` reads two fields under one liveness test. Its `sum` takes
+53% of the generated walk's time. The checked accessors in `churn-gen-naive` add 20% to
+`stale` and 8% to the eight phases combined.
+
+Starting empty increased FlatStore's ring `build` time by 99% and churn `fill` by 15%.
+The hash map's ring `build` took 22% longer without reservation. These comparisons use
+controls from the same probe run. The reserved hash map's `build` alone varied from
+212.1 ms in the main run to 356.6 ms in the probe run, with median kernel cycles rising
+from 0.567 to 1.142 billion.
 
 </details>
 
 <details>
 <summary>Measuring, reproducing, and how far to trust a percentage</summary>
 
-`scripts/bench-cycles.sh` runs each variant at n = 125000, 10⁶ and 2·10⁶:
+The main runs of `scripts/bench-cycles.sh` cover n = 125000, 10⁶ and 2·10⁶.
 
-- one run per process, the order shuffled within each of the 40 rounds, pinned to one core;
-- `perf stat` counts instructions and cycles; phase times are read from the benchmark's output;
-- every variant of a workload has to print the same checksum, or the script stops;
-- `startup`, a variant that does nothing, runs each round and is subtracted;
-- a variant's processes are split into clusters by front-end stall cycles and the faster
-  cluster's median is reported; no variant split in the runs published here;
-- when little memory is free the script makes the kernel reclaim page cache before the first run.
+- Each of 40 rounds shuffles the order and runs each case in a fresh process on one core.
+- `perf stat` counts instructions and cycles. The benchmark reports phase times.
+- The script checks each nonzero checksum against its group at the same size. The driver
+  runs in a separate group.
+- Each round includes `startup`, an empty workload used to estimate process overhead.
+- The script checks for separate clusters of front-end stall cycles. No cases split in
+  these runs, so all 40 samples per case contributed to the medians.
+- When little memory is free the script asks the kernel to reclaim page cache before the first
+  run. For these measurements the temporary allocation was reduced from 10 GiB to 6 GiB to
+  stay within available memory. The timed workloads and the analysis were unchanged.
 
 **A percentage is good to several points and no better.** Six measurements of the ring on
 unchanged code, relinked in between, put the `Array` `for` row's share of FlatStore's cycles
-over a range of five points. Each workload's figures here are one run of 40 processes; the
-probes are a second run at n = 10⁶, with the rows they are compared with measured again in it.
+over a range of five points. Each main run used 40 processes per variant and size.
+The probes used a separate run at n = 10⁶ with their controls measured again.
 
 ```
 lake build
 # the ring's rows, then the churn's: every published row, and nothing else; each run's
 # last table is this page's table, in percent of the FlatStore row
-scripts/bench-cycles.sh
-# a probe, at the one size its row is published at, against the row it is compared with
-scripts/bench-cycles.sh --ns 1000000 --variants "gen-for gen-proof"
+scripts/bench-cycles.sh --cpu 6 --out main.csv
+# The two probe runs include their controls.
+scripts/bench-cycles.sh --cpu 6 --ns 1000000 --out ring-probes.csv \
+  --variants "gen-proof own-gen hashmap arrayidx2 arrayidx gen gen-proofmod gen-for gen-proof-grow own-gen3 own-gen-grow hashmap-grow"
+scripts/bench-cycles.sh --cpu 6 --ns 1000000 --out churn-probes.csv \
+  --variants "churn-gen churn-arena1l churn-hashmap churn-tomb-flat churn-gen-naive churn-gen-grow churn-arena2l churn-arena churn-arena-rec churn-hashmap-pack churn-tomb churn-null"
 # one variant, n = 10⁶, six runs in one process, timed per phase
 .lake/build/bin/bench gen-proof 1000000 6
 # allocations per phase, counted exactly under callgrind

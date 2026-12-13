@@ -177,6 +177,30 @@ leaving only gap padding out of line. -/
     (fun _ _ h => Quotient.sound fun j => by
       rw [getD_put, getD_put, getD_of_equiv h j]) m
 
+theorem write_at_size (a : Array Nat) (v : Nat) :
+    write (Quotient.mk _ a) a.size v = Quotient.mk setoid (a.push v) := by
+  change Quotient.mk setoid (put a a.size v) = _
+  simp [put]
+
+/-- Use `push` when the first write is exactly at the end of the array. Equivalent arrays
+can have different lengths, so `push` must agree with `wr` at the end of *every* array. -/
+@[inline] def writeBatch (m : Mem) (base : Nat) (push : Array Nat → Array Nat)
+    (wr : Mem → Nat → Mem)
+    (h : ∀ a, (Quotient.mk setoid (push a) : Mem) = wr (Quotient.mk _ a) a.size) : Mem :=
+  Quotient.lift (fun a => if base = a.size then Quotient.mk setoid (push a)
+    else wr (Quotient.mk _ a) base) (by
+      intro a b hab
+      simp only [h]
+      split <;> split <;> simp_all only [Quotient.sound hab]) m
+
+theorem writeBatch_eq (m : Mem) (base push wr h) :
+    writeBatch m base push wr h = wr m base := by
+  induction m using Mem.ind with
+  | _ a =>
+    change (if base = a.size then (Quotient.mk setoid (push a) : Mem)
+      else wr (Quotient.mk _ a) base) = _
+    by_cases he : base = a.size <;> simp [he, h] <;> rfl
+
 /-- The value at address `i` as a word. -/
 def readU64 (m : @& Mem) (i : Nat) : UInt64 := (m.read i).toUInt64
 

@@ -465,6 +465,23 @@ single write, with no loop and no closure. -/
     else writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
   else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
 
+/-- The one-word case of `writeField` at the end of the array. -/
+@[inline] def pushField (a : Array Nat) {k : K} (f : Field k) (v : Ty f)
+    (hw : (codec f).words = 1) : Array Nat :=
+  if (codec f).wide = false then a.push ((codec f).encW v ⟨0, by omega⟩).toNat
+  else a.push ((codec f).encN v ⟨0, by omega⟩)
+
+theorem size_pushField (a : Array Nat) {k : K} (f : Field k) (v : Ty f) (hw) :
+    (pushField a f v hw).size = a.size + 1 := by
+  unfold pushField
+  split <;> simp
+
+theorem pushField_eq (a : Array Nat) {k : K} (f : Field k) (v : Ty f) (hw) :
+    (Quotient.mk Mem.setoid (pushField a f v hw) : Mem) =
+      writeField (Quotient.mk _ a) a.size f v := by
+  cases hd : (codec f).wide <;>
+    simp [pushField, writeField, hw, hd, writeOne, Mem.writeU64, Mem.write_at_size]
+
 /-! ### The same writes to a machine-word address
 
 `writeOneAt`, `writeRangeAt` and `writeFieldAt` are `writeOne`, `writeRange` and `writeField` with

@@ -21,15 +21,16 @@ On this memory FlatStore implements:
 
   | n = 10⁶ | takes, of FlatStore's |
   |---|---|
-  | ring (frees nothing): `Array` + index, `for` loops | 92% |
-  | ring: `Array` + index, loops by hand | 62% |
-  | ring: `Std.HashMap` | 144% |
-  | churn (deletes, reuses, reads stale handles): Build your own | 90% |
-  | churn: `Std.HashMap` | 229% |
+  | ring (frees nothing): `Array` + index, `for` loops | 97% |
+  | ring: `Array` + index, loops by hand | 69% |
+  | ring: `Std.HashMap` | 203% |
+  | churn (deletes, reuses, reads stale handles): Build your own | 93% |
+  | churn: `Std.HashMap` | 244% |
 
   Build your own is the same structure written by hand in the best layout we know, with no
-  theorems; the aim is to be level with it. Neither `Array` row can free an object. Every phase
-  on its own: [the slot map's page](docs/slotmap/README.md#performance).
+  theorems. The aim is to be level with it. Neither `Array` row can free an object. The hash
+  map's ring build varied substantially with kernel time. See the [phase breakdown](docs/slotmap/README.md#performance)
+  and [kernel measurements](docs/slotmap/benchmarks.md#measurements).
 
 ## Using it
 

@@ -159,21 +159,42 @@ at a literal offset, and the proof that it writes what `alloc`'s run over `field
 
 The field each write names is a constructor, so its codec and its offset reduce where the write
 is compiled; `alloc`'s run holds a list element instead, and has to read the codec out of the
-schema and reach its encoder through a closure. The proof is `rfl`: unfolding `fields k` and
-`initFields` gives this very line of writes. -/
+schema and reach its encoder through a closure. Unfolding `initFields` gives this line by `rfl`.
+
+When all data fields are one word, their offsets are 0, 1, … . For two or more such fields
+generate a second line of pushes with one shared check in `Mem.writeBatch`. The size after
+each push gives the next field's address. Own fields follow the data and are handled separately. -/
 private def allocWriter (kindId ft : Ident) (spec : KindSpec)
     (newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt)) :
     CommandElabM (Term × Term) :=
   withFreshMacroScope do
     let mId := mkIdent (← MonadQuotation.addMacroScope `m)
     let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
+    let aId := mkIdent (← MonadQuotation.addMacroScope `a)
+    let batch := spec.fields.size >= 2 && spec.fields.all (·.words == 1)
+    let mut pushes : Term := aId
     let mut body : Term := mId
     for f in spec.fields do
       let fieldPat := mkIdent (ft.getId ++ f.name)
       let idxLit := Syntax.mkNumLit (toString f.index)
       body ← `(_root_.FlatStore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
         $fieldPat ($(mkIdent f.name) : Schema.Ty (k := $kindId) $fieldPat))
+      if batch then
+        pushes ← `(_root_.FlatStore.MemPrim.pushField (k := $kindId) $pushes $fieldPat
+          ($(mkIdent f.name) : Schema.Ty (k := $kindId) $fieldPat) rfl)
     let wr ← `(fun $mId $baseId => $body)
+    if batch then
+      let fast ← `(fun $mId $baseId => _root_.FlatStore.Mem.writeBatch $mId $baseId
+        (fun $aId => $pushes) $wr (by
+          intro a
+          simp only [_root_.FlatStore.MemPrim.pushField_eq, _root_.FlatStore.MemPrim.size_pushField]
+          <;> rfl))
+      let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
+        (fun f => match f with $newArms:matchAlt*) (by
+          intro m base
+          rw [_root_.FlatStore.Mem.writeBatch_eq]
+          <;> rfl))
+      return (fast, pf)
     let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
       (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
     return (wr, pf)

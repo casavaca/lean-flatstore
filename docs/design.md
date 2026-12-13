@@ -83,6 +83,18 @@ the call to `putGrow` on each append. At n = 10⁶ this saves 96 million user in
 test on a `Nat` write. Word-addressed updates through `putAt`, including the two updates to the
 node's list head, still check the bounds first and go straight to `uset`.
 
+For a kind with at least two data fields, each one word wide, `slot_schema` also generates a
+batch of pushes. For example, if an edge starts at word 6 and the field array has length 6,
+pushing `src` makes its length 7, so `dst` and then `next` can follow without another address
+check. Each push still checks capacity. If the initial length differs, the ordinary writer
+handles both gaps and reused slots. A multiword field keeps the whole kind on that writer.
+Own fields are initialized separately.
+
+The length test is internal to `Mem.writeBatch`. Two arrays that differ only by trailing zeros
+may take different branches. The generated proof uses `pushField_eq` and `size_pushField` to
+show that the pushes agree with the ordinary writer at the end of every array. That is enough
+to prove `writeBatch_eq` for every memory, including shared ones.
+
 ## The array under a memory
 
 A memory is an `Array Nat`: word `i` is element `i`, and a `Nat` below `2^63` is stored in the
