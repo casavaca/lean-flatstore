@@ -356,6 +356,26 @@ theorem modifyPar_allocW_comm (u : OwnStore K) (c : Fin numCls) (g : Mem → Mem
   rfl
 
 
+/-- The one-pass write a push's own back-pointer makes, with its own `if` written out: first the
+old head's back-pointer, conditionally, then the new object's, always. -/
+theorem modifyPar_writeParG_ite (u : OwnStore K) (k' : K) (b : Bool) (w v w2 v2 : Nat) :
+    (u.modifyPar (cls k') fun m => OwnStore.writeParG (if b then m else OwnStore.writeParG m w v)
+        w2 v2) =
+      (if b then u else u.setPar k' w v).setPar k' w2 v2 := by
+  cases b with
+  | true => rfl
+  | false =>
+    show u.modifyPar (cls k') (fun m => OwnStore.writeParG (OwnStore.writeParG m w v) w2 v2) =
+      (u.setPar k' w v).setPar k' w2 v2
+    unfold OwnStore.setPar
+    rw [OwnStore.modifyPar_eq, OwnStore.modifyPar_eq, OwnStore.modifyPar_eq,
+      Vector.getElem_set_self, Vector.set_set]
+
+/-- Two back-pointer passes at kinds of the same class are the same pass. -/
+theorem setPar_cls_eq (u : OwnStore K) {k1 k2 : K} (h : cls k1 = cls k2) (w v : Nat) :
+    u.setPar k1 w v = u.setPar k2 w v := by
+  unfold OwnStore.setPar; rw [h]
+
 /-- `pushOwn2CW` with the emptying of the own fields written out: both allocations become plain
 `allocLinkW`, so only `wr1` and `wr2` are left. -/
 theorem pushOwn2CW_eq_allocLinkW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k)
@@ -389,7 +409,7 @@ theorem pushOwnW_explicit {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o 
 
 theorem pushOwnCW_pushOwnCW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own k)
     (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
-    (hwr1 : WritesFields (target o) wr1) (hwr2 : WritesFields (target o) wr2)
+    (hwr2 : WritesFields (target o) wr2)
     (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.s.alive n)
     (hw0 : u.ownWN n o = 0 ∨ u.s.alive (⟨u.ownWN n o⟩ : Ptr (target o)) = true) :
     u.pushOwn2CW n o o' wr1 wr2 cl =
@@ -447,7 +467,79 @@ theorem pushOwnCW_pushOwnCW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k
   dsimp only
   generalize hB_def : s1.allocW (target o) wr2 = B
   simp only [ownWN_modifyPar, ownWN_setPar, ownWN_setOwnW_self]
-  exact (0 : Nat)
+  let wr2' := fun m base => OwnStore.clearOwnsAt (wr2 m base) base (owns (target o))
+  have hp2_alive : B.2.s.alive B.1 := by
+    rw [← hB_def]; exact alive_allocW_self' hw_s1 (target o) wr2'
+  have hslot_p1_p2 : slotOf p1.raw ≠ slotOf B.1.raw := by
+    rw [← hB_def]
+    exact (slot_ne_allocW_of_alive' hw_s1 (target o) wr2' p1 hp1_alive).resolve_left (· rfl)
+  have hoaddr_n_p2 : cls k ≠ cls (target o) ∨ OwnStore.oaddr B.1 o' ≠ OwnStore.oaddr n o := by
+    by_cases hcls : cls k = cls (target o)
+    · have hslot : slotOf n.raw ≠ slotOf B.1.raw := by
+        rw [← hB_def]
+        exact (slot_ne_allocW_of_alive' hw_s1 (target o) wr2' n hn_s1).resolve_left (fun h => h hcls)
+      exact Or.inr (oaddr_ne_of_slot_ne (k := target o) (k' := k) hcls.symm hslot.symm o' o)
+    · exact Or.inl hcls
+  have hu_w0 : w0 = 0 ∨ u.s.alive (⟨w0⟩ : Ptr (target o)) = true := hw0_def ▸ hw0
+  have hp1_ne_zero : p1.raw ≠ 0 := raw_ne_zero hw_s1 p1 hp1_alive
+  unfold OwnStore.put
+  simp only [modifyPar_writeParG_ite, OwnStore.modifyPar_ite_setPar]
+  by_cases hz : w0 = 0
+  · subst hz
+    simp only [beq_self_eq_true, if_true, OwnStore.modifyPar_id, beq_iff_eq,
+      show (p1.raw == 0) = false from by simpa using hp1_ne_zero, Bool.false_eq_true, if_false,
+      ite_false]
+    rw [OwnStore.setOwnW_setPar_comm _ B.1 o' p1.raw _ p1.raw (OwnStore.ownerCodeG n o),
+      OwnStore.setOwnW_setOwnW_comm (B.2.setOwnW p1 o' 0) n o p1.raw B.1 o' p1.raw
+        (hoaddr_n_p2.imp_left Ne.symm),
+      OwnStore.setOwnW_setPar_comm _ n o B.1.raw _ p1.raw (OwnStore.ownerCodeG n o),
+      OwnStore.setOwnW_setOwnW_self,
+      OwnStore.setPar_setPar_comm _ (target o) p1.raw (OwnStore.ownerCodeG n o) B.1.raw
+        (OwnStore.ownerCodeG n o) hslot_p1_p2.symm,
+      setPar_cls_eq _ (congrArg cls htgt.symm) p1.raw (OwnStore.ownerCodeG n o),
+      OwnStore.setPar_setPar_self]
+  · have hu_w0' := hu_w0.resolve_left hz
+    let wr1' := fun m base => OwnStore.clearOwnsAt (wr1 m base) base (owns (target o))
+    have hne_w0_p1 : w0 ≠ p1.raw := by
+      rw [← hp1_def]
+      exact (ne_allocW_of_alive' hw (target o) wr1' (⟨w0⟩ : Ptr (target o)) hu_w0').resolve_left
+        (· rfl)
+    have hw0_alive_s1 : s1.s.alive (⟨w0⟩ : Ptr (target o)) := by
+      rw [← hs1_def]
+      show (u.s.allocW (target o) wr1').2.alive (⟨w0⟩ : Ptr (target o)) = true
+      rw [alive_allocW_other' hw (target o) wr1' (⟨w0⟩ : Ptr (target o)) (Or.inr
+        (hp1_def ▸ hne_w0_p1))]
+      exact hu_w0'
+    have hslot_w0_p2 : slotOf w0 ≠ slotOf B.1.raw := by
+      rw [← hB_def]
+      exact (slot_ne_allocW_of_alive' hw_s1 (target o) wr2' (⟨w0⟩ : Ptr (target o)) hw0_alive_s1)
+        |>.resolve_left (· rfl)
+    have hslot_w0_p1 : slotOf w0 ≠ slotOf p1.raw := by
+      rw [← hp1_def]
+      exact (slot_ne_allocW_of_alive' hw (target o) wr1' (⟨w0⟩ : Ptr (target o)) hu_w0')
+        |>.resolve_left (· rfl)
+    simp only [beq_iff_eq, show (p1.raw == 0) = false from by simpa using hp1_ne_zero,
+      show (w0 == 0) = false from by simpa using hz, Bool.false_eq_true, if_false, ite_false]
+    rw [← OwnStore.setOwnW_setPar_comm (B.2.setOwnW p1 o' w0) n o p1.raw (target o) p1.raw
+          (OwnStore.ownerCodeG n o),
+        ← OwnStore.setOwnW_setPar_comm ((B.2.setOwnW p1 o' w0).setPar (target o) p1.raw
+          (OwnStore.ownerCodeG n o)) n o p1.raw (target o') w0 (OwnStore.ownerCodeG p1 o')]
+    rw [OwnStore.setOwnW_setOwnW_comm (((B.2.setOwnW p1 o' w0).setPar (target o) p1.raw
+        (OwnStore.ownerCodeG n o)).setPar (target o') w0 (OwnStore.ownerCodeG p1 o')) n o p1.raw
+        B.1 o' p1.raw (hoaddr_n_p2.imp_left Ne.symm),
+      OwnStore.setOwnW_setOwnW_self]
+    rw [OwnStore.setOwnW_setPar_comm _ B.1 o' p1.raw (target o') w0 (OwnStore.ownerCodeG p1 o')]
+    rw [OwnStore.setOwnW_setPar_comm _ B.1 o' p1.raw (target o) p1.raw (OwnStore.ownerCodeG n o)]
+    rw [OwnStore.setOwnW_setPar_comm _ n o B.1.raw (target o') w0 (OwnStore.ownerCodeG p1 o')]
+    rw [OwnStore.setOwnW_setPar_comm _ n o B.1.raw (target o) p1.raw (OwnStore.ownerCodeG n o)]
+    simp only [setPar_cls_eq (k2 := target o') _ (congrArg cls htgt.symm)]
+    rw [OwnStore.setPar_setPar_comm _ (target o') p1.raw (OwnStore.ownerCodeG n o) w0
+        (OwnStore.ownerCodeG p1 o') hslot_w0_p1,
+      OwnStore.setPar_setPar_comm _ (target o') p1.raw (OwnStore.ownerCodeG n o) B.1.raw
+        (OwnStore.ownerCodeG n o) hslot_p1_p2.symm,
+      OwnStore.setPar_setPar_self,
+      OwnStore.setPar_setPar_comm _ (target o') w0 (OwnStore.ownerCodeG p1 o') B.1.raw
+        (OwnStore.ownerCodeG n o) hslot_w0_p2.symm]
 
 end MemPrim
 end FlatStore
