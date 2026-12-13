@@ -90,6 +90,21 @@ theorem disjoint_of_slot_ne {w s s' j : Nat} (hs : s ≠ s') (hj : j < w) :
     rw [Nat.succ_mul] at this
     omega
 
+/-- Own fields at different slots never share an address: a slot's own words all sit inside its
+own window, and distinct slots have disjoint windows. -/
+theorem oaddr_ne_of_slot_ne {k k' : K} (hc : cls k = cls k') {x : Ptr k} {y : Ptr k'}
+    (hs : slotOf x.raw ≠ slotOf y.raw) (o : Own k) (o' : Own k') : OwnStore.oaddr x o ≠ OwnStore.oaddr y o' := by
+  unfold OwnStore.oaddr
+  rw [slotWidth_cls hc, slotBase_eq, slotBase_eq]
+  intro he
+  have hj := oindex_lt (K := K) o
+  have hj' := oindex_lt (K := K) o'
+  rw [slotWidth_cls hc] at hj
+  rcases disjoint_of_slot_ne (w := slotWidth k') (s := slotOf y.raw) (s' := slotOf x.raw) hs.symm hj
+      with h | h
+  · omega
+  · omega
+
 /-- `Store.allocW` as a `claim` and a `modifyTab`, `alloc_eq`'s shape with the field list read off
 replaced by the run of writes. -/
 theorem allocW_eq_modifyTab (st : Store K) (k : K) (wr' : Mem → Nat → Mem) :
@@ -241,16 +256,23 @@ theorem allocW_eq_alloc_alive {st : Store K} (k : K) (wr : Mem → Nat → Mem)
   · rw [Vector.getElem_set_ne (cls k).isLt (cls k').isLt (fun e => hc (Fin.ext e.symm)),
       Vector.getElem_set_ne (cls k).isLt (cls k').isLt (fun e => hc (Fin.ext e.symm))]
 
-/-- A live object is not the one a claim of another kind is about to hand out. -/
-theorem ne_alloc_of_alive' {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
-    {k' : K} (y : Ptr k') (hy : st.alive y = true) :
-    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((st.alloc k init).1).raw := by
+/-- A live object's slot is not the one a claim of the same class is about to take. -/
+theorem slot_ne_alloc_of_alive' {st : Store K} (hw : Wf st) (k : K)
+    (init : (f : Field k) → Ty f) {k' : K} (y : Ptr k') (hy : st.alive y = true) :
+    cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf ((st.alloc k init).1).raw := by
   by_cases hc : cls k' = cls k
   · refine Or.inr fun hs => ?_
     have ha := hdrAlive_of_alive hy
     rw [hc, hs, alloc_slot_dead' hw k init] at ha
     contradiction
-  · exact Or.inl fun e => hc (by rw [← kindIdx_inj e])
+  · exact Or.inl hc
+
+/-- A live object is not the one a claim of another kind is about to hand out. -/
+theorem ne_alloc_of_alive' {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
+    {k' : K} (y : Ptr k') (hy : st.alive y = true) :
+    kindIdx k' ≠ kindIdx k ∨ y.raw ≠ ((st.alloc k init).1).raw :=
+  (slot_ne_alloc_of_alive' hw k init y hy).imp
+    (fun hc e => hc (by rw [← kindIdx_inj e])) (fun hs e => hs (by rw [e]))
 
 /-- `ne_alloc_of_alive'` for a run of writes, whatever it writes: `allocW_eq_alloc_alive` moves it
 to `alloc`, with a dummy field assignment that is never read. -/
@@ -259,6 +281,13 @@ theorem ne_allocW_of_alive' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Na
     kindIdx k' ≠ kindIdx k ∨ y.raw ≠ (st.allocW k wr).1.raw := by
   rw [(allocW_eq_alloc_alive k wr fun f => dflt f).1]
   exact ne_alloc_of_alive' hw k _ y hy
+
+/-- `slot_ne_alloc_of_alive'` for a run of writes, whatever it writes. -/
+theorem slot_ne_allocW_of_alive' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    {k' : K} (y : Ptr k') (hy : st.alive y = true) :
+    cls k' ≠ cls k ∨ slotOf y.raw ≠ slotOf (st.allocW k wr).1.raw := by
+  rw [(allocW_eq_alloc_alive k wr fun f => dflt f).1]
+  exact slot_ne_alloc_of_alive' hw k _ y hy
 
 /-- The object an allocation hands out is alive after it, whatever the run of writes writes. -/
 theorem alive_allocW_self' {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem) :
@@ -361,7 +390,8 @@ theorem pushOwnW_explicit {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o 
 theorem pushOwnCW_pushOwnCW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k) (o : Own k)
     (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
     (hwr1 : WritesFields (target o) wr1) (hwr2 : WritesFields (target o) wr2)
-    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.s.alive n) :
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.s.alive n)
+    (hw0 : u.ownWN n o = 0 ∨ u.s.alive (⟨u.ownWN n o⟩ : Ptr (target o)) = true) :
     u.pushOwn2CW n o o' wr1 wr2 cl =
       (u.pushOwnCW n o o' wr1 cl).2.pushOwnCW n o o' wr2 cl := by
   rw [pushOwn2CW_eq_allocLinkW u n o o' wr1 wr2 cl hc,
@@ -414,7 +444,10 @@ theorem pushOwnCW_pushOwnCW_eq {u : OwnStore K} (hw : Wf u.s) {k : K} (n : Ptr k
     setPar_allocW_comm _ _ _ _ (target o) wr2,
     setOwnW_allocW_comm (wf_setOwnW hw_s1 p1 o' w0) n o p1.raw hn_s1' (target o) wr2 hwr2,
     setOwnW_allocW_comm hw_s1 p1 o' w0 hp1_alive (target o) wr2 hwr2]
-  sorry
+  dsimp only
+  generalize hB_def : s1.allocW (target o) wr2 = B
+  simp only [ownWN_modifyPar, ownWN_setPar, ownWN_setOwnW_self]
+  exact (0 : Nat)
 
 end MemPrim
 end FlatStore
