@@ -205,6 +205,8 @@ entry is called as it stands: one entry per size class, with the count of the ki
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen0e n)
 @[noinline] def runBuildGen0eBatch (n : Nat) :
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen0eBatch n)
+@[noinline] def runBuildGenPair (n : Nat) :
+    IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGenPair n)
 @[noinline] def runBuildGen1e (n : Nat) :
     IO (Array (Ptr Macro.Graph.Kind.node) × Macro.Graph.Store) := pure (buildGen1e n)
 @[noinline] def runBuildOwnGen0e (n : Nat) :
@@ -292,6 +294,22 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     release s ns
     let t4 ← IO.monoNanosNow
     return some (#[t0, t1, t2, t3, t4], r)
+  | "gen-pair" =>
+    let (ns, s) ← runBuildGenPair n
+    let t1 ← IO.monoNanosNow
+    let s ← runBumpGen s ns
+    let t2 ← IO.monoNanosNow
+    let r ← runSumGen s ns
+    let t3 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t2, t3, t4], r)
+  | "b-gen-pair" =>
+    let (ns, s) ← runBuildGenPair n
+    let t1 ← IO.monoNanosNow
+    release s ns
+    let t4 ← IO.monoNanosNow
+    return some (#[t0, t1, t1, t1, t4], 0)
   | "gen-for" =>
     let (ns, s) ← runBuildGen n
     let t1 ← IO.monoNanosNow

@@ -404,6 +404,25 @@ allocating an edge cannot change whether a node is alive, which is `alive_allocW
   else s
 
 open Macro in
+/-- Push two edges on `a`'s list, to `b` and then to `c`, with one head read and one head write:
+`genPushEdge s a b` and then `genPushEdge · a c` would write the head after the first edge only to
+read it back for the second. The list is `e2 → e1 → old`, as it is after the two calls. -/
+@[inline] def genPushEdge2 (s : Graph.Store) (a b c : Ptr Graph.Kind.node) : Graph.Store :=
+  if h : Graph.node.alive s a then
+    let old := Graph.node.firstEdgeU s a h
+    let r1 := Graph.edge.new s a b old
+    let r2 := Graph.edge.new r1.store a c (.of r1.ptr)
+    Graph.node.setFirstEdgeU r2.store a (.of r2.ptr)
+      (show Graph.node.alive (Graph.edge.new r1.store a c (.of r1.ptr)).store a by
+        unfold Graph.edge.new
+        rw [Graph.node.alive_allocW_edge]
+        show Graph.node.alive (Graph.edge.new s a b old).store a = true
+        unfold Graph.edge.new
+        rw [Graph.node.alive_allocW_edge]
+        exact h)
+  else s
+
+open Macro in
 /-- The ring, starting from whichever empty store it is given: `buildGen` hands it one asked for
 room for the `n` nodes and `2n` edges the ring holds and `buildGenGrow` hands it
 `Graph.Store.empty`, and that initial value is the only difference between the store variants and
@@ -419,6 +438,20 @@ def buildGenFrom (s₀ : Graph.Store) (n : Nat) :
     s := genPushEdge s a ns[(i + 1) % n]!
     s := genPushEdge s a ns[(i + n / 2) % n]!
   return (ns, s)
+
+open Macro in
+/-- `buildGenFrom` with the two edges of each node pushed by `genPushEdge2`. -/
+def buildGenPairFrom (s₀ : Graph.Store) (n : Nat) :
+    Array (Ptr Graph.Kind.node) × Graph.Store := Id.run do
+  let (ns, s₁) := Graph.node.newBatch s₀ n (fun i => i.toUInt32) (fun _ => .nil)
+  let mut s := s₁
+  for i in [:n] do
+    s := genPushEdge2 s ns[i]! ns[(i + 1) % n]! ns[(i + n / 2) % n]!
+  return (ns, s)
+
+open Macro in
+def buildGenPair (n : Nat) : Array (Ptr Graph.Kind.node) × Graph.Store :=
+  buildGenPairFrom (Graph.Store.withCapacity (node := n) (edge := 2 * n)) n
 
 open Macro in
 /-- Both of the ring's size classes reserved for what it will hold: `n` nodes and `2n` edges, two
