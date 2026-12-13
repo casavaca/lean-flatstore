@@ -527,6 +527,33 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       @[own_facts, inline] def $newId (s : $storeId) $binders* :
           _root_.FlatStore.Alloced $ptrId $storeId :=
         $newBody))
+    -- `newBatch`: `m` new objects in one go, the `i`-th taking each field's value from that
+    -- field's function at `i`, with their pointers in order appended to `out`. The size class's
+    -- table is taken out of the store once for all of them (`MemMap.allocBatchW`), which an
+    -- owning store has no counterpart of yet. Each field's function is named after the field with
+    -- `At` after it, and the writer is `new`'s line with its values `let`-bound to those.
+    unless owning do
+      let iId := mkIdent (← MonadQuotation.addMacroScope `i)
+      let mut bBinders :
+          Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
+        #[]
+      let mut wrB := wrStx
+      let mut pfB := pfStx
+      for f in spec.fields.reverse do
+        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+        let atId := mkIdent (Name.mkSimple (f.name.getString! ++ "At"))
+        let fnTy ← `(Nat → $tyStx)
+        bBinders := #[⟨mkNode ``Lean.Parser.Term.explicitBinder
+          #[mkAtom "(", mkNullNode #[atId],
+            mkNullNode #[mkAtom ":", fnTy.raw], mkNullNode #[], mkAtom ")"]⟩] ++ bBinders
+        wrB ← `(let $(mkIdent f.name) := $atId $iId; $wrB)
+        pfB ← `(let $(mkIdent f.name) := $atId $iId; $pfB)
+      let wrI ← `(fun ($iId : Nat) => $wrB)
+      let pfI ← `(fun ($iId : Nat) => $pfB)
+      elabCommand (← `(command|
+        @[inline] def $(mkIdent (ns ++ `newBatch)) (s : $storeId) (m : Nat)
+            (out : Array $ptrId) $bBinders* : Array $ptrId × $storeId :=
+          s.allocBatchW $kindId $wrI $pfI m out))
     let freeId := mkIdent (ns ++ `free)
     let ownedId := mkIdent (ns ++ `owned)
     if owning then
