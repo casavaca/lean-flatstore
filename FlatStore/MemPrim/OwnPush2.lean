@@ -583,6 +583,39 @@ theorem pushOwnCW_twice_eq (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (o' : 
   exact congrArg Prod.snd
     (MemPrim.pushOwnCW_pushOwnCW_eq u.owf.store n o o' htgt wr1 wr2 cl hw2 hc hn hw0).symm
 
+/-- `pushOwn2CW` is two `pushOwnCW` calls as a whole `Alloced` value: the returned handle (the
+second object) and the store are both those of pushing `wr1` and then, on the returned store,
+`wr2`. `pushOwnCW_twice_eq` above gives only the store; the handle is the first component of the
+same `OwnStore`-level `pushOwnCW_pushOwnCW_eq`. The fused call is on the left, as the generated
+`push2<Field>_eq` states it.
+
+The second call's liveness proof `hn'` is a hypothesis, discharged by `own_tactic` by default,
+exactly as in `pushOwnCW_twice_eq`: it depends on the first call's result, and since proofs are
+irrelevant any proof a caller builds (e.g. `by unfold …; own_tactic` in a generated equation) is
+accepted. No premise restricts the store beyond `n` being alive. -/
+theorem pushOwn2CW_eq_pushOwnCW_pushOwnCW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hw1 : WritesFields (target o) wr1) (hw2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.alive n := by own_tactic)
+    (hn' : (u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.alive n := by own_tactic) :
+    u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn
+      = (u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc hn' := by
+  have hs := (pushOwnCW_twice_eq u n o o' htgt wr1 wr2 cl hw1 hw2 hc hn hn').symm
+  have hw0 : u.toStore.ownWN n o = 0 ∨
+      u.toStore.s.alive (⟨u.toStore.ownWN n o⟩ : Ptr (target o)) = true := by
+    rw [OwnStore.ownWN_eq]
+    exact u.ownW_zero_or_alive n o hn
+  have hp : (u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn).ptr
+      = ((u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc
+          hn').ptr :=
+    congrArg Prod.fst
+      (MemPrim.pushOwnCW_pushOwnCW_eq u.owf.store n o o' htgt wr1 wr2 cl hw2 hc hn hw0)
+  revert hp hs
+  cases u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn
+  cases (u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc hn'
+  intro hp hs
+  cases hp; cases hs; rfl
+
 end OwnMap
 
 end MemPrim

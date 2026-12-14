@@ -422,8 +422,10 @@ the bridge, and no law below is stated about this form. -/
     (p, u2.modifyPar (cls (target o')) fun m =>
       if w == 0 then m else writeParG m w (ownerCodeG p o'))
 
-/-- Two pushes onto the same list in one pass (UNPROVEN estimate): the intermediate head is neither
-written to `n` nor read back, and the back-pointer of the first object is written once. -/
+/-- Two pushes onto the same list in one pass: the intermediate head is neither written to `n` nor
+read back, and the back-pointer of the first object is written once. `pushOwnCW_pushOwnCW_eq` (in
+`OwnPush2.lean`) proves it equals two `pushOwnCW` calls, handle and store, on any well-formed store
+where `n` is alive; `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` lifts that to `OwnMap`. -/
 @[inline] def pushOwn2CW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
     (wr1 wr2 cl : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
   let w := u.ownWN n o
