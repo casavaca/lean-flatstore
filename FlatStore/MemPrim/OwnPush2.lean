@@ -616,6 +616,62 @@ theorem pushOwn2CW_eq_pushOwnCW_pushOwnCW (u : OwnMap K) {k : K} (n : Ptr k) (o 
   intro hp hs
   cases hp; cases hs; rfl
 
+/-! ### What `own_tactic` knows after a fused push
+
+A fused push is read as the two pushes it equals, so every law of `pushOwnW` holds of it: the
+object pushed onto is still alive, which is what lets a third push on it go unproved. These two are
+the bridges `pushOwnCW_ptr`/`pushOwnCW_store` are for one push, and like those they are in `simp`
+and `own_facts`. They expand the fused push for reasoning; fusing for compiled code is
+`pushOwnCW_twice_eq`, and only `store_opt_rule` makes a theorem a `store_opt` rule. -/
+
+/-- Two `pushOwnW`s on stores that are equal are equal, whichever liveness proofs they carry. -/
+private theorem pushOwnW_congr {u v : OwnMap K} (h : u = v) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr : Mem → Nat → Mem)
+    (hw : WritesFields (target o) wr) (hu : u.alive n) (hv : v.alive n) :
+    u.pushOwnW n o o' htgt wr hw hu = v.pushOwnW n o o' htgt wr hw hv := by
+  subst h; rfl
+
+/-- `pushOwn2CW` as two `pushOwnW`s, the second on the store the first returns. The second
+push's liveness proof is `alive_pushOwnW` of the first's, so nothing is left for a caller. -/
+theorem pushOwn2CW_eq_pushOwnW_pushOwnW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hw1 : WritesFields (target o) wr1) (hw2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn : u.alive n) :
+    u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn
+      = (u.pushOwnW n o o' htgt wr1 hw1 hn).store.pushOwnW n o o' htgt wr2 hw2
+          (alive_pushOwnW u n o o' htgt wr1 hw1 hn n hn) := by
+  have hs := pushOwnCW_store u n o o' htgt wr1 cl hw1 hc hn
+  have hn' : (u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.alive n := by
+    rw [hs]; exact alive_pushOwnW u n o o' htgt wr1 hw1 hn n hn
+  rw [pushOwn2CW_eq_pushOwnCW_pushOwnCW u n o o' htgt wr1 wr2 cl hw1 hw2 hc hn hn']
+  have e := pushOwnW_congr hs n o o' htgt wr2 hw2 hn' (alive_pushOwnW u n o o' htgt wr1 hw1 hn n hn)
+  have hp := (pushOwnCW_ptr _ n o o' htgt wr2 cl hw2 hc hn').trans (congrArg Alloced.ptr e)
+  have hs2 := (pushOwnCW_store _ n o o' htgt wr2 cl hw2 hc hn').trans (congrArg Alloced.store e)
+  revert hp hs2
+  cases (u.pushOwnCW n o o' htgt wr1 cl hw1 hc hn).store.pushOwnCW n o o' htgt wr2 cl hw2 hc hn'
+  cases (u.pushOwnW n o o' htgt wr1 hw1 hn).store.pushOwnW n o o' htgt wr2 hw2
+    (alive_pushOwnW u n o o' htgt wr1 hw1 hn n hn)
+  intro hp hs2
+  cases hp; cases hs2; rfl
+
+@[simp, own_facts high] theorem pushOwn2CW_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hw1 : WritesFields (target o) wr1) (hw2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn) :
+    (u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn).ptr
+      = ((u.pushOwnW n o o' htgt wr1 hw1 hn).store.pushOwnW n o o' htgt wr2 hw2
+          (alive_pushOwnW u n o o' htgt wr1 hw1 hn n hn)).ptr :=
+  congrArg Alloced.ptr (pushOwn2CW_eq_pushOwnW_pushOwnW u n o o' htgt wr1 wr2 cl hw1 hw2 hc hn)
+
+@[simp, own_facts high] theorem pushOwn2CW_store (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
+    (o' : Own (target o)) (htgt : target o' = target o) (wr1 wr2 cl : Mem → Nat → Mem)
+    (hw1 : WritesFields (target o) wr1) (hw2 : WritesFields (target o) wr2)
+    (hc : OwnStore.ClearsOwns (target o) cl) (hn) :
+    (u.pushOwn2CW n o o' htgt wr1 wr2 cl hw1 hw2 hc hn).store
+      = ((u.pushOwnW n o o' htgt wr1 hw1 hn).store.pushOwnW n o o' htgt wr2 hw2
+          (alive_pushOwnW u n o o' htgt wr1 hw1 hn n hn)).store :=
+  congrArg Alloced.store (pushOwn2CW_eq_pushOwnW_pushOwnW u n o o' htgt wr1 wr2 cl hw1 hw2 hc hn)
+
 end OwnMap
 
 end MemPrim

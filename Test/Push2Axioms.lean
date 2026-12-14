@@ -9,3 +9,15 @@ info: 'FlatStore.MemPrim.OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW' depends on ax
 -/
 #guard_msgs in
 #print axioms FlatStore.MemPrim.OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW
+
+/--
+info: 'FlatStore.MemPrim.OwnMap.pushOwn2CW_store' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.OwnMap.pushOwn2CW_store
+
+/--
+info: 'FlatStore.MemPrim.OwnMap.pushOwn2CW_ptr' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.OwnMap.pushOwn2CW_ptr
