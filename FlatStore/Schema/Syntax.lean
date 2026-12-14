@@ -1,4 +1,5 @@
 import FlatStore.Schema.Macro
+import FlatStore.MemPrim.OwnPush2
 
 /-!
 # The `slot_schema` command
@@ -163,10 +164,18 @@ schema and reach its encoder through a closure. Unfolding `initFields` gives thi
 
 When all data fields are one word, their offsets are 0, 1, … . For two or more such fields
 generate a second line of pushes with one shared check in `Mem.writeBatch`. The size after
-each push gives the next field's address. Own fields follow the data and are handled separately. -/
-private def allocWriter (kindId ft : Ident) (spec : KindSpec)
-    (newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt)) :
-    CommandElabM (Term × Term) :=
+each push gives the next field's address. Own fields follow the data and are handled separately.
+
+`vals` holds the value each data field is written with, one term per field of `spec.fields`, in
+the same order. The writer, the fast path and the `WritesFields` witness all take the values from
+there, so a field's value is found by its position and not by the field's name: a caller whose
+binders are not spelled like the fields (the second group of `push2<Field>`, the functions of
+`newBatch`) passes the terms that refer to its own binders. -/
+private def allocWriter (kindId ft : Ident) (spec : KindSpec) (vals : Array Term) :
+    CommandElabM (Term × Term) := do
+  unless vals.size == spec.fields.size do
+    throwError "internal error in `slot_schema`: the writer of kind `{spec.name}` was given \
+      {vals.size} values for its {spec.fields.size} data fields"
   withFreshMacroScope do
     let mId := mkIdent (← MonadQuotation.addMacroScope `m)
     let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
@@ -174,14 +183,16 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec)
     let batch := spec.fields.size >= 2 && spec.fields.all (·.words == 1)
     let mut pushes : Term := aId
     let mut body : Term := mId
-    for f in spec.fields do
+    let mut newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+    for (f, v) in spec.fields.zip vals do
       let fieldPat := mkIdent (ft.getId ++ f.name)
       let idxLit := Syntax.mkNumLit (toString f.index)
       body ← `(_root_.FlatStore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
-        $fieldPat ($(mkIdent f.name) : Schema.Ty (k := $kindId) $fieldPat))
+        $fieldPat ($v : Schema.Ty (k := $kindId) $fieldPat))
       if batch then
         pushes ← `(_root_.FlatStore.MemPrim.pushField (k := $kindId) $pushes $fieldPat
-          ($(mkIdent f.name) : Schema.Ty (k := $kindId) $fieldPat) rfl)
+          ($v : Schema.Ty (k := $kindId) $fieldPat) rfl)
+      newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr| | $fieldPat:ident => $v))
     let wr ← `(fun $mId $baseId => $body)
     if batch then
       let fast ← `(fun $mId $baseId => _root_.FlatStore.Mem.writeBatch $mId $baseId
@@ -198,6 +209,68 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec)
     let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
       (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
     return (wr, pf)
+
+/-- One explicit binder per data field of `spec`, named by `labels` (one per field, in order), and
+the term each binder is referred to by. A label is the argument's public name, the one a named
+application `(x := 1)` uses, so it is a plain name with no macro scope; the term is that same
+identifier, which is how a value reaches `allocWriter` by its position. The labels of one
+signature must be pairwise distinct; `push2Labels` makes the second group's so. -/
+private def valueBinders (spec : KindSpec) (labels : Array Name) :
+    CommandElabM (Array (TSyntax [`ident, ``Lean.Parser.Term.hole,
+      ``Lean.Parser.Term.bracketedBinder]) × Array Term) := do
+  unless labels.size == spec.fields.size do
+    throwError "internal error in `slot_schema`: {labels.size} argument names for the \
+      {spec.fields.size} data fields of kind `{spec.name}`"
+  let mut binders := #[]
+  let mut vals : Array Term := #[]
+  for (f, l) in spec.fields.zip labels do
+    let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+    let id := mkIdent l
+    -- `(x : T)` written as a quotation would parse as a type ascription where a declaration's
+    -- binders go, so the binder node is built.
+    binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+      #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[],
+        mkAtom ")"]⟩
+    vals := vals.push id
+  return (binders, vals)
+
+/-- The public names of the second group of value arguments of `push2<Field>`, given the first
+group's, which are the field names.
+
+The rule, field by field in declaration order:
+* the field's name with `2` after it (`src2` for `src`), unless that is one of the first group's
+  names or a name the signature gives a fixed parameter (`s`, `p`, `hp`);
+* otherwise the field's name with `_2` after it (`x_2` for `x` when the kind also has a field
+  `x2`), and if that is taken too, `_2_1`, `_2_2`, … after it, the first one that is not
+  reserved.
+
+The reserved set holds the first group's names, the fixed parameters' names and every
+second-group name the first case gives, so a fallback never takes a name a later field would
+have had, and the outcome depends only on the field names and their order. The names the first
+case gives are pairwise distinct because the field names are.
+
+The fixed parameters are written in a quotation, so their names carry a macro scope and a named
+application cannot reach them; they are reserved all the same, so that a second-group name never
+reads like one of them in a signature. -/
+private def push2Labels (first : Array Name) : Array Name := Id.run do
+  let fixed : Array Name := #[`s, `p, `hp]
+  let natural := first.map fun n => Name.mkSimple (n.getString! ++ "2")
+  let taken := fun (n : Name) => first.contains n || fixed.contains n
+  let mut reserved : Array Name := first ++ fixed ++ natural.filter (!taken ·)
+  let mut out : Array Name := #[]
+  for (f, n) in first.zip natural do
+    if !taken n then
+      out := out.push n
+    else
+      let base := f.getString! ++ "_2"
+      let mut cand := Name.mkSimple base
+      let mut i := 1
+      while reserved.contains cand do
+        cand := Name.mkSimple (base ++ "_" ++ toString i)
+        i := i + 1
+      reserved := reserved.push cand
+      out := out.push cand
+  return out
 
 /-- What a kind's `new` passes as the run of writes that empties its own fields: a straight line
 of writes, one per own field, at a literal offset, and the proof that it writes what
@@ -498,20 +571,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     let aliveId := mkIdent (ns ++ `alive)
     -- `new`: the data fields in order, as named arguments; an own field starts empty.
     let newId := mkIdent (ns ++ `new)
-    let mut binders :
-        Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
-      #[]
-    let mut newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
-    for f in spec.fields do
-      let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-      -- A declaration's binder, built rather than quoted: `($x : $T)` in a quotation where
-      -- declaration binders go would parse as a type ascription, as in `newInto` below.
-      binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
-        #[mkAtom "(", mkNullNode #[mkIdent f.name],
-          mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[], mkAtom ")"]⟩
-      newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr|
-        | $(mkIdent (ft.getId ++ f.name)):ident => $(mkIdent f.name):ident))
-    let (wrStx, pfStx) ← allocWriter kindId ft spec newArms
+    let (binders, vals) ← valueBinders spec (spec.fields.map (·.name))
+    let (wrStx, pfStx) ← allocWriter kindId ft spec vals
     -- An owning store empties the new object's own fields, and the writes that do it are in the
     -- same straight line: `allocCW` is `allocW` handed that line (`ClearsOwns`) rather than a
     -- run over `owns k`.
@@ -531,23 +592,30 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     -- field's function at `i`, with their pointers in order in a new array that has room for `m`. The size class's
     -- table is taken out of the store once for all of them (`MemMap.allocBatchW`), which an
     -- owning store has no counterpart of yet. Each field's function is named after the field with
-    -- `At` after it, and the writer is `new`'s line with its values `let`-bound to those.
+    -- `At` after it, and the writer is `new`'s line written over fresh names, each `let`-bound to
+    -- its field's function applied to `i`.
     unless owning do
       let iId := mkIdent (← MonadQuotation.addMacroScope `i)
       let mut bBinders :
           Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
         #[]
-      let mut wrB := wrStx
-      let mut pfB := pfStx
-      for f in spec.fields.reverse do
+      let mut atIds : Array Ident := #[]
+      let mut vIds : Array Ident := #[]
+      for f in spec.fields do
         let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
         let atId := mkIdent (Name.mkSimple (f.name.getString! ++ "At"))
         let fnTy ← `(Nat → $tyStx)
-        bBinders := #[⟨mkNode ``Lean.Parser.Term.explicitBinder
+        bBinders := bBinders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
           #[mkAtom "(", mkNullNode #[atId],
-            mkNullNode #[mkAtom ":", fnTy.raw], mkNullNode #[], mkAtom ")"]⟩] ++ bBinders
-        wrB ← `(let $(mkIdent f.name) := $atId $iId; $wrB)
-        pfB ← `(let $(mkIdent f.name) := $atId $iId; $pfB)
+            mkNullNode #[mkAtom ":", fnTy.raw], mkNullNode #[], mkAtom ")"]⟩
+        atIds := atIds.push atId
+        vIds := vIds.push (mkIdent (← withFreshMacroScope (MonadQuotation.addMacroScope `v)))
+      let (wrW, pfW) ← allocWriter kindId ft spec (vIds.map (⟨·.raw⟩))
+      let mut wrB := wrW
+      let mut pfB := pfW
+      for (atId, vId) in (atIds.zip vIds).reverse do
+        wrB ← `(let $vId := $atId $iId; $wrB)
+        pfB ← `(let $vId := $atId $iId; $pfB)
       let wrI ← `(fun ($iId : Nat) => $wrB)
       let pfI ← `(fun ($iId : Nat) => $pfB)
       elabCommand (← `(command|
@@ -697,20 +765,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let some ti := specs.findIdx? (·.name == o.target) | throwError "unknown kind"
       let tgtSpec := specs[ti]!
       let tgtFt := fieldTypeIds[ti]!
-      let mut tgtBinders :
-          Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
-        #[]
-      let mut tgtArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
-      for f in tgtSpec.fields do
-        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-        -- `(x : T)` written as a quotation would parse as a type ascription where a
-        -- declaration's binders go, so the binder node is built.
-        tgtBinders := tgtBinders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
-          #[mkAtom "(", mkNullNode #[mkIdent f.name],
-            mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[], mkAtom ")"]⟩
-        tgtArms := tgtArms.push (← `(Lean.Parser.Term.matchAltExpr|
-          | $(mkIdent (tgtFt.getId ++ f.name)):ident => $(mkIdent f.name):ident))
-      let (wrStx, pfStx) ← allocWriter tgtKindId tgtFt tgtSpec tgtArms
+      let tgtLabels := tgtSpec.fields.map (·.name)
+      let (tgtBinders, tgtVals) ← valueBinders tgtSpec tgtLabels
+      let (wrStx, pfStx) ← allocWriter tgtKindId tgtFt tgtSpec tgtVals
       let (tgtClStx, tgtClPfStx) ← clearWriter tgtKindId tgtSpec
       elabCommand (← `(command|
         @[own_facts, inline]
@@ -738,23 +795,16 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
               (hp : $aliveId s p := by own_tactic) :
               _root_.FlatStore.Alloced $tgtPtrId $storeId :=
             s.pushOwnCW p $ownPat $linkPat rfl $wrStx $tgtClStx $pfStx $tgtClPfStx hp))
-        -- UNPROVEN estimate: two pushes in one pass, the second's fields suffixed `2`. `wrStx`
-        -- and `pfStx` are syntax that names the fields literally (`src`, `dst`, …): the second
-        -- set's writer and proof are those same two terms, spliced under a `let` that locally
-        -- shadows each field's name with its `2`-suffixed argument.
-        let mut binders2 :
-            Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
-          #[]
-        let mut wrStx2 := wrStx
-        let mut pfStx2 := pfStx
-        for f in tgtSpec.fields do
-          let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-          let n2 := mkIdent (Name.mkSimple (f.name.getString! ++ "2"))
-          binders2 := binders2.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
-            #[mkAtom "(", mkNullNode #[n2],
-              mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[], mkAtom ")"]⟩
-          wrStx2 ← `(let $(mkIdent f.name) := $n2; $wrStx2)
-          pfStx2 ← `(let $(mkIdent f.name) := $n2; $pfStx2)
+        -- Two pushes in one pass. The two groups of value arguments are built independently, each
+        -- from its own labels (`push2Labels`), and each group's writer is `allocWriter` handed the
+        -- references to that group's own binders, so no value is found through a field's name.
+        let labels2 := push2Labels tgtLabels
+        let all := tgtLabels ++ labels2
+        unless all.all (fun l => (all.filter (· == l)).size == 1) do
+          throwError "internal error in `slot_schema`: the arguments of `push2` on `{o.name}` \
+            would share a name: {all}"
+        let (binders2, vals2) ← valueBinders tgtSpec labels2
+        let (wrStx2, pfStx2) ← allocWriter tgtKindId tgtFt tgtSpec vals2
         elabCommand (← `(command|
           @[own_facts, inline]
           def $(mkIdent (ns ++ Name.mkSimple ("push2" ++ o.name.getString!.capitalize)))
