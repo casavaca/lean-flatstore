@@ -105,6 +105,13 @@ private def push2Name (field : Name) : Name :=
 accessor of the kind, whose names are one component under the kind's namespace, can take it. -/
 private def push2LawName (push2Op : Name) : Name := Name.str push2Op "eq_push_twice"
 
+/-- The short spelling the law of a double push had before it was a child of the operation:
+`G.node.push2Head_eq`. It is declared as an alias of `push2LawName` only where it is free once the
+whole schema has been declared, because an accessor can have that name: a data field
+`push2Head_eq` has a getter, an own field `head_eq` has the double push `push2Head_eq`. -/
+private def push2LawAliasName (push2Op : Name) : Name :=
+  Name.str push2Op.getPrefix (push2Op.getString! ++ "_eq")
+
 /-- The name a generated declaration written as `n` gets: `n` in the current namespace, or `n`
 without its `_root_` when it is written with one. This is where `elabCommand` puts `def n`. -/
 private def declaredName (n : Name) : CommandElabM Name := do
@@ -323,8 +330,9 @@ field:
 - the law does not elaborate, or what it elaborates to is not a theorem about `push2Op` without
   `sorry` — reported with the elaboration's own errors, which are logged as they came.
 
-A law that is declared returns its name; one that is not returns `none`, and the rest of the
-schema is still declared. -/
+A law that is declared returns its name, for the short alias the schema adds at the end
+(`push2LawAliasName`); one that is not returns `none`, and the rest of the schema is still
+declared. -/
 private def elabPush2Law (kind own : Name) (storeId ptrId aliveId : Ident) (tgt : KindSpec)
     (pushOp push2Op : Name) : CommandElabM (Option Name) := do
   let lawFull := push2LawName push2Op
@@ -682,6 +690,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       elabCommand (← `(command|
         @[own_facts, reducible, inline] def $(mkIdent (ns ++ `owned)) (s : $storeId)
             (p : $ptrId) : Bool := s.owned p))
+  -- The short alias of each double push's law and the law it names, declared at the end.
+  let mut lawAliases : Array (Name × Name) := #[]
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (kindCtorName schema spec.name)
@@ -948,8 +958,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             {MessageData.joinSep (failed.map fun n => m!"`{n}`") " and "}, a head insertion of \
             the own field `{o.name}` of kind `{spec.name}` (see the error with this one), so its \
             law `{push2LawName push2Op}` is not declared either."
-        else
-          discard <| elabPush2Law spec.name o.name storeId ptrId aliveId tgtSpec pushOp push2Op
+        else if let some law ← elabPush2Law spec.name o.name storeId ptrId aliveId tgtSpec
+            pushOp push2Op then
+          lawAliases := lawAliases.push (push2LawAliasName push2Op, law)
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a
@@ -1088,6 +1099,16 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
             $aliveId (s.allocW $kind2Id wr hw).store p = $aliveId s p :=
           $(mkIdent (base ++ `alive_allocW_kind_ne)) s $kind2Id wr hw p (by decide)))
+  -- The short aliases, once every other declaration of the schema is there, so that each is
+  -- declared only where no operation, accessor or law has the name. The alias is the law itself
+  -- as a constant: the statement is the law's and nothing is proved again or given an attribute.
+  for (alias, law) in lawAliases do
+    if (← getEnv).contains alias then continue
+    let some info := (← getEnv).find? law | continue
+    liftCoreM <| addDecl <| .thmDecl
+      { name := alias, levelParams := info.levelParams, type := info.type,
+        value := mkConst law (info.levelParams.map mkLevelParam), all := [alias] }
+    addDocStringCore alias s!"`{law}`, by its former name."
 
 
 elab_rules : command

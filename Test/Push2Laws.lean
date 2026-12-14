@@ -12,6 +12,10 @@ with the second, as a whole `Alloced` value. The schema fails to elaborate if th
 go through, so these checks are about the statement: that it exists for each schema, has the
 shape below, takes its values by position, and rests on Lean's three standard axioms only.
 
+The law's former name `push2<Field>_eq` is kept as an alias of it where no accessor has that
+name; one check below uses it, and `Test/Push2Collisions.lean` has the schemas where an accessor
+does.
+
 The schemas are those of `Test/Push2Names.lean` (`G`: `x, x2`; `M`: `x : UInt32, x2 : UInt64`;
 `T`: `x, x2, x_2`), `OwnGraph` of `Test/Macro.lean`, and `Outer.Inner.Nested` of
 `Test/Push2Collisions.lean`, a schema declared inside a namespace.
@@ -45,6 +49,12 @@ example (s : G.Store) (p : G.NodePtr) (h : G.node.alive s p) :
     (G.node.push2Head s p 11 12 21 22 h).store
       = (G.node.pushHead (G.node.pushHead s p 11 12 h).store p 21 22).store := by
   rw [G.node.push2Head.eq_push_twice]
+
+/-- The former name, an alias of the law. -/
+example (s : G.Store) (p : G.NodePtr) (h : G.node.alive s p) :
+    (G.node.push2Head s p 11 12 21 22 h).store
+      = (G.node.pushHead (G.node.pushHead s p 11 12 h).store p 21 22).store := by
+  rw [G.node.push2Head_eq]
 
 example (s : M.Store) (p : M.NodePtr) (h : M.node.alive s p) :
     M.node.push2Head s p 11 12 21 0x8000000000000016 h
@@ -149,5 +159,13 @@ info: 'Push2Collisions.Outer.Inner.Nested.node.push2Head.eq_push_twice' depends 
 -/
 #guard_msgs in
 #print axioms Push2Collisions.Outer.Inner.Nested.node.push2Head.eq_push_twice
+
+/-! The alias is the law as a constant, so it rests on what the law rests on. -/
+
+/--
+info: 'Push2Names.G.node.push2Head_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms G.node.push2Head_eq
 
 end Push2Laws

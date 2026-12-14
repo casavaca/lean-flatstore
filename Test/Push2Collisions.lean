@@ -13,7 +13,8 @@ schema can have an accessor of that name:
 - `MethodsRev`: the same own fields in the other order.
 
 All three elaborated before the laws were generated, and must still: each accessor keeps its name
-and its type, and the law of each list is at its canonical name. The types are checked rather than the names, because a theorem
+and its type, the law of each list is at its canonical name, and the short alias is declared only
+where nothing else has the name. The types are checked rather than the names, because a theorem
 that took an accessor's name would still be found by that name. The runtime checks read the
 colliding getter back and push onto each list, by position and by name.
 
@@ -130,6 +131,19 @@ info: MethodsRev.node.push2Head_eq.eq_push_twice : ∀ (s : MethodsRev.Store) (p
 -/
 #guard_msgs in
 #check @MethodsRev.node.push2Head_eq.eq_push_twice
+
+/-! The short alias is declared where it is free: for `head_eq`, whose `push2Head_eq_eq` nothing
+else has. For `head` its name is the getter in `Getter` and the double push in the other two. -/
+
+/--
+info: Methods.node.push2Head_eq_eq : ∀ (s : Methods.Store) (p : Methods.NodePtr) (a1 b1 : UInt32)
+  (h : Methods.node.alive s p = true),
+  Methods.node.push2Head_eq s p a1 b1 h =
+    let r := Methods.node.pushHead_eq s p a1 h;
+    Methods.node.pushHead_eq r.store p b1 ⋯
+-/
+#guard_msgs in
+#check @Methods.node.push2Head_eq_eq
 
 /-! ## The accessors at run time -/
 
