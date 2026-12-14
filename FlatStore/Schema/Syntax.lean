@@ -272,6 +272,77 @@ private def push2Labels (first : Array Name) : Array Name := Id.run do
       out := out.push cand
   return out
 
+/-- The law of `push2<Field>`: it is `push<Field>` with the first group of values and then,
+on the store that returns, `push<Field>` with the second, as a whole `Alloced` value (the second
+handle and the final store), for every store, live object and values:
+
+    theorem G.node.push2Head_eq (s : G.Store) (p : G.NodePtr) (a1 a2 b1 b2 : UInt32)
+        (h : G.node.alive s p) :
+        G.node.push2Head s p a1 a2 b1 b2 h =
+          let r := G.node.pushHead s p a1 a2 h
+          G.node.pushHead r.store p b1 b2 (by …)
+
+The statement is built from the target kind's field types alone: its value variables are fresh,
+one per field and group, and both public functions take them by position. Nothing of the writer
+`push2<Field>` was generated with is reused, so the law checks that writer rather than restating
+it. The proof unfolds the two public functions and is the generic
+`OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` with every argument left to unification, which is
+where a value written to the wrong field would show up.
+
+The variables are hygienic, so no field, schema or kind name can capture them; `#check @` shows
+them by their plain names. A law that does not elaborate fails the schema, naming the kind, the
+own field and the law. -/
+private def elabPush2Law (kind own : Name) (storeId ptrId aliveId : Ident) (tgt : KindSpec)
+    (pushName push2Name : Name) : CommandElabM Unit := do
+  let lawName := Name.mkSimple ((push2Name.getString!) ++ "_eq") |> (push2Name.getPrefix ++ ·)
+  let pushId := mkIdent pushName
+  let push2Id := mkIdent push2Name
+  withFreshMacroScope do
+    let sId := mkIdent (← MonadQuotation.addMacroScope `s)
+    let pId := mkIdent (← MonadQuotation.addMacroScope `p)
+    let hId := mkIdent (← MonadQuotation.addMacroScope `h)
+    let rId := mkIdent (← MonadQuotation.addMacroScope `r)
+    let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
+    let mut groups : Array (Array Term) := #[]
+    for g in ["a", "b"] do
+      let mut vals : Array Term := #[]
+      for f in tgt.fields, i in [1:tgt.fields.size + 1] do
+        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+        let id := mkIdent (← MonadQuotation.addMacroScope (Name.mkSimple s!"{g}{i}"))
+        binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+          #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[],
+            mkAtom ")"]⟩
+        vals := vals.push id
+      groups := groups.push vals
+    let as := groups[0]!
+    let bs := groups[1]!
+    let cmd ← `(command|
+      theorem $(mkIdent lawName) ($sId : $storeId) ($pId : $ptrId) $binders*
+          ($hId : $aliveId $sId $pId) :
+          $push2Id $sId $pId $as* $bs* $hId =
+            (let $rId := $pushId $sId $pId $as* $hId
+             $pushId (_root_.FlatStore.Alloced.store $rId) $pId $bs*
+               (by unfold $rId:ident $pushId:ident; own_tactic)) := by
+        unfold $push2Id:ident $pushId:ident
+        exact _root_.FlatStore.MemPrim.OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW
+          _ _ _ _ _ _ _ _ _ _ _ _ _)
+    -- Elaborated in place rather than in the background, so a proof that fails is seen here.
+    let saved := (← get).messages
+    modify fun st => { st with messages := {} }
+    withScope (fun sc => { sc with opts := sc.opts.setBool `Elab.async false }) do
+      try elabCommand cmd catch e => logException e
+    let msgs := (← get).messages
+    modify fun st => { st with messages := saved ++ msgs }
+    let fullName := (← getCurrNamespace) ++ lawName
+    let proved := match (← getEnv).find? fullName with
+      | some info => !(info.value?.any (·.hasSorry))
+      | none => false
+    if msgs.hasErrors || !proved then
+      throwError "`slot_schema` could not prove `{fullName}`, the law of the own field `{own}` \
+        of kind `{kind}`: `{push2Name}` could not be shown to equal `{pushName}` with the first \
+        group of values followed by `{pushName}` with the second, so the fused push may store a \
+        value where the two single pushes do not. This is a bug in `slot_schema`."
+
 /-- What a kind's `new` passes as the run of writes that empties its own fields: a straight line
 of writes, one per own field, at a literal offset, and the proof that it writes what
 `clearOwnsAt`'s run over `owns k` writes.
@@ -813,6 +884,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
               _root_.FlatStore.Alloced $tgtPtrId $storeId :=
             s.pushOwn2CW p $ownPat $linkPat rfl $wrStx $wrStx2 $tgtClStx $pfStx $pfStx2
               $tgtClPfStx hp))
+        let cap := o.name.getString!.capitalize
+        elabPush2Law spec.name o.name storeId ptrId aliveId tgtSpec
+          (ns ++ Name.mkSimple ("push" ++ cap)) (ns ++ Name.mkSimple ("push2" ++ cap))
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a
