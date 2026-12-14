@@ -6,8 +6,9 @@ import Test.Push2Corpus
 # `push2<Field>` against two `push<Field>` calls, run by run
 
 `push2Head s p a1 a2 b1 b2 h` is meant to do what `pushHead s p a1 a2 h` followed by
-`pushHead _ p b1 b2` does. `push2Head_eq` proves that as an equation, but the proof and the two
-wrappers are produced by the same generator, so this file checks the same thing from the outside:
+`pushHead _ p b1 b2` does. `push2Head.eq_push_twice` proves that as an equation, but the proof and
+the two wrappers are produced by the same generator, so this file checks the same thing from the
+outside:
 both programs run from the same store, the results are read through public getters only, and the
 values are compared with the literal inputs.
 

@@ -1,17 +1,20 @@
 import Test.Push2Names
+import Test.Push2Collisions
 import Test.Macro
 
 /-!
 # The generated law of `push2<Field>`
 
-For every own field that heads a list, `slot_schema` proves `push2<Field>_eq`: the fused push is
+For every own field that heads a list, `slot_schema` proves `push2<Field>.eq_push_twice`: the
+fused push is
 `push<Field>` with the first group of values and then, on the store that returns, `push<Field>`
 with the second, as a whole `Alloced` value. The schema fails to elaborate if that proof does not
 go through, so these checks are about the statement: that it exists for each schema, has the
 shape below, takes its values by position, and rests on Lean's three standard axioms only.
 
 The schemas are those of `Test/Push2Names.lean` (`G`: `x, x2`; `M`: `x : UInt32, x2 : UInt64`;
-`T`: `x, x2, x_2`) and `OwnGraph` of `Test/Macro.lean`.
+`T`: `x, x2, x_2`), `OwnGraph` of `Test/Macro.lean`, and `Outer.Inner.Nested` of
+`Test/Push2Collisions.lean`, a schema declared inside a namespace.
 -/
 
 open FlatStore
@@ -25,13 +28,13 @@ open Push2Names
 plain names rather than as `s✝`, `a1✝`, …. -/
 
 /--
-info: G.node.push2Head_eq : ∀ (s : G.Store) (p : G.NodePtr) (a1 a2 b1 b2 : UInt32) (h : G.node.alive s p = true),
+info: G.node.push2Head.eq_push_twice : ∀ (s : G.Store) (p : G.NodePtr) (a1 a2 b1 b2 : UInt32) (h : G.node.alive s p = true),
   G.node.push2Head s p a1 a2 b1 b2 h =
     let r := G.node.pushHead s p a1 a2 h;
     G.node.pushHead r.store p b1 b2 ⋯
 -/
 #guard_msgs in
-#check @G.node.push2Head_eq
+#check @G.node.push2Head.eq_push_twice
 
 /-! ## Each schema's law, used at the values the runtime tests use
 
@@ -41,17 +44,17 @@ The left side is the fused call with `11 12 21 22`; the law turns it into two si
 example (s : G.Store) (p : G.NodePtr) (h : G.node.alive s p) :
     (G.node.push2Head s p 11 12 21 22 h).store
       = (G.node.pushHead (G.node.pushHead s p 11 12 h).store p 21 22).store := by
-  rw [G.node.push2Head_eq]
+  rw [G.node.push2Head.eq_push_twice]
 
 example (s : M.Store) (p : M.NodePtr) (h : M.node.alive s p) :
     M.node.push2Head s p 11 12 21 0x8000000000000016 h
       = M.node.pushHead (M.node.pushHead s p 11 12 h).store p 21 0x8000000000000016 :=
-  M.node.push2Head_eq s p 11 12 21 0x8000000000000016 h
+  M.node.push2Head.eq_push_twice s p 11 12 21 0x8000000000000016 h
 
 example (s : T.Store) (p : T.NodePtr) (h : T.node.alive s p) :
     T.node.push2Head s p 11 12 13 21 22 23 h
       = T.node.pushHead (T.node.pushHead s p 11 12 13 h).store p 21 22 23 :=
-  T.node.push2Head_eq s p 11 12 13 21 22 23 h
+  T.node.push2Head.eq_push_twice s p 11 12 13 21 22 23 h
 
 /-- The handle too: the fused push returns the second pushed edge. -/
 example (s : Macro.OwnGraph.Store) (p a b c d : Macro.OwnGraph.NodePtr)
@@ -59,7 +62,26 @@ example (s : Macro.OwnGraph.Store) (p a b c d : Macro.OwnGraph.NodePtr)
     (Macro.OwnGraph.node.push2FirstEdge s p a b c d h).ptr
       = (Macro.OwnGraph.node.pushFirstEdge
           (Macro.OwnGraph.node.pushFirstEdge s p a b h).store p c d).ptr := by
-  rw [Macro.OwnGraph.node.push2FirstEdge_eq]
+  rw [Macro.OwnGraph.node.push2FirstEdge.eq_push_twice]
+
+/-- A schema declared in a namespace, from the module that imports it: by the full name, and by
+the part of it after the namespace once that is open. -/
+example (s : Push2Collisions.Outer.Inner.Nested.Store)
+    (p : Push2Collisions.Outer.Inner.Nested.NodePtr) (h : Push2Collisions.Outer.Inner.Nested.node.alive s p) :
+    Push2Collisions.Outer.Inner.Nested.node.push2Head s p 11 21 h
+      = Push2Collisions.Outer.Inner.Nested.node.pushHead
+          (Push2Collisions.Outer.Inner.Nested.node.pushHead s p 11 h).store p 21 := by
+  rw [Push2Collisions.Outer.Inner.Nested.node.push2Head.eq_push_twice]
+
+section
+open Push2Collisions.Outer.Inner
+
+example (s : Nested.Store) (p : Nested.NodePtr) (h : Nested.node.alive s p) :
+    (Nested.node.push2Head s p 11 21 h).store
+      = (Nested.node.pushHead (Nested.node.pushHead s p 11 h).store p 21).store := by
+  rw [Nested.node.push2Head.eq_push_twice]
+
+end
 
 /-! ## A third push after the fused one
 
@@ -97,27 +119,35 @@ def gThreeRead : Option (List (UInt32 × UInt32)) :=
 /-! ## Axioms -/
 
 /--
-info: 'Push2Names.G.node.push2Head_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Push2Names.G.node.push2Head.eq_push_twice' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
-#print axioms G.node.push2Head_eq
+#print axioms G.node.push2Head.eq_push_twice
 
 /--
-info: 'Push2Names.M.node.push2Head_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Push2Names.M.node.push2Head.eq_push_twice' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
-#print axioms M.node.push2Head_eq
+#print axioms M.node.push2Head.eq_push_twice
 
 /--
-info: 'Push2Names.T.node.push2Head_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Push2Names.T.node.push2Head.eq_push_twice' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
-#print axioms T.node.push2Head_eq
+#print axioms T.node.push2Head.eq_push_twice
 
 /--
-info: 'Macro.OwnGraph.node.push2FirstEdge_eq' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Macro.OwnGraph.node.push2FirstEdge.eq_push_twice' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in
-#print axioms Macro.OwnGraph.node.push2FirstEdge_eq
+#print axioms Macro.OwnGraph.node.push2FirstEdge.eq_push_twice
+
+/--
+info: 'Push2Collisions.Outer.Inner.Nested.node.push2Head.eq_push_twice' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in
+#print axioms Push2Collisions.Outer.Inner.Nested.node.push2Head.eq_push_twice
 
 end Push2Laws
