@@ -10,13 +10,13 @@ This page, in order:
 1. [What a slot map is](#what-a-slot-map-is): objects, handles, what a handle is made of, dead
    handles.
 2. [How objects are laid out](#how-objects-are-laid-out): a schema, size classes, one table of two
-   memories per class, codecs.
+   memories per class, what a schema proves, codecs.
 3. [The header word](#the-header-word): its bits, the alive test, the free list, retired slots.
-4. [Operations](#operations): what each one does, what `slot_schema` generates, how `alloc`
-   writes an object.
+4. [Operations](#operations): what each one does; [what `slot_schema`
+   generates](#what-slot_schema-generates); [how `alloc` writes an object](#alloc).
 5. [Laws](#laws), including the laws of the generated constructors.
 6. [Ownership](#ownership): the two rules, a third memory, the operations, pushes, `own_tactic`.
-7. [Limits](#limits).
+7. [Limits](#limits): what `slot_schema` rejects, what happens at run time, what is lost.
 
 ## What a slot map is
 
@@ -95,6 +95,7 @@ slot_schema Graph where
 
 A field of type `Ptr node` holds a handle to a `node`; one of type `Ptr? edge` holds a handle to
 an `edge`, or `.nil`.
+
 From a kind to a word in memory takes three steps: a kind gets a size class, a class gets a table,
 and a table keeps each object in two memories. The figure shows all three:
 
@@ -159,6 +160,39 @@ The two memories answer different questions. `hdr` answers *is this handle alive
 liveness check reads only headers. A header in front of each slot's data would pull a cache line
 of data in with every check. No benchmark isolates this: the measured numbers compare the store
 against other data structures, not against itself laid out differently.
+
+</details>
+
+<details><summary>The same layout in C++</summary>
+
+A slot map as one would write it in C++, with the header in front of each slot:
+
+```cpp
+struct Header {
+  bool     alive;
+  uint32_t generation;    // counted up every time the slot is taken
+  union {
+    uint32_t kind;        // while alive: the kind of the object in the slot
+    uint32_t freeNext;    // while dead: the next free slot
+  };
+};
+struct Slot { Header hdr; char data[N]; };
+std::vector<Slot> slots;
+uint32_t next_slot;       // the first slot never used
+uint32_t free_head;       // the free list's head
+```
+
+Here the header and the data are in two memories, and each `Header` is one word:
+
+| C++ | here | the address of slot `i`'s words |
+|---|---|---|
+| `slots[i].hdr` | one word of `hdr` | `i` |
+| `slots[i].data` | `slotWidth` words of `fld` | `i * slotWidth + index f` |
+| `next_slot`, `free_head` | `next`, `freeHead` | |
+| one `std::vector` per class | one `Table` per class, in a `Vector Table 32` | class `cls k` |
+
+The `uint32_t`s are where the two differ most. This store's words are `Nat`s, with no bound;
+*Why every word is a `Nat`*, under [the free list](#the-free-list-and-retired-slots), says why.
 
 </details>
 
@@ -260,8 +294,9 @@ tight loop retires one slot per `2^19 - 1` uses of it.
 
 **Slot 0 is retired from the start.** `Table.empty` writes `deadHdr 0 maxGen` into it: the header
 step 4 wrote into slot 2. So no slot that can be handed out is numbered 0, and `0` means *no slot*
-wherever one would go: in a link, in `freeHead`, in a back-pointer. Slot 0 is retired rather than
-left unwritten, so that a slot below `next` that is neither alive nor free is one case, not two.
+wherever one would go: in a link, in `freeHead`, in a `par` word
+([ownership](#a-third-memory-par)). Slot 0 is retired rather than left unwritten, so that a slot
+below `next` that is neither alive nor free is one case, not two.
 
 <details><summary>Why every word is a <code>Nat</code>, and what that costs</summary>
 
@@ -274,7 +309,9 @@ would be a hypothesis on every law, and no law carries one.
 At run time a `Nat` below `2^63` is a tagged scalar, with no allocation
 ([values](../design.md#values-a-word-or-a-big-number)). A header stays below `2^63` until a link
 reaches about `2^43`, which is `64 TiB` of headers. A handle stays below it until the slot reaches
-about `2^44`. Above that, a word takes the bignum path.
+about `2^44`. Above that, a word takes the bignum path. Below it, a header and a handle are
+built in a machine word under a guard, with the `Nat` formula as the fallback, and a theorem says
+the two agree (`writeHdr_eq`, `mkRawFast_eq`).
 
 `UInt64` words would not do. A `UInt64` fills all 64 bits, so it has no tag, and an element of an
 `Array UInt64` is a heap object: every read unboxes and every write boxes. `ByteArray` does not
@@ -1135,35 +1172,65 @@ as a test with a store built in each arm.
 
 ## Limits
 
-Where each dimension stops, and what happens past it. Compile-time limits stop the schema from
-building; run-time limits never give a wrong answer, at most a slower one.
+A compile-time limit stops `slot_schema` with an error on the schema. A run-time limit never gives
+a wrong answer, at most a slower one.
 
-| Dimension | Limit | Past it |
+**What `slot_schema` rejects.** The first four rows are sizes, from the one a user meets first to
+one no user reaches. The last three are forms the macro does not accept.
+
+| what | the limit | past it |
 |---|---|---|
-| Fields of one kind | about 50–100 in practice | `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by `cases f <;> cases g`, which is `n²` goals. Measured with one kind of `n` `UInt32` fields: 25 and 50 fields build, 100 fields exceeds the default `maxHeartbeats` (200000), which counts work and not time. A larger `maxHeartbeats` buys a little; the growth stays quadratic. |
-| Kinds of one schema | quadratic in the same way | `slotWidth_cls` is `cases k <;> cases k'`; each pair is lighter than a field pair. Not measured. |
-| Words of one object | `49152` (class 30) | `classOf` searches up to class 30 and `slotWidth_lt` asks for less than `2^16`; a wider kind gets a width its fields do not fit, and `index_fit` fails when the schema is built. |
-| Kind numbers | below `2^31` | `kindIdx_lt`. |
-| Reuses of one slot | `maxGen = 2^19 - 1` generations | The slot is retired rather than freed, so a freed handle stays dead; its words are not reused. |
-| Slots of one class | none in the logic | A handle is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and takes the **bignum path**, a Lean big number in a field: correct, slower. |
-| Field values | none in the logic | A word at or above `2^63` takes the bignum path: it is a big number in the array. `encbench` measures allocating a kind whose `UInt64` field has its top bit set at 5.3× the instructions of one below `2^63`. |
-| Memory | the machine's | As for any Lean `Array`. |
+| fields of one kind | about 50–100 | the proofs run out of `maxHeartbeats` |
+| kinds of one schema | quadratic, as fields are | not measured |
+| words of one object | `49152` (class 30) | `index_fit` fails |
+| kind numbers | below `2^31` | `kindIdx_lt` fails |
+| a field's type | one with a [codec](#codecs) | rejected: `Nat`, `String` and `Char` have none |
+| data fields of a kind | at least one | rejected |
+| an own field | may be empty: `next : cell?` | `next : cell` is rejected |
 
-The fields-per-kind limit is the one a user meets. Its fix is to state `index` as a prefix sum of
-the field widths in declaration order and prove disjointness once from that, so the macro's
-per-schema obligation is linear.
+- **Fields of one kind.** `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by
+  `cases f <;> cases g`. That is `n²` goals for `n` fields. Measured with one kind of `n` `UInt32`
+  fields: 25 and 50 fields build, and 100 fields exceed the default `maxHeartbeats` (200000).
+  `maxHeartbeats` counts work, not time. A larger one buys a little; the growth stays quadratic.
+  The fix is to state `index` as a prefix sum of the field widths, in declaration order, and to
+  prove disjointness once from that. Then a schema's proofs grow linearly.
+- **Kinds of one schema.** `slotWidth_cls` is `cases k <;> cases k'`, also quadratic. Each pair
+  of kinds is a lighter goal than a pair of fields.
+- **Words of one object.** `classOf` searches up to class 30, `49152` words wide, and
+  `slotWidth_lt` asks for less than `2^16`. A wider kind gets a slot its fields do not fit.
+- **`Char`** has no codec yet: it needs a proof about valid code points.
 
-- **Objects are fixed size.** Every kind's fields must fit in its slot; a variable-length part (an
-  operand array, a string) needs a separate allocation, which this version does not provide.
-- **A field is a fixed number of words.** A type whose values do not fit in a fixed number of
-  words has to live in a side table. `Char` has no codec yet: it needs a proof about valid code
-  points.
-- **An address is still a `Nat` when allocating and in `getA`**, so computing one there is a
-  tagged multiply and add with a small-integer check. `get`, `get2`, `set`, `setA` and `modify`
-  compute theirs in a machine word under one guard, with no capacity bound and no law changed (see
-  the benchmarks). Allocation stays on `Nat` because every write a new slot makes is past the end
-  of its array, where the word path falls back and boxes; `getA` because moving it measured +5.9%.
-- **A `UInt64` field whose values have the top bit set costs 5.3× the instructions** of one below
-  `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it (the bignum path).
-  Nothing else in the store reaches `2^63`: a header word, a handle and every address stay below
-  it.
+**What happens at run time.**
+
+| what | the limit | past it |
+|---|---|---|
+| uses of one slot | `maxGen = 2^19 - 1` | the slot is [retired](#the-free-list-and-retired-slots) |
+| slots of one class | none in the logic | past about `2^43` slots, headers take the bignum path |
+| field values | none in the logic | a word at or above `2^63` takes the bignum path |
+| memory | the machine's | as for any Lean `Array` |
+
+- **A retired slot keeps its memory.** Its handles stay dead for good, and its words are never
+  reused.
+- **The bignum path** is a word at or above `2^63`, stored as a Lean big number: correct, slower
+  ([values](../design.md#values-a-word-or-a-big-number)). A header stays below `2^63` until a link
+  reaches about `2^43`, which is `64 TiB` of headers. A handle stays below it until its slot
+  reaches about `2^44`. Memory runs out first, so in practice only a field value gets there.
+  `encbench` allocates a kind whose `UInt64` fields are at or above `2^63`. That takes 5.3 times
+  the instructions of the same allocations below `2^63`. The write allocates a big number, and
+  reading it back as a word unpacks it.
+
+**What is lost besides.**
+
+- **Objects are fixed size.** A variable-length part, such as an operand array or a string, needs
+  a separate allocation, and the store does not provide one.
+- **An owning store has no `newBatch`**
+  ([What `slot_schema` generates](#what-slot_schema-generates)).
+- **`push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation** that fixes which
+  argument goes to which field ([the laws of the generated
+  constructors](#the-laws-of-the-generated-constructors)). The walks along a list have no laws.
+- **Freeing an owner frees nothing else, and ownership is not a forest** ([Ownership](#ownership)).
+- **An address is a `Nat` in an allocation and in `getA`.** Computing one there is a tagged
+  multiply and add with a small-integer check. `get`, `get2`, `set`, `setA` and `modify` compute
+  theirs in a machine word under one guard, with no law changed. An allocation stays on `Nat`
+  because each write a new slot makes is past the end of its array, where the word path falls back
+  and boxes. `getA` stays because moving it measured +5.9% on the whole process.

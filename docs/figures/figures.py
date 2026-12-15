@@ -656,63 +656,6 @@ def own_ops():
                  "leaked unless a handle to it was kept")
 
 
-def back_pointer():
-    f = Fig(700, 370)
-    f.text(20, 30, "next owning: a holds b, and par[1] says which field holds it", 15, "start",
-           "bold")
-    cw = 64
-    x0 = 110
-    # par: one word per slot
-    py = 78
-    f.text(20, py + 25, "par", 15, "start", "bold", fill=PAR[0], mono=True)
-    pv = ["0", "161", "0"]
-    for sl in range(3):
-        col = GREY if sl == 0 else PAR
-        cx = x0 + sl * 2 * cw + cw / 2
-        f.rect(cx, py, cw, 40, col=col, sw=2.5 if sl == 1 else 1.3, rx=0)
-        f.text(cx + cw / 2, py + 26, pv[sl], 15, mono=True, weight="bold" if sl == 1 else "normal",
-               fill=MUTED if sl == 0 else INK)
-        f.text(cx + cw / 2, py - 8, f"par[{sl}]", 12, fill=MUTED, mono=True)
-    f.text(x0 + 4 * cw + cw, py + 60, "0: nothing owns a", 12, fill=MUTED)
-    # fld
-    fy = 200
-    f.text(20, fy + 32, "fld", 15, "start", "bold", fill=FLD[0], mono=True)
-    vals = ["0", "0", "7", ".nil", "5", "b"]
-    labs = ["", "", "b.value", "b.next", "a.value", "a.next"]
-    for i in range(6):
-        col = GREY if i < 2 else FLD
-        if i == 5:
-            col = PTR
-        f.rect(x0 + i * cw, fy, cw, 52, col=col, sw=2.5 if i == 5 else 1.3, rx=0)
-        f.text(x0 + i * cw + cw / 2, fy + 40, vals[i], 15, mono=True,
-               fill=MUTED if i < 2 else INK, weight="bold" if i == 5 else "normal")
-        f.text(x0 + i * cw + cw / 2, fy + 17, labs[i], 11, mono=True, fill=MUTED)
-        f.text(x0 + i * cw + cw / 2, fy - 8, f"fld[{i}]", 12, fill=MUTED, mono=True)
-    for sl in range(4):
-        f.line(x0 + 2 * sl * cw, py - 24, x0 + 2 * sl * cw, fy + 56, INK, 2)
-    for sl, name in enumerate(["slot 0", "slot 1: b", "slot 2: a"]):
-        f.text(x0 + 2 * sl * cw + cw, fy + 80, name, 14, weight="bold",
-               fill=MUTED if sl == 0 else INK)
-    # a.next holds b
-    x5 = x0 + 5 * cw + cw / 2
-    f.path(f"M {x5} {fy + 52} L {x5} {fy + 118} L {x0 + 3 * cw} {fy + 118} L {x0 + 3 * cw} {fy + 88}",
-           PTR[0], 2)
-    f.text(x0 + 4 * cw, fy + 140, "a.next holds b", 13, fill=PTR[0])
-    # par[1] names the field fld[5]
-    f.path(f"M {x0 + 3 * cw} {py + 40} C {x0 + 3 * cw} {py + 100}, {x5} {fy - 70}, {x5} {fy - 22}",
-           PAR[0], 2.5)
-    f.text(x0 + 6 * cw + 14, py + 14, "par[slot]", 13, "start", mono=True)
-    f.text(x0 + 6 * cw + 14, py + 40, "161 = 5 × 32 + 1", 13, "start", mono=True, fill=PAR[0],
-           weight="bold")
-    f.text(x0 + 6 * cw + 14, py + 60, "field address 5,", 13, "start", fill=PAR[0])
-    f.text(x0 + 6 * cw + 14, py + 78, "class 1", 13, "start", fill=PAR[0])
-    f.text(x0 + 6 * cw + 14, fy + 22, "names the field", 13, "start", "bold", fill=PAR[0])
-    f.text(x0 + 6 * cw + 14, fy + 40, "a.next, not a", 13, "start", "bold", fill=PAR[0])
-    return f.svg("The back-pointer memory par",
-                 "A third memory par, one word per slot: par[1] = 161 = 5 * 32 + 1 names the "
-                 "field fld[5] (a.next) of class 1, which holds b")
-
-
 def _chain(f, x, y, objs, tail, written=False, gap=30, h=40):
     """Objects in a row, each [name | own field], the field's arrow to the next object.
 
@@ -1363,7 +1306,6 @@ FIGS = {
     "header-words": (header_words, "slotmap/img/header-words.svg"),
     "read-and-new": (read_and_new, "slotmap/img/read-and-new.svg"),
     "laws": (laws, "slotmap/img/laws.svg"),
-    "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
     "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
     "own-push": (own_push, "slotmap/img/own-push.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),

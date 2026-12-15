@@ -843,6 +843,7 @@ benchmark's own driver taken off: its random numbers and handle table, run with 
 
 ## More
 
-- [`walkthrough.md`](walkthrough.md) — how it works, walked through with real numbers: the two memories, what a header cell holds and why, where the data is, a stale handle
-- [`design.md`](design.md) — schemas, handles, operations, theorems, ownership, limits
+- [`design.md`](design.md) — schemas, handles, operations, theorems, ownership, limits; with real
+  numbers: [the two memories](design.md#one-table-two-memories-with-real-numbers),
+  [the header word and the alive test](design.md#the-header-word)
 - [`benchmarks.md`](benchmarks.md) — every variant, time and instructions, how to reproduce them
