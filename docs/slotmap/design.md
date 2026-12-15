@@ -11,8 +11,7 @@ This page, in order:
    handles.
 2. [How objects are laid out](#how-objects-are-laid-out): a schema, size classes, one table of two
    memories per class, codecs.
-3. [Handles and the header word](#handles-and-the-header-word): the header word, the generation,
-   the free list, retired slots.
+3. [The header word](#the-header-word): its bits, the alive test, the free list, retired slots.
 4. [Operations](#operations): what each one does, what `slot_schema` generates, how `alloc`
    writes an object.
 5. [Laws](#laws), including the laws of the generated constructors.
@@ -71,8 +70,8 @@ stay dead. In the figure, `b` fails on the live bit, `d` on the generation, and 
 kind and the generation.
 
 A dead handle is not an error. Reading a field through it gives the field's default (`0` for a
-number), and writing through it changes nothing. [Handles and the header
-word](#handles-and-the-header-word) says how the header word packs the same bits.
+number), and writing through it changes nothing. [The header word](#the-header-word) says how
+one word packs those fields.
 
 The store is a value. Each operation takes a store and returns the changed one, as `Std.HashMap`
 does, and at run time the store is changed in place
@@ -116,7 +115,7 @@ free list. A store has 32 tables, one per class.
 **A table keeps an object in two memories.** `hdr` holds one **header word** per slot: whether the
 slot is alive, the kind in it and its generation. `fld` holds `slotWidth` words per slot: the
 object's fields. Slot 0 is never handed out (grey in the figure; [the header
-word](#handles-and-the-header-word) says why). So every word of an object has a fixed address:
+word](#the-header-word) says why). So every word of an object has a fixed address:
 
 ```
 the header of slot s    hdr[s]
@@ -150,7 +149,7 @@ holds `b`'s handle, which leads to slot 1.*
 `fld[2]`, `fld[3]` and `fld[4]` hold the values as they are: `7`, `0` and `5`. `0` is `.nil`, the
 handle that names no slot. `fld[5]` holds `b`'s handle, the number `2^19 + 1`: slot 1,
 generation 1. The headers pack a kind, a live bit and a generation; [the header
-word](#handles-and-the-header-word) unpacks them. All the data is in `fld`, and nothing in `hdr` is
+word](#the-header-word) unpacks them. All the data is in `fld`, and nothing in `hdr` is
 data.
 
 <details><summary>Why two memories, and not a header in front of each slot</summary>
@@ -208,41 +207,82 @@ every memory (`readFU_eq`), so the laws are about `Nat` words while the compiled
 
 </details>
 
-## Handles and the header word
+## The header word
 
-A handle is `slot * 2^19 + gen` ([what a handle is made of](#what-a-handle-is-made-of)). In the
-logic `slot` has no bound; below `2^44` slots `raw < 2^63`, so a handle is an unboxed scalar — no
-allocation, no reference count.
-
-One header word per slot, contiguous:
+Section 1 drew each header as three fields. The header is one `Nat`, and the three fields are bit
+ranges of it (`FlatStore/MemPrim/Bits.lean`):
 
 ```
-bits 0-18    the generation, counted up every time the slot is taken
-bit 19       1 while the slot holds an object, 0 while it does not
-bits 20 up   the kind number, or, while the slot is dead, the free list's link: the next free
-             slot, 0 at the end
+bits 0-18    the generation
+bit 19       the live bit: 1 while the slot holds an object
+bits 20 up   in a live slot, the kind number; in a dead slot, the free list's link
 ```
 
-Slot 0 is retired when a table is made — dead at its last generation, which is the header `free`
-writes to retire a slot — so no slot that can be handed out is numbered 0, and `0` names no slot
-wherever one would go: in a link, in the free list's head, in a back-pointer. It is retired rather
-than left unwritten so that it is an ordinary retired slot: a slot below `next` that is neither
-alive nor on the free list stays one case and not two.
+A live header is `mkHdr kd g = g + 2^19 + kd * 2^20`. A dead header is
+`deadHdr l g = g + l * 2^20`, where `l` is the next free slot, and 0 ends the list.
 
-**The top field is unbounded in the logic, and that is what makes every law unconditional.**
-Nothing in the laws says a store holds fewer than so many slots: a link grows as a `Nat` and the
-arithmetic stays exact. At run time a store that had handed out `2^43` slots would push a header
-word to `2^63`, where it stops being a tagged scalar in the array and takes the bignum path, stored as a big number —
-`64 TiB` of headers away.
+![section 1's table four steps on, then three words in bits](img/header-words.svg)
 
-The generation is in the **same bits as a handle's**, so one formula, `h % 2^19`, reads it out of
-either, and a dead header is a generation plus a link shifted, with nothing in between. The live
-bit sits above the generation rather than below it, so it is the generation's bound — at most
-`maxGen`, which every operation keeps — that holds the two fields apart.
+*Top: section 1's table, four steps on. A thick outline marks a header word the step wrote. The
+blue arrow is a link: dead slot 2 names slot 3. Bottom: the generation is bits 0-18 of a header
+and of a handle alike.*
 
-The free list lives in the dead headers themselves, so freeing and reusing a slot allocates
-nothing. The live bit is never read on its own: `alive` compares the whole word against the one a
-live slot of that kind and generation would hold, which answers all three questions at once.
+**The generation sits in a handle's bits.** A handle is `slot * 2^19 + gen`, so its generation is
+bits 0-18 too. One formula, `h % 2^19`, reads it out of either (`genOf`, `genOfH`). The live bit
+sits just above the generation, so the two fields stay apart only while the generation is at most
+`maxGen = 2^19 - 1`. Every operation keeps it there.
+
+**The alive test is one comparison.** `alive` does not read the live bit on its own. It builds the
+header a live slot of the handle's kind and generation would hold, `mkHdr kd (genOf r)`, and
+compares the whole word with the slot's header (`aliveRaw` in `FlatStore/MemPrim/Store.lean`). That
+one equality checks the live bit, the kind and the generation together. For `e` it is
+`1572866 = 1572866`, at the bottom of the figure.
+
+### The free list, and retired slots
+
+A table keeps two numbers besides its memories: `next`, the first slot never used, and
+`freeHead`, the first free slot or 0. The rest of the free list is in the dead headers: each
+link names the next free slot. Freeing and reusing a slot allocates nothing.
+
+- **`alloc`** takes the slot at `freeHead`, and `freeHead` becomes that slot's link (step 2). With
+  an empty list it takes `next` and counts `next` up. This is `claim` in `Store.lean`.
+- **The generation counts up on reuse.** The new header's generation is the old one plus 1. So
+  `g` gets slot 2 at generation 2, and `b`, at generation 1, stays dead. A slot never used has the
+  header 0, so its first generation is 1.
+- **`free`** writes a dead header that keeps the generation and links the old head. The slot
+  becomes the new head. Step 3 frees `c`, then `g`, and leaves `2 → 3 → end`. This is `freeAt`.
+
+**A slot at `maxGen` is retired.** Freeing it writes link 0 and leaves `freeHead` as it was
+(step 4). Step 4 took and freed slot 2 524285 more times, to reach generation `maxGen`. A retired
+slot is never handed out again, so a handle to it stays dead for good, however many operations
+come after. What is lost: a retired slot keeps its memory. A program that allocates and frees in a
+tight loop retires one slot per `2^19 - 1` uses of it.
+
+**Slot 0 is retired from the start.** `Table.empty` writes `deadHdr 0 maxGen` into it: the header
+step 4 wrote into slot 2. So no slot that can be handed out is numbered 0, and `0` means *no slot*
+wherever one would go: in a link, in `freeHead`, in a back-pointer. Slot 0 is retired rather than
+left unwritten, so that a slot below `next` that is neither alive nor free is one case, not two.
+
+<details><summary>Why every word is a <code>Nat</code>, and what that costs</summary>
+
+The field above bit 19 has no bound in the logic, and that is what keeps every law unconditional.
+`alloc` never fails, so nothing bounds how many slots a store has handed out. A slot number is
+then a `Nat`, and so is everything built from one: an address, a link, a handle. A fixed-width
+link, such as a C++ slot map's `uint32_t freeNext`, says "at most `2^32` slots". Here that bound
+would be a hypothesis on every law, and no law carries one.
+
+At run time a `Nat` below `2^63` is a tagged scalar, with no allocation
+([values](../design.md#values-a-word-or-a-big-number)). A header stays below `2^63` until a link
+reaches about `2^43`, which is `64 TiB` of headers. A handle stays below it until the slot reaches
+about `2^44`. Above that, a word takes the bignum path.
+
+`UInt64` words would not do. A `UInt64` fills all 64 bits, so it has no tag, and an element of an
+`Array UInt64` is a heap object: every read unboxes and every write boxes. `ByteArray` does not
+box, but it is addressed per byte. The remaining route is `unsafeCast`, which this library does
+without. What `Nat` words cost is a field value at or above `2^63`: it takes the bignum path
+([the measurement](../design.md#values-a-word-or-a-big-number)).
+
+</details>
 
 ## What `slot_schema` generates
 
@@ -602,22 +642,6 @@ generates can have it. `push2<Field>.eq_push_twice` is also declared under a sho
 field `push2Head_eq` has a getter of that name. Where it is taken, the short name is skipped with
 no message. What `slot_schema` reports when a law cannot be declared is in the
 [README](README.md#when-slot_schema-cannot-declare-a-law).
-
-## Generations and retired slots
-
-`free` clears the live bit and keeps the generation; an `alloc` that reuses the slot increments it,
-so every handle to the slot's earlier objects compares unequal and reads as dead. The kind in the
-header makes a handle of one kind dead on a slot holding another.
-
-![slot 3 allocated at generation 1, freed, allocated again at generation 2](img/slot-life.svg)
-
-*Look at the yellow box in step 3: the reuse counted the generation up to 2, so `h`, made at
-generation 1, no longer matches `hdr[3]` and reads as dead.*
-
-A slot whose generation has reached `maxGen = 2^19 - 1` is retired when freed: it leaves the free
-list and is never reused, which is what makes a freed handle dead forever with no bound on the
-number of operations. A retired slot keeps its memory; a program that allocates and frees in a
-tight loop retires one slot per `2^19 - 1` uses of it.
 
 ## alloc
 

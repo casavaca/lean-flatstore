@@ -265,48 +265,110 @@ def two_memories():
                  "slot; a.next in fld[5] holds a handle to slot 1, where b is")
 
 
-def word_bits():
-    f = Fig(700, 306)
-    f.text(20, 30, "One word, three readings: the generation is in the same bits", 16, "start",
-           "bold")
-    x1, x2, x3, x4 = 200, 420, 480, 680          # bits 20+ | bit 19 | bits 0-18
-    f.text((x1 + x2) / 2, 62, "bits 20 and up", 13, fill=MUTED)
-    f.text((x2 + x3) / 2, 62, "bit 19", 13, fill=MUTED)
-    f.text((x3 + x4) / 2, 62, "bits 0 – 18", 13, fill=MUTED)
-    rows = [
-        ("hdr[1]", "b is alive", "= 2^19 + 1", [(x1, x2, HDR, "kind = 0"), (x2, x3, HDR, "1"),
-                                                (x3, x4, GEN, "generation = 1")]),
-        ("hdr[1]", "after b is freed", "= 1", [(x1, x2, HDR, "next free slot = 0"),
-                                               (x2, x3, HDR, "0"),
-                                               (x3, x4, GEN, "generation = 1")]),
-        ("fld[5]", "a.next: b's handle", "= 2^19 + 1", [(x1, x3, PTR, "slot = 1"),
-                                                        (x3, x4, GEN, "generation = 1")]),
-    ]
-    y = 74
-    for name, what, val, cells in rows:
-        f.rich(20, y + 20, [(name, {"mono": True, "weight": "bold",
-                                    "fill": HDR[0] if name.startswith("hdr") else FLD[0]}),
-                            (" " + val, {"mono": True})], 14)
-        f.text(20, y + 38, what, 12, "start", fill=MUTED)
+def header_words():
+    f = Fig(700, 572)
+    f.text(20, 30, "The header words of section 1's table, four steps on", 16, "start", "bold")
+    # ---- part 1: the table's header words over four steps
+    cw = (40, 34, 50)                  # a header word: kind or link, live bit, generation
+    ww = sum(cw)
+    x0, gap = 76, 26
+    xs = [x0 + (ww + gap) * i for i in range(4)]
+    heads = [("1. section 1's end", "as in the first figure"), ("2. g = new circle", "takes slot 2"),
+             ("3. free c, free g", "both go on the list"),
+             ("4. slot 2 used up", "freed at gen max: retired")]
+    for x, (a, b) in zip(xs, heads):
+        f.text(x, 62, a, 12, "start", "bold")
+        f.text(x, 78, b, 11, "start", fill=MUTED)
+    y0, rh = 90, 30
+    R = ("retired",)
+    L = lambda s, g: ("link " + str(s), "live 0", "gen " + str(g))
+    K = lambda k, g: ("kind " + str(k), "live 1", "gen " + str(g))
+    # cols[c][slot]; None is the zero header of a slot never used
+    cols = [[L(0, "max"), K(1, 2), L(0, 1), K(1, 1), K(0, 2), None],
+            [L(0, "max"), K(1, 2), K(0, 2), K(1, 1), K(0, 2), None],
+            [L(0, "max"), K(1, 2), L(3, 2), L(0, 1), K(0, 2), None],
+            [L(0, "max"), K(1, 2), L(0, "max"), L(0, 1), K(0, 2), None]]
+    changed = {(1, 2), (2, 2), (2, 3), (3, 2)}
+    for s in range(6):
+        y = y0 + rh * s
+        f.text(16, y + 19, f"hdr[{s}]", 12, "start", mono=True, fill=HDR[0])
+        for c, x in enumerate(xs):
+            w = cols[c][s]
+            if w is None:
+                f.rect(x, y, ww, rh - 4, col=GREY, sw=1.2, rx=0)
+                f.text(x + ww / 2, y + 17, "0: never used", 11, fill=MUTED)
+                continue
+            retired = w[0] == "link 0" and w[2] == "gen max"
+            dead = w[1] == "live 0"
+            xx = x
+            for j, (cwj, lab) in enumerate(zip(cw, w)):
+                col = GREY if retired else (GEN if j == 2 else (GREY if dead else HDR))
+                bold = j == 2 and not retired or (j == 0 and lab == "link 3")
+                f.rect(xx, y, cwj, rh - 4, col=col, sw=1.2, rx=0)
+                f.text(xx + cwj / 2, y + 17, lab, 11, weight="bold" if bold else "normal",
+                       fill=MUTED if retired else INK)
+                xx += cwj
+            if (c, s) in changed:
+                f.rect(x, y, ww, rh - 4, sw=2.6, rx=0, fill="none", stroke=INK)
+    # the link in column 3: slot 2's header names slot 3
+    x = xs[2]
+    f.path(f"M {x - 2} {y0 + rh * 2 + 13} C {x - 14} {y0 + rh * 2 + 16} {x - 14} "
+           f"{y0 + rh * 3 + 10} {x - 3} {y0 + rh * 3 + 13}", HDR[0], 1.6)
+    # freeHead, next and the list under each column
+    yb = y0 + rh * 6 + 8
+    f.text(16, yb + 14, "freeHead", 12, "start", mono=True)
+    f.text(16, yb + 32, "next", 12, "start", mono=True)
+    f.text(16, yb + 50, "free list", 12, "start", fill=MUTED)
+    lists = [("2", "5", "2 → end"), ("0", "5", "empty"), ("2", "5", "2 → 3 → end"),
+             ("3", "5", "3 → end")]
+    for c, (x, (h, n, l)) in enumerate(zip(xs, lists)):
+        f.text(x + ww / 2, yb + 14, h, 12, weight="bold" if c else "normal", mono=True)
+        f.text(x + ww / 2, yb + 32, n, 12, mono=True)
+        f.text(x + ww / 2, yb + 50, l, 12, fill=MUTED)
+    # ---- part 2: two of those words, and a handle, in bits
+    yp = yb + 76
+    f.line(20, yp, 680, yp, GREY[0], 1, dash="4,4")
+    f.text(20, yp + 24, "Three words in bits: the generation sits in the same bits in each",
+           13, "start", "bold")
+    x1, x2, x3, x4 = 240, 400, 460, 580          # bits 20+ | bit 19 | bits 0-18
+    f.text((x1 + x2) / 2, yp + 46, "bits 20 and up", 12, fill=MUTED)
+    f.text((x2 + x3) / 2, yp + 46, "bit 19", 12, fill=MUTED)
+    f.text((x3 + x4) / 2, yp + 46, "bits 0 – 18", 12, fill=MUTED)
+    rows = [("hdr[1]", "1572866 = mkHdr 1 2", HDR[0],
+             [(x1, x2, HDR, "kind 1"), (x2, x3, HDR, "live 1"), (x3, x4, GEN, "gen 2")]),
+            ("hdr[2]", "3145730 = deadHdr 3 2  (step 3)", HDR[0],
+             [(x1, x2, GREY, "link 3"), (x2, x3, GREY, "live 0"), (x3, x4, GEN, "gen 2")]),
+            ("e", "524290 = mkRaw 1 2", PTR[0],
+             [(x1, x3, PTR, "slot 1"), (x3, x4, GEN, "gen 2")])]
+    y = yp + 54
+    for name, val, nc, cells in rows:
+        f.text(20, y + 15, name, 13, "start", "bold", mono=True, fill=nc)
+        f.text(20, y + 31, val, 11, "start", mono=True, fill=MUTED)
         for a, b_, col, lab in cells:
-            f.rect(a, y, b_ - a, 44, col=col, sw=1.5, rx=0)
-            f.text((a + b_) / 2, y + 27, lab, 14, weight="bold" if col is GEN else "normal")
-        f.text(x1 - 10, y + 27, "", 12)
-        y += 64
-        if name == "hdr[1]" and what.startswith("after"):
-            y += 12
-    # labels for bit 19 in the header rows
-    f.text((x2 + x3) / 2, 74 + 44 + 14, "live bit", 12, fill=HDR[0])
-    f.text((x2 + x3) / 2, 138 + 44 + 14, "live bit", 12, fill=HDR[0])
-    # the generation column is the point
-    f.rect(x3 - 4, 68, x4 - x3 + 8, 196, col=None, sw=2.5, rx=4, fill="none",
-           stroke=GEN[0], dash="6,4")
-    f.rich(x3 - 4, 290, [("h % 2^19", {"mono": True, "weight": "bold"}),
-                         (" reads it out of all three", {})], 13)
-    return f.svg("One word, three readings",
-                 "The same bits read as a header and as a handle: bits 0 to 18 are the "
-                 "generation in both; bit 19 is the live bit of a header and the lowest bit of a "
-                 "handle's slot number")
+            f.rect(a, y, b_ - a, 34, col=col, sw=1.3, rx=0)
+            f.text((a + b_) / 2, y + 22, lab, 13, weight="bold" if col is GEN else "normal")
+        y += 44
+    f.rect(x3 - 4, yp + 50, x4 - x3 + 8, 136, sw=2.4, rx=4, fill="none", stroke=GEN[0],
+           dash="6,4")
+    f.rich(x4 + 10, yp + 120, [("h % 2^19", {"mono": True, "weight": "bold"})], 12)
+    f.text(x4 + 10, yp + 136, "= 2 in all", 12, "start", fill=MUTED)
+    yy = y + 14
+    f.rich(20, yy, [("alive e:  ", {"weight": "bold", "fill": OK}),
+                    ("hdr[1] == mkHdr 1 (genOf e)", {"mono": True}),
+                    ("  1572866 = 1572866, equal", {"fill": OK}),
+                    ("   (1 is a square's kind number)", {"fill": MUTED})], 12)
+    return f.svg("The header words of section 1's table, four steps on",
+                 "Six header words, hdr[0] to hdr[5], over four steps. 1: as section 1 left "
+                 "them; slot 2 is free with link 0 at generation 1, freeHead is 2, next is 5. "
+                 "2: a new circle g takes slot 2 at generation 2, and freeHead becomes 0. 3: "
+                 "freeing c and then g puts slot 3 and then slot 2 on the list: hdr[2] is link "
+                 "3, live 0, generation 2, and freeHead is 2. 4: slot 2 is taken and freed until "
+                 "its generation is the largest, 2^19 - 1; that free retires it, writing link 0, "
+                 "live 0, the largest generation, as in slot 0, and freeHead stays 3. Below, "
+                 "hdr[1] = 1572866 is kind 1, live 1, generation 2; hdr[2] in step 3 is 3145730, "
+                 "link 3, live 0, generation 2; handle e = 524290 is slot 1, generation 2. The "
+                 "generation is bits 0 to 18 in all three. alive e compares hdr[1] with mkHdr 1 "
+                 "(genOf e), and both are 1572866")
 
 
 def back_pointer():
@@ -364,74 +426,6 @@ def back_pointer():
     return f.svg("The back-pointer memory par",
                  "A third memory par, one word per slot: par[1] = 161 = 5 * 32 + 1 names the "
                  "field fld[5] (a.next) of class 1, which holds b")
-
-
-def _hword(f, x, y, top, live, gen, gen_hi=None, h=36):
-    """A header word drawn as its three fields: bits 20 and up, bit 19, bits 0-18."""
-    f.rect(x, y, 84, h, col=HDR, sw=1.3, rx=0)
-    f.rect(x + 84, y, 34, h, col=HDR, sw=1.3, rx=0)
-    f.rect(x + 118, y, 62, h, col=GEN, sw=3 if gen_hi else 1.3, rx=0, stroke=gen_hi)
-    f.text(x + 42, y + h / 2 + 5, top, 13)
-    f.text(x + 101, y + h / 2 + 5, live, 13)
-    f.text(x + 149, y + h / 2 + 5, gen, 13, weight="bold")
-
-
-def slot_life():
-    f = Fig(700, 410)
-    f.text(20, 30, "Slot 3, freed and handed out again", 16, "start", "bold")
-    px = [20, 255, 490]
-    heads = ["1. alloc", "2. free h", "3. alloc"]
-    words = [("kind k", "1", "gen 1"), ("link 0", "0", "gen 1"), ("kind k", "1", "gen 2")]
-    fh = ["0", "3", "0"]
-    notes = [[("h", " = slot 3, gen 1")], [("", "slot 3 is on the free list")],
-             [("h'", " = slot 3, gen 2")]]
-    for i in range(3):
-        x = px[i]
-        f.text(x, 64, heads[i], 14, "start", "bold")
-        f.text(x, 88, "hdr[3]", 12, "start", mono=True, fill=HDR[0])
-        _hword(f, x, 96, *words[i], gen_hi=INK if i == 2 else None)
-        if i == 0:
-            for lx, lab in [(42, "kind / link"), (101, "live"), (149, "generation")]:
-                f.text(x + lx, 147, lab, 11, fill=MUTED)
-        f.rich(x, 172, [("freeHead = ", {"mono": True}), (fh[i], {"mono": True, "weight": "bold"})],
-               13)
-        n = notes[i][0]
-        if n[0]:
-            f.rich(x, 196, [(n[0], {"mono": True, "weight": "bold", "fill": PTR[0]}),
-                            (n[1], {"fill": PTR[0]})], 13)
-        else:
-            f.text(x, 196, n[1], 13, "start", fill=MUTED)
-        if i < 2:
-            f.line(x + 186, 114, px[i + 1] - 8, 114, INK, 1.5, arrow=True)
-    f.text(px[2] + 149, 150, "counted up", 12, fill=INK, weight="bold")
-
-    # the check: alive compares the whole header word
-    y = 236
-    f.line(20, y - 10, 680, y - 10, GREY[0], 1, dash="4,4")
-    f.text(20, y + 14, "After step 3, alive compares hdr[3] with the header the handle expects:",
-           13, "start", fill=MUTED)
-    rows = [("h", "gen 1", False, "differs: h reads as dead"),
-            ("h'", "gen 2", True, "equal: h' is alive")]
-    yy = y + 34
-    for name, g, ok, verdict in rows:
-        f.rich(20, yy + 23, [("alive ", {"mono": True}),
-                             (name, {"mono": True, "weight": "bold", "fill": PTR[0]})], 14)
-        f.text(110, yy + 23, "expects", 13, "start", fill=MUTED)
-        _hword(f, 170, yy, "kind k", "1", g, h=34, gen_hi=None if ok else BAD[0])
-        f.text(362, yy + 23, "vs", 13, fill=MUTED)
-        _hword(f, 382, yy, "kind k", "1", "gen 2", h=34, gen_hi=None if ok else BAD[0])
-        if ok:
-            f.text(576, yy + 23, verdict, 13, "start", "bold", fill=OK)
-        else:
-            f.rect(570, yy + 2, 118, 30, col=BAD, sw=1.5, rx=4)
-            f.text(629, yy + 22, "differs: dead", 13, weight="bold", fill=BAD[0])
-        yy += 54
-    f.text(170 + 90, yy + 6, "from the handle", 12, fill=MUTED)
-    f.text(382 + 90, yy + 6, "hdr[3]", 12, fill=MUTED, mono=True)
-    return f.svg("Slot 3, freed and handed out again",
-                 "Slot 3 is allocated with generation 1, freed, and allocated again with "
-                 "generation 2; the old handle at generation 1 no longer matches the header and "
-                 "reads as dead")
 
 
 def _chain(f, x, y, objs, tail, written=False, gap=30, h=40):
@@ -1015,9 +1009,8 @@ FIGS = {
     "handle-bits": (handle_bits, "slotmap/img/handle-bits.svg"),
     "store-map": (store_map, "slotmap/img/store-map.svg"),
     "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
-    "word-bits": (word_bits, "slotmap/img/word-bits.svg"),
+    "header-words": (header_words, "slotmap/img/header-words.svg"),
     "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
-    "slot-life": (slot_life, "slotmap/img/slot-life.svg"),
     "push2-first-edge": (push2_graph, "slotmap/img/push2-first-edge.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
