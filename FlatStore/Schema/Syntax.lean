@@ -495,6 +495,120 @@ private def elabNewLaw (kind : Name) (storeId kindId ft : Ident) (spec : KindSpe
         field at its position, so the constructor may store a value in the wrong field. This is \
         a bug in `slot_schema`.{cause}"
 
+/-- The name of the law of a kind's `newBatch`: `G.point.newBatch.eq_allocSeq`, a child of the
+operation. -/
+private def newBatchLawName (batchOp : Name) : Name := Name.str batchOp "eq_allocSeq"
+
+/-- The function variables of the law of `newBatch` and the per-index initializer they are stored
+by, as the law states it: one hygienic binder `xAt : Nat → UInt32`, `yAt : Nat → UInt32`, … per
+field, named after that field with `At` after it, the terms that refer to them in order, and
+`fun i f => match f with | G.PointField.x => xAt i | G.PointField.y => yAt i | …`.
+
+Like `newLawInit`, its inputs are the kind's field type and the fields' names and types in
+declaration order, and nothing else: the `i`-th field's constructor is mapped to the `i`-th
+function at `i` by position in that list, which is also `newBatch`'s argument order. It does not
+see the values `newBatch`'s writer was built from, the `let`s that bind them, the writer, its
+witness or the offsets, so the initializer is not a restatement of what `newBatch` was generated
+with. The binders are the law's own, so their names are free; they are spelled like `newBatch`'s
+for readability, and rebuilt from the field names rather than taken from the declaration. Call it
+under `withFreshMacroScope`. -/
+private def newBatchLawInit (ft : Ident) (fields : Array (Name × Expr)) :
+    CommandElabM (Array (TSyntax ``Lean.Parser.Term.bracketedBinder) × Array Term × Term) := do
+  let iId := mkIdent (← MonadQuotation.addMacroScope `i)
+  let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
+  let mut args : Array Term := #[]
+  let mut arms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for (name, type) in fields do
+    let tyStx ← liftTermElabM do PrettyPrinter.delab type
+    let fnTy ← `(Nat → $tyStx)
+    let id := mkIdent (← MonadQuotation.addMacroScope
+      (Name.mkSimple (name.getString! ++ "At")))
+    binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+      #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", fnTy.raw], mkNullNode #[],
+        mkAtom ")"]⟩
+    args := args.push id
+    arms := arms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $(mkIdent (ft.getId ++ name)):ident => $id $iId))
+  let fId := mkIdent (← MonadQuotation.addMacroScope `f)
+  let init ← `(fun $iId $fId => match $fId:ident with $arms:matchAlt*)
+  return (binders, args, init)
+
+/-- The law of a plain store's `newBatch`: it is `m` calls of the generic `MemMap.alloc`, the
+`i`-th with an initializer that stores each function's value at `i` in the field at that
+function's position, for every store, count and functions:
+
+    theorem G.point.newBatch.eq_allocSeq (s : G.Store) (m : Nat) (xAt yAt : Nat → UInt32) :
+        G.point.newBatch s m xAt yAt =
+          MemMap.allocSeq s G.Kind.point (fun i f => match f with
+            | G.PointField.x => xAt i
+            | G.PointField.y => yAt i) m 0 (Array.emptyWithCapacity m)
+
+`MemMap.allocSeq` is that sequence of `alloc`s, and the array the batch starts from is the one
+`newBatch` itself passes. The statement comes from `newBatchLawInit`, so it is about the kind's
+declared fields and not about the writer `newBatch` was generated with — that writer takes each
+field's value from a `let` of its own, so a batch that stored `xAt i` in `y` would still have a
+`WritesFields` witness, and would fail here.
+
+The proof unfolds `newBatch`, applies `MemMap.allocBatchW_eq_allocSeq` and compares the writer of
+the `i`-th object with `initFields` of that initializer: by `rfl` for a straight line of writes,
+and after `Mem.writeBatch_eq` for the batch line, with the `let`s zeta-reduced either way.
+
+The failures are reported like `elabNewLaw`'s, as errors on the schema that name the law and the
+kind, and the rest of the schema is declared all the same:
+
+- the law's name is already declared;
+- the law does not elaborate, or is not a theorem about `newBatch` without `sorry`. -/
+private def elabNewBatchLaw (kind : Name) (storeId kindId ft : Ident) (spec : KindSpec)
+    (batchOp : Name) : CommandElabM Unit := do
+  let lawFull := newBatchLawName batchOp
+  if (← getEnv).contains lawFull then
+    logError m!"`slot_schema` cannot declare `{lawFull}`, the law of the batch constructor of \
+      kind `{kind}`: that name is already declared.\n\n\
+      The law of `{batchOp}` is always `{lawFull}`; rename or remove the declaration that has \
+      that name."
+    return
+  let batchId := mkIdent (`_root_ ++ batchOp)
+  withFreshMacroScope do
+    let sId := mkIdent (← MonadQuotation.addMacroScope `s)
+    let mId := mkIdent (← MonadQuotation.addMacroScope `m)
+    let iId := mkIdent (← MonadQuotation.addMacroScope `i)
+    let memId := mkIdent (← MonadQuotation.addMacroScope `mem)
+    let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
+    let (binders, args, init) ← newBatchLawInit ft (spec.fields.map fun f => (f.name, f.type))
+    let cmd ← `(command|
+      theorem $(mkIdent (`_root_ ++ lawFull)) ($sId : $storeId) ($mId : Nat) $binders* :
+          $batchId $sId $mId $args* =
+            _root_.FlatStore.MemPrim.MemMap.allocSeq $sId $kindId $init $mId 0
+              (_root_.Array.emptyWithCapacity $mId) := by
+        unfold $batchId:ident
+        apply _root_.FlatStore.MemPrim.MemMap.allocBatchW_eq_allocSeq
+        intro $iId:ident $memId:ident $baseId:ident
+        first
+          | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
+          | rfl)
+    -- Elaborated in place rather than in the background, so a proof that fails is seen here.
+    let saved := (← get).messages
+    modify fun st => { st with messages := {} }
+    withScope (fun sc => { sc with opts := sc.opts.setBool `Elab.async false }) do
+      try elabCommand cmd catch e => logException e
+    let msgs := (← get).messages
+    modify fun st => { st with messages := saved ++ msgs }
+    let proved := match (← getEnv).find? lawFull with
+      | some (.thmInfo info) =>
+        !info.value.hasSorry && !info.type.hasSorry && info.type.getUsedConstants.contains batchOp
+      | _ => false
+    if msgs.hasErrors || !proved then
+      let cause := if msgs.hasErrors then
+          m!"\n\nThe errors from elaborating the law are reported with this one."
+        else
+          m!"\n\nThe law elaborated without an error, but `{lawFull}` is not a theorem about \
+            `{batchOp}` without `sorry`."
+      logError m!"`slot_schema` could not prove `{lawFull}`, the law of the batch constructor of \
+        kind `{kind}`: `{batchOp}` could not be shown to equal the sequence of `alloc`s whose \
+        `i`-th stores each function's value at `i` in the field at that function's position, so \
+        the batch may store a value in the wrong field or take it from the wrong index. This is \
+        a bug in `slot_schema`.{cause}"
+
 /-- What a kind's `new` passes as the run of writes that empties its own fields: a straight line
 of writes, one per own field, at a literal offset, and the proof that it writes what
 `clearOwnsAt`'s run over `owns k` writes.
@@ -791,6 +905,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
   -- The `new` of each kind of a plain store, for its law, which is declared at the end: the kind,
   -- its field type, its constructor's declared name, and whether this command declared it.
   let mut newLaws : Array (KindSpec × Ident × Ident × Name × Bool) := #[]
+  -- The same for `newBatch`, whose law is declared in the same pass at the end.
+  let mut newBatchLaws : Array (KindSpec × Ident × Ident × Name × Bool) := #[]
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (kindCtorName schema spec.name)
@@ -850,9 +966,13 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         pfB ← `(let $vId := $atId $iId; $pfB)
       let wrI ← `(fun ($iId : Nat) => $wrB)
       let pfI ← `(fun ($iId : Nat) => $pfB)
+      let batchOp ← declaredName (ns ++ `newBatch)
+      let batchFresh := !(← getEnv).contains batchOp
       elabCommand (← `(command|
         @[inline] def $(mkIdent (ns ++ `newBatch)) (s : $storeId) (m : Nat) $bBinders* : Array $ptrId × $storeId :=
           s.allocBatchW $kindId $wrI $pfI m (Array.emptyWithCapacity m)))
+      newBatchLaws := newBatchLaws.push
+        (spec, ft, kindId, batchOp, batchFresh && (← getEnv).contains batchOp)
     let freeId := mkIdent (ns ++ `free)
     let ownedId := mkIdent (ns ++ `owned)
     if owning then
@@ -1212,8 +1332,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       { name := alias, levelParams := info.levelParams, type := info.type,
         value := mkConst law (info.levelParams.map mkLevelParam), all := [alias] }
     addDocStringCore alias s!"`{law}`, by its former name."
-  -- The law of each plain kind's `new`, once every executable definition of the schema is there,
-  -- so that elaborating the laws takes no macro scope a definition would have had.
+  -- The law of each plain kind's `new` and of its `newBatch`, once every executable definition of
+  -- the schema is there, so that elaborating the laws takes no macro scope a definition would
+  -- have had.
   for (spec, ft, kindId, newOp, newOk) in newLaws do
     if newOk then
       elabNewLaw spec.name storeId kindId ft spec newOp
@@ -1221,6 +1342,13 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       logError m!"`slot_schema` could not declare `{newOp}`, the constructor of kind \
         `{spec.name}` (see the error with this one), so its law `{newLawName newOp}` is not \
         declared either."
+  for (spec, ft, kindId, batchOp, batchOk) in newBatchLaws do
+    if batchOk then
+      elabNewBatchLaw spec.name storeId kindId ft spec batchOp
+    else
+      logError m!"`slot_schema` could not declare `{batchOp}`, the batch constructor of kind \
+        `{spec.name}` (see the error with this one), so its law `{newBatchLawName batchOp}` is \
+        not declared either."
 
 
 elab_rules : command
