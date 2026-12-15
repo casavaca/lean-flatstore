@@ -1,17 +1,18 @@
 # The slot map
 
-A slot map is a store of objects in which a pointer leads straight to its object, and a pointer
+A slot map is a store of objects in which a handle leads straight to its object, and a handle
 to a freed object reads as dead. FlatStore's slot map is Rust's `slotmap` with the laws proved. It
 keeps its words in `Mem`, the memory of [`../design.md`](../design.md). How to use it is in
 [`README.md`](README.md).
 
 This page, in order:
 
-1. [What a slot map is](#what-a-slot-map-is): objects, pointers, dead pointers.
+1. [What a slot map is](#what-a-slot-map-is): objects, handles, what a handle is made of, dead
+   handles.
 2. [How objects are laid out](#how-objects-are-laid-out): a schema, size classes, one table of two
    memories per class, codecs.
-3. [Pointers](#pointers) and the header word: how a pointer is packed, the generation, the free
-   list, retired slots.
+3. [Handles and the header word](#handles-and-the-header-word): the header word, the generation,
+   the free list, retired slots.
 4. [Operations](#operations): what each one does, what `slot_schema` generates, how `alloc`
    writes an object.
 5. [Laws](#laws), including the laws of the generated constructors.
@@ -20,24 +21,53 @@ This page, in order:
 
 ## What a slot map is
 
-A slot map holds objects. Each object has a **kind**, such as `node` or `edge`, and the kind fixes
-its fields. Each object sits in a **slot**. Making an object returns a **pointer** to it, of type
-`Ptr k` for an object of kind `k`. (The README calls a pointer a handle.)
+A slot map holds objects. Each object has a **kind**, and the kind fixes its fields. This
+section's example has two kinds:
 
-![Three pointers into one table: a and c are alive, b is stale and reads as dead](img/slot-map.svg)
+```lean
+slot_schema Shapes where
+  circle where
+    radius : UInt64
+  rect where
+    width : UInt64
+    height : UInt64
+```
 
-*Follow the red arrow: `b` names slot 1 at generation 1, but slot 1 is at generation 2 since `c`
-took it, so `b` is dead.*
+Each object sits in a **slot**. Making an object returns a **handle**: the value that names that
+one object. A handle to an object of kind `k` has the type `Ptr k`, so a field of type `Ptr k`
+holds a handle. A handle is not an address. It can outlive its object, so the store checks it
+before each use, or asks for a proof that it is alive.
 
-A pointer is two numbers: a slot and a generation. The slot leads straight to the object, with no
-hashing and no search. Each slot counts its **generation**: every time the slot is taken, the
-count goes up. A pointer is **alive** while its slot holds an object of its kind at its
-generation. Freeing an object makes its pointers dead at once. Reusing the slot counts the
-generation up, so they stay dead, though the slot holds an object again.
+![Two tables; handles c and r are alive, the stale handle old reads as dead](img/slot-map.svg)
 
-A dead pointer is not an error. Reading a field through it gives the field's default (`0` for a
-number), and writing through it changes nothing. [Pointers](#pointers) says how the two numbers fit
-in one word.
+*`old` was a circle of radius 2, now freed. `c` took its slot, and the slot's generation went up
+to 2. Follow the red arrow: `old` still says generation 1, so it is dead.*
+
+A circle is one word and a rect two, so they sit in different tables
+([size classes](#how-objects-are-laid-out)).
+
+### What a handle is made of
+
+A handle is one `Nat`, `raw = slot * 2^19 + gen` (`mkRaw` in `FlatStore/MemPrim/Bits.lean`). The
+kind is not in the number. It is in the type.
+
+![old, c and r: slot above bit 19, generation below, kind in the type](img/handle-bits.svg)
+
+*`old` and `r` are the same number, `2^19 + 1`. Their types send them to different tables.*
+
+- **The slot** leads straight to the object, with no hashing and no search.
+- **The generation** counts how often the slot has been taken: 1 the first time, one more at each
+  reuse.
+- **The kind** is the `k` of `Ptr k`, and it picks the table. Two kinds of one size class share a
+  table, so the slot's header word holds a kind number too.
+
+A handle is **alive** while its slot's header says: an object of the handle's kind, at the
+handle's generation. Freeing an object makes its handles dead at once. Reusing the slot counts the
+generation up, so they stay dead.
+
+A dead handle is not an error. Reading a field through it gives the field's default (`0` for a
+number), and writing through it changes nothing. [Handles and the header
+word](#handles-and-the-header-word) says how the header word packs the same bits.
 
 The store is a value. Each operation takes a store and returns the changed one, as `Std.HashMap`
 does, and at run time the store is changed in place
@@ -46,7 +76,7 @@ does, and at run time the store is changed in place
 ## How objects are laid out
 
 A **schema** lists the kinds and, for each kind, its fields and their types. `slot_schema` turns
-a schema into a store. The example on this page is a graph:
+a schema into a store. The example from here on is a graph:
 
 ```lean
 slot_schema Graph where
@@ -59,7 +89,8 @@ slot_schema Graph where
     next : Ptr? edge
 ```
 
-`Ptr node` is a pointer to a `node`, and `Ptr? edge` is a pointer to an `edge` that may be empty.
+A field of type `Ptr node` holds a handle to a `node`; one of type `Ptr? edge` holds a handle to
+an `edge`, or `.nil`.
 From a kind to a word in memory takes three steps: a kind gets a size class, a class gets a table,
 and a table keeps each object in two memories. The figure shows all three:
 
@@ -80,7 +111,7 @@ free list. A store has 32 tables, one per class.
 **A table keeps an object in two memories.** `hdr` holds one **header word** per slot: whether the
 slot is alive, the kind in it and its generation. `fld` holds `slotWidth` words per slot: the
 object's fields. Slot 0 is never handed out (grey in the figure; [the header
-word](#the-header-word) says why). So every word of an object has a fixed address:
+word](#handles-and-the-header-word) says why). So every word of an object has a fixed address:
 
 ```
 the header of slot s    hdr[s]
@@ -99,26 +130,27 @@ A schema with one kind of two words:
 slot_schema Chain where
   cell where
     value : UInt32      -- index 0
-    next  : Ptr? cell   -- index 1: a pointer to another cell, or `.nil`
+    next  : Ptr? cell   -- index 1: a handle to another cell, or `.nil`
 ```
 
 Its table has slots two words wide. Make `b` with the value 7 first, then `a` with the value 5 and
-`a.next` pointing at `b`. Each of the two takes the first slot never used, and slot 0 is never
+`a.next` holding `b`'s handle. Each of the two takes the first slot never used, and slot 0 is never
 handed out, so `b` is slot 1 and `a` is slot 2:
 
 ![hdr: one word per slot; fld: two words per slot](img/two-memories.svg)
 
 *Slot `i` is `hdr[i]` and `fld[2i]`, `fld[2i+1]`. Follow the orange arrow: `a.next` in `fld[5]`
-holds `b`'s pointer, which leads to slot 1.*
+holds `b`'s handle, which leads to slot 1.*
 
 `fld[2]`, `fld[3]` and `fld[4]` hold the values as they are: `7`, `0` and `5`. `0` is `.nil`, the
-pointer that names no slot. `fld[5]` holds `b`'s pointer, the number `2^19 + 1`: slot 1,
+handle that names no slot. `fld[5]` holds `b`'s handle, the number `2^19 + 1`: slot 1,
 generation 1. The headers pack a kind, a live bit and a generation; [the header
-word](#the-header-word) unpacks them. All the data is in `fld`, and nothing in `hdr` is data.
+word](#handles-and-the-header-word) unpacks them. All the data is in `fld`, and nothing in `hdr` is
+data.
 
 <details><summary>Why two memories, and not a header in front of each slot</summary>
 
-The two memories answer different questions. `hdr` answers *is this pointer alive*; `fld` answers
+The two memories answer different questions. `hdr` answers *is this handle alive*; `fld` answers
 *what are the object's fields*. With one header word per slot, the headers are dense, and a
 liveness check reads only headers. A header in front of each slot's data would pull a cache line
 of data in with every check. No benchmark isolates this: the measured numbers compare the store
@@ -161,23 +193,21 @@ can hold, such as `Nat` or `String`, has none, and `slot_schema` rejects the fie
 
 A schema asks for a `FieldCodec` (`FlatStore/Schema/Class.lean`), which only the library can make:
 
-![A user's Codec and the pointer types pass the private FieldCodec.mk](../img/field-codec.svg)
+![A user's Codec and the handle types pass the private FieldCodec.mk](../img/field-codec.svg)
 
 From a user's `Codec` it makes one whose words are machine words, read with `readU64`; for
-`Ptr k` and `Ptr? k` it makes one whose single word is the pointer's unbounded `Nat`
+`Ptr k` and `Ptr? k` it makes one whose single word is the handle's unbounded `Nat`
 (`wide = true`). `decN_mod` and `decW_eq` make a machine-word read equal to the `Nat` read for
 every memory (`readFU_eq`), so the laws are about `Nat` words while the compiled code reads
 `UInt64`s.
 
 </details>
 
-## Pointers
+## Handles and the header word
 
-`Ptr k` holds one `Nat`: `raw = slot * 2^19 + gen`, the slot number and the slot's generation when
-the object was allocated. In the logic `slot` has no bound; below `2^44` slots `raw < 2^63`, so a
-pointer is an unboxed scalar — no allocation, no reference count.
-
-## The header word
+A handle is `slot * 2^19 + gen` ([what a handle is made of](#what-a-handle-is-made-of)). In the
+logic `slot` has no bound; below `2^44` slots `raw < 2^63`, so a handle is an unboxed scalar — no
+allocation, no reference count.
 
 One header word per slot, contiguous:
 
@@ -200,7 +230,7 @@ arithmetic stays exact. At run time a store that had handed out `2^43` slots wou
 word to `2^63`, where it stops being a tagged scalar in the array and takes the bignum path, stored as a big number —
 `64 TiB` of headers away.
 
-The generation is in the **same bits as a pointer's**, so one formula, `h % 2^19`, reads it out of
+The generation is in the **same bits as a handle's**, so one formula, `h % 2^19`, reads it out of
 either, and a dead header is a generation plus a link shifted, with nothing in between. The live
 bit sits above the generation rather than below it, so it is the generation's bound — at most
 `maxGen`, which every operation keeps — that holds the two fields apart.
@@ -303,9 +333,8 @@ handed this field's getters, and how to use them is in
 [`README.md`](README.md#walking-a-list). No law is generated for them yet.
 
 Reading has two forms, as `Std.HashMap` has: the generated getter returns `dflt f` for a dead
-pointer — what the field's codec reads out of all-zero words, which is `0`, `false` or the null
-pointer for the library's codecs — and the `U` form takes a proof that the pointer is alive and skips
-the check:
+handle — what the field's codec reads out of all-zero words, which is `0`, `false` or `.nil` for
+the library's codecs — and the `U` form takes a proof that the handle is alive and skips the check:
 
 ```lean
 if h : Graph.node.alive s p then Graph.node.labelU s p h else 0
@@ -398,28 +427,28 @@ allocBatchW : MemMap K → (k : K) → (wr : Nat → Mem → Nat → Mem) → (�
                 (m : Nat) → Array (Ptr k) → Array (Ptr k) × MemMap K   -- `m` objects, one table
 free  : MemMap K → Ptr k → MemMap K
 alive : MemMap K → Ptr k → Bool
-get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead pointer reads `dflt f`
+get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead handle reads `dflt f`
 getA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → alive s p → Ty f
 get2  : MemMap K → Ptr k → (f g : Field k) → Ty f × Ty g     -- one liveness check for two fields
-set   : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K   -- a dead pointer changes nothing
+set   : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K   -- a dead handle changes nothing
 setA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → Ty f → alive s p → MemMap K
 modify : MemMap K → Ptr k → (f : Field k) → (Ty f → Ty f) → MemMap K
 ```
 
-`alloc` always succeeds. `getA` takes a proof that the pointer is alive and skips the liveness
+`alloc` always succeeds. `getA` takes a proof that the handle is alive and skips the liveness
 check, the way `m[a]` with a proof of `a ∈ m` does for `Std.HashMap`. `allocBatchW` makes `m`
-objects of kind `k`, the `i`-th written by `wr i`, and appends their pointers in order to the
+objects of kind `k`, the `i`-th written by `wr i`, and appends their handles in order to the
 array it is given. It takes the class's table out of the store once for all `m`.
 
 A liveness check is a read of the header memory, so one per operation is one header read per
 field. `get2` and `modify` need no proof and no new law: they check liveness once and then reach
 the same table at the same slot address for both halves, and each is equal to what it replaces
-(`get2_eq`, `modify_eq`), including on a dead pointer. `setA` is for the case the two cannot
+(`get2_eq`, `modify_eq`), including on a dead handle. `setA` is for the case the two cannot
 cover, a read and a write with something else in between: a caller that holds `alive s p` spends
 it on the write too. `alive_alloc_kind_ne`, and `alive_allocW_kind_ne` for the `allocW` a
 generated `new` goes through, are what carry such a proof across an allocation of another kind —
 two kinds with different kind numbers never share a slot, so there is nothing to assume about the
-pointer. Together they take the ring benchmark's header reads from 3.6 to 2.7 million per hundred
+handle. Together they take the ring benchmark's header reads from 3.6 to 2.7 million per hundred
 thousand nodes.
 
 A `MemMap K` is a `Store K` together with the invariant `Wf`, which says of each table that its free
@@ -456,23 +485,23 @@ not a side condition.
 | `setA_eq_set` | `setA s p f v h = set s p f v` |
 | `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).store p = alive s p` |
 | `alive_allocW_kind_ne` | the same of `allocW`, the form a generated `new` allocates through |
-| `alive_set` | `set` does not change which pointers are alive |
-| `raw_ne_zero` | a live pointer is not the default pointer |
-| `alloc_fresh` | the new pointer was dead and is alive with the given fields; every other pointer keeps its liveness and its fields |
-| `free_dead` | after `free s p`, `p` is dead; every other pointer keeps its liveness and its fields |
-| `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` | a pointer that has been freed reads as dead in every store reached from there, however many operations later |
+| `alive_set` | `set` does not change which handles are alive |
+| `raw_ne_zero` | a live handle is not the default handle |
+| `alloc_fresh` | the new handle was dead and is alive with the given fields; every other handle keeps its liveness and its fields |
+| `free_dead` | after `free s p`, `p` is dead; every other handle keeps its liveness and its fields |
+| `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` | a handle that has been freed reads as dead in every store reached from there, however many operations later |
 | `allocW_eq` | `allocW` with a writer that writes exactly `init`'s fields is `alloc` of `init` |
 | `allocBatchW_eq_allocSeq` | a batch whose `i`-th writer writes `init i` is `allocSeq` of `init` |
 | `allocSeq_zero`, `allocSeq_succ` | `allocSeq` unrolled: none, or one `alloc` and then the rest |
 
-They hold for every pointer, live or dead, including one built by hand out of a `Nat` too large for
-a word: `alive` reads the header of the slot the pointer names, and a slot past the ones in use is
+They hold for every handle, live or dead, including one built by hand out of a `Nat` too large for
+a word: `alive` reads the header of the slot the handle names, and a slot past the ones in use is
 dead. They carry no invariant for the client to thread through, and `getA` is covered by the same
 laws as `get`. `Test/Graph.lean` proves a client fact (`addEdge` puts the new edge at the head of
 the list) from the laws alone.
 
 `MemMap.allocSeq s k init m i out` is `m` calls of `alloc` in a row, the first with the fields
-`init i`, the next with `init (i + 1)`, and so on, each pointer pushed onto `out` in turn. It is a
+`init i`, the next with `init (i + 1)`, and so on, each handle pushed onto `out` in turn. It is a
 specification and is not meant to run: it is what `allocBatchW` is proved equal to, so every law
 of `alloc` holds of each object of a batch. The last three rows in full, with `u : MemMap K` and
 `k`, `init`, `n`, `i`, `out` as in `allocSeq`:
@@ -572,8 +601,8 @@ no message. What `slot_schema` reports when a law cannot be declared is in the
 ## Generations and retired slots
 
 `free` clears the live bit and keeps the generation; an `alloc` that reuses the slot increments it,
-so every pointer to the slot's earlier objects compares unequal and reads as dead. The kind in the
-header makes a pointer of one kind dead on a slot holding another.
+so every handle to the slot's earlier objects compares unequal and reads as dead. The kind in the
+header makes a handle of one kind dead on a slot holding another.
 
 ![slot 3 allocated at generation 1, freed, allocated again at generation 2](img/slot-life.svg)
 
@@ -581,7 +610,7 @@ header makes a pointer of one kind dead on a slot holding another.
 generation 1, no longer matches `hdr[3]` and reads as dead.*
 
 A slot whose generation has reached `maxGen = 2^19 - 1` is retired when freed: it leaves the free
-list and is never reused, which is what makes a freed pointer dead forever with no bound on the
+list and is never reused, which is what makes a freed handle dead forever with no bound on the
 number of operations. A retired slot keeps its memory; a program that allocates and frees in a
 tight loop retires one slot per `2^19 - 1` uses of it.
 
@@ -608,7 +637,7 @@ def WritesFields (k : K) (wr : Mem → Nat → Mem) : Prop :=
 **What `WritesFields` guarantees.** `wr` writes what `alloc`'s run writes for *some* initializer
 `init`, a value for each field. So the object `allocW` makes is an object `alloc` could have made.
 The store's invariant holds after it. Every law that holds whatever the field values are holds of
-it too: the new pointer is alive, and every other pointer keeps its liveness and its fields. The
+it too: the new handle is alive, and every other handle keeps its liveness and its fields. The
 `init` lives inside a `Prop`, so it is erased at run time.
 
 **What it does not guarantee.** It does not say which `init`. A generated `new` builds the writer
@@ -637,7 +666,7 @@ kind of writer and have only their `WritesFields` proof, with no equation that f
 
 ## Ownership
 
-`OwnMap K` is the slot map where the schema marks some pointer fields as **own fields**. Every
+`OwnMap K` is the slot map where the schema marks some handle fields as **own fields**. Every
 object has at most one owner, and an object is freed through its owner, so an own field of a live
 object always holds a live object. `OwnMap` carries that invariant, and keeps one more word per
 slot: a back-pointer to the own field that owns the object in it. Each class gets a third memory
@@ -812,8 +841,8 @@ list above is what ownership *adds* rather than what the store has.
 
 `freeAt n o` takes the object out of the field and frees it, with the `free`'s condition proved
 from the `take` that comes before it. What a freed object's own fields held stays alive and loses
-its owner, so forgetting to move it out leaks it rather than leaving a dangling pointer. A weak
-pointer is an ordinary field of type `Ptr` or `Ptr?`: many may point at one object, and reading
+its owner, so forgetting to move it out leaks it rather than leaving a dangling handle. A weak
+handle is an ordinary field of type `Ptr` or `Ptr?`: many may name one object, and reading
 through one is checked.
 
 The invariant `OWf` has three parts: the plain store's invariant `Wf`; that every own field of a
@@ -889,7 +918,7 @@ back-pointer as one `modifyPar` with the test for an empty list inside the funct
 
 ### Reading without a check, and `own_tactic`
 
-A pointer is a pointer; what makes a read unchecked is a proof that the object is alive, and the
+A handle is a handle; what makes a read unchecked is a proof that the object is alive, and the
 proof is an `autoParam`. `getA` reads a data field through one, `childA` walks an own field, and
 `alive_childA` gives the next step's proof, so a walk down an owned chain writes nothing:
 
@@ -900,7 +929,7 @@ def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.Edge
   | 0 => acc
   | fuel + 1 =>
     let d := OwnGraph.edge.dstU s e                       -- no check
-    let acc := acc + (OwnGraph.node.label s d).toUInt64   -- checked: `dst` is a weak pointer
+    let acc := acc + (OwnGraph.node.label s d).toUInt64   -- checked: `dst` is a weak handle
     let q := OwnGraph.edge.nextU s e                      -- no check
     if h : q.raw = 0 then acc else sumEdges s fuel acc ⟨q.raw⟩
 ```
@@ -950,8 +979,8 @@ building; run-time limits never give a wrong answer, at most a slower one.
 | Kinds of one schema | quadratic in the same way | `slotWidth_cls` is `cases k <;> cases k'`; each pair is lighter than a field pair. Not measured. |
 | Words of one object | `49152` (class 30) | `classOf` searches up to class 30 and `slotWidth_lt` asks for less than `2^16`; a wider kind gets a width its fields do not fit, and `index_fit` fails when the schema is built. |
 | Kind numbers | below `2^31` | `kindIdx_lt`. |
-| Reuses of one slot | `maxGen = 2^19 - 1` generations | The slot is retired rather than freed, so a freed pointer stays dead; its words are not reused. |
-| Slots of one class | none in the logic | A pointer is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and takes the **bignum path**, a Lean big number in a field: correct, slower. |
+| Reuses of one slot | `maxGen = 2^19 - 1` generations | The slot is retired rather than freed, so a freed handle stays dead; its words are not reused. |
+| Slots of one class | none in the logic | A handle is `slot * 2^19 + gen`; past about `2^44` slots it is no longer below `2^63` and takes the **bignum path**, a Lean big number in a field: correct, slower. |
 | Field values | none in the logic | A word at or above `2^63` takes the bignum path: it is a big number in the array. `encbench` measures allocating a kind whose `UInt64` field has its top bit set at 5.3× the instructions of one below `2^63`. |
 | Memory | the machine's | As for any Lean `Array`. |
 
@@ -971,5 +1000,5 @@ per-schema obligation is linear.
   of its array, where the word path falls back and boxes; `getA` because moving it measured +5.9%.
 - **A `UInt64` field whose values have the top bit set costs 5.3× the instructions** of one below
   `2^63` in `encbench` — writing it allocates a big number and reading it back as a word unpacks it (the bignum path).
-  Nothing else in the store reaches `2^63`: a header word, a pointer and every address stay below
+  Nothing else in the store reaches `2^63`: a header word, a handle and every address stay below
   it.

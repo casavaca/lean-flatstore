@@ -13,49 +13,91 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def slot_map():
-    f = Fig(700, 330)
-    f.text(20, 30, "A pointer leads straight to its slot; a stale pointer reads as dead", 16,
+    f = Fig(700, 350)
+    f.text(20, 30, "A handle leads straight to its slot; a stale handle reads as dead", 16,
            "start", "bold")
-    x0, sw, gy, gh, by, bh = 150, 130, 70, 24, 94, 46
+    gy, gh, by, bh = 92, 24, 116, 64
     f.text(20, gy + 17, "generation", 13, "start", fill=GEN[0])
-    f.text(20, by + 28, "object", 13, "start", fill=FLD[0])
-    slots = [("retired", None, ""), ("c", "2", "value 9"), ("a", "1", "value 5"),
-             ("never used", None, "")]
-    for i, (name, gen, val) in enumerate(slots):
-        x = x0 + i * sw
-        f.text(x + sw / 2, gy - 10, f"slot {i}", 13, fill=MUTED if gen is None else INK,
-               weight="normal" if gen is None else "bold")
-        if gen is None:
-            f.rect(x, gy, sw, gh + bh, col=GREY, sw=1.2, rx=0, dash="4,3" if i == 3 else None)
-            f.text(x + sw / 2, gy + 40, name, 13, fill=MUTED)
-            continue
-        f.rect(x, gy, sw, gh, col=GEN, sw=1.3, rx=0)
-        f.text(x + sw / 2, gy + 17, f"gen {gen}", 13, weight="bold")
-        f.rect(x, by, sw, bh, col=FLD, sw=1.3, rx=0)
-        f.text(x + sw / 2, by + 20, name, 15, weight="bold", mono=True)
-        f.text(x + sw / 2, by + 38, val, 12, fill=MUTED)
-    # the pointers
-    py, ph, pw = 210, 46, 132
-    f.text(20, py + 28, "pointers", 13, "start", fill=PTR[0])
-    ptrs = [("b", 1, 1, 222, False), ("c", 1, 2, 392, True), ("a", 2, 1, 548, True)]
-    for name, slot, gen, cx, ok in ptrs:
-        f.rect(cx - pw / 2, py, pw, ph, col=PTR if ok else BAD, sw=1.5, rx=4)
-        f.text(cx, py + 20, name, 15, weight="bold", mono=True,
-               fill=PTR[0] if ok else BAD[0])
-        f.text(cx, py + 38, f"slot {slot}, gen {gen}", 12)
-        tx = x0 + slot * sw + sw / 2 + (-28 if not ok else (0 if name == "a" else 14))
-        f.line(cx, py - 2, tx, by + bh + 4, PTR[0] if ok else BAD[0], 2,
-               dash=None if ok else "6,4", arrow=True)
+    f.text(20, by + 37, "object", 13, "start", fill=FLD[0])
+    w0, w1 = 70, 150
+    tables = [(110, "table of class 0: circles"), (420, "table of class 1: rects")]
+    for t, (tx, title) in enumerate(tables):
+        f.text(tx, 56, title, 13, "start", "bold")
+        f.text(tx + w0 / 2, gy - 8, "slot 0", 12, fill=MUTED)
+        f.rect(tx, gy, w0, gh + bh, col=GREY, sw=1.2, rx=0)
+        f.text(tx + w0 / 2, gy + 50, "retired", 12, fill=MUTED)
+        x = tx + w0
+        f.text(x + w1 / 2, gy - 8, "slot 1", 13, weight="bold")
+        f.rect(x, gy, w1, gh, col=GEN, sw=1.3, rx=0)
+        f.text(x + w1 / 2, gy + 17, "gen 2" if t == 0 else "gen 1", 13, weight="bold")
+        f.rect(x, by, w1, bh, col=FLD, sw=1.3, rx=0)
+        cx, cy = x + 36, by + bh / 2
+        if t == 0:
+            r = 22
+            f.path(f"M {cx - r} {cy} a {r} {r} 0 1 0 {2 * r} 0 a {r} {r} 0 1 0 {-2 * r} 0",
+                   INK, 1.6, arrow=False, fill=PAPER)
+            f.text(x + 104, cy + 5, "radius 5", 13)
+        else:
+            f.rect(cx - 16, cy - 22, 33, 44, sw=1.6, rx=0)
+            f.text(x + 100, cy - 3, "width 3", 13)
+            f.text(x + 100, cy + 15, "height 4", 13)
+    # the handles
+    py, ph, pw = 238, 58, 150
+    f.text(20, py + 34, "handles", 13, "start", fill=PTR[0])
+    s0, s1 = 110 + w0 + w1 / 2, 420 + w0 + w1 / 2
+    hs = [("old", "Ptr circle", 1, 175, s0 - 30, False),
+          ("c", "Ptr circle", 2, 340, s0 + 20, True),
+          ("r", "Ptr rect", 1, 565, s1, True)]
+    for name, ty, gen, cx, tx, ok in hs:
+        col = PTR if ok else BAD
+        f.rect(cx - pw / 2, py, pw, ph, col=col, sw=1.5, rx=4)
+        f.rich(cx, py + 21, [(name, {"mono": True, "weight": "bold", "fill": col[0]}),
+                             (" : " + ty, {"mono": True})], 14, anchor="middle")
+        f.text(cx, py + 44, f"slot 1, gen {gen}", 12)
+        f.line(cx, py - 2, tx, by + bh + 4, col[0], 2, dash=None if ok else "6,4", arrow=True)
         if ok:
             f.text(cx, py + ph + 20, "alive", 13, weight="bold", fill=OK)
-    f.text(222, py + ph + 20, "gen 1 ≠ gen 2: dead", 13, weight="bold", fill=BAD[0])
-    f.text(222, py + ph + 38, "reads 0, writes nothing", 12, fill=BAD[0])
-    f.text(20, 322, "b was made in slot 1 and freed; c took slot 1, and the slot's generation "
-           "went up to 2.", 12, "start", fill=MUTED)
-    return f.svg("A pointer leads straight to its slot",
-                 "Three pointers into one table: a and c lead to the slots they name and match "
-                 "the slot's generation, so they are alive; b names slot 1 at generation 1, but "
-                 "slot 1 is at generation 2 since c took it, so b reads as dead")
+    f.text(175, py + ph + 20, "gen 1 ≠ gen 2: dead", 13, weight="bold", fill=BAD[0])
+    f.text(175, py + ph + 38, "reads 0, writes nothing", 12, fill=BAD[0])
+    return f.svg("A handle leads straight to its slot",
+                 "Two tables, one per size class: class 0 holds a circle of radius 5 in slot 1 "
+                 "at generation 2, class 1 a 3 by 4 rect in slot 1 at generation 1. Handles c "
+                 "and r match their slot's generation and are alive; old names slot 1 of the "
+                 "circles at generation 1, but that slot is at generation 2, so old reads as "
+                 "dead")
+
+
+def handle_bits():
+    f = Fig(700, 250)
+    f.text(20, 30, "A handle: slot and generation in one Nat, the kind in its type", 16,
+           "start", "bold")
+    xt, x1, x2, x3, xr = 32, 250, 440, 590, 604
+    f.text(xt - 14, 62, "handle : type", 13, "start", fill=MUTED)
+    f.text((x1 + x2) / 2, 62, "bits 19 and up", 13, fill=MUTED)
+    f.text((x2 + x3) / 2, 62, "bits 0 – 18", 13, fill=MUTED)
+    f.text(xr, 62, "table", 13, "start", fill=MUTED)
+    rows = [("old", "Ptr circle", 1, "class 0"), ("c", "Ptr circle", 2, "class 0"),
+            ("r", "Ptr rect", 1, "class 1")]
+    y = 72
+    for name, ty, gen, cl in rows:
+        f.rich(xt, y + 17, [(name, {"mono": True, "weight": "bold", "fill": PTR[0]}),
+                            (" : " + ty, {"mono": True})], 14)
+        f.text(xt, y + 34, f"raw = 2^19 · 1 + {gen}", 12, "start", fill=MUTED, mono=True)
+        f.rect(x1, y, x2 - x1, 40, col=PTR, sw=1.3, rx=0)
+        f.text((x1 + x2) / 2, y + 25, "slot = 1", 14)
+        f.rect(x2, y, x3 - x2, 40, col=GEN, sw=1.3, rx=0)
+        f.text((x2 + x3) / 2, y + 25, f"generation = {gen}", 14, weight="bold")
+        f.text(xr, y + 25, cl, 13, "start", "bold")
+        y += 50
+    # the kind is in the type, not in the number
+    f.rect(xt - 14, 68, 214, 156, sw=2, rx=4, fill="none", stroke=INK, dash="6,4")
+    f.text(xt - 14, 242, "the kind: in the type, not in the number", 12, "start", "bold")
+    f.text(x1, 242, "old and r are the same number; their types pick different tables", 12,
+           "start", fill=MUTED)
+    return f.svg("What a handle is made of",
+                 "A handle is one Nat: the slot number in bits 19 and up, the generation in bits "
+                 "0 to 18. Its kind is in its type, Ptr circle or Ptr rect, and picks the table. "
+                 "old and r are both 2^19 + 1, but old is a circle handle and r a rect handle")
 
 
 def store_map():
@@ -155,18 +197,18 @@ def two_memories():
     for s, name in enumerate(["slot 0", "slot 1: b", "slot 2: a"]):
         f.text(fx + 2 * s * cw + cw, fy + 80, name, 14, weight="bold",
                fill=MUTED if s == 0 else INK)
-    # a.next holds b's pointer: it leads to slot 1
+    # a.next holds b's handle: it leads to slot 1
     x5 = fx + 5 * cw + cw / 2
     f.path(f"M {x5} {fy + 52} L {x5} {fy + 118} L {fx + 3 * cw} {fy + 118} L {fx + 3 * cw} {fy + 88}",
            PTR[0], 2)
-    f.text(fx + 4 * cw, fy + 140, "b's pointer: slot 1, generation 1", 13, fill=PTR[0])
+    f.text(fx + 4 * cw, fy + 140, "b's handle: slot 1, generation 1", 13, fill=PTR[0])
     # address formulas
     f.text(fx + 6 * cw + 14, hy + 23, "hdr[slot]", 13, "start", mono=True)
     f.text(fx + 6 * cw + 14, fy + 22, "fld[slot × 2", 13, "start", mono=True)
     f.text(fx + 6 * cw + 14, fy + 40, "    + index]", 13, "start", mono=True)
     return f.svg("Two memories: hdr and fld",
                  "Two memories: hdr holds one header word per slot, fld holds two field words per "
-                 "slot; a.next in fld[5] holds a pointer to slot 1, where b is")
+                 "slot; a.next in fld[5] holds a handle to slot 1, where b is")
 
 
 def word_bits():
@@ -903,12 +945,12 @@ def field_codec():
                                ("Nat word = raw, no bound", {}),
                                ("read with read,", {"fill": MUTED}),
                                ("written with write", {"fill": MUTED})])
-    f.text(20, 398, "Only a pointer is wide: its Nat word can reach 2^64. "
+    f.text(20, 398, "Only a handle is wide: its Nat word can reach 2^64. "
            "Every other field is read and written as UInt64 words.", 12, "start", fill=MUTED)
     return f.svg("How a field type gets its FieldCodec",
-                 "A user's Codec and the library's pointer instances pass through the private "
+                 "A user's Codec and the library's handle instances pass through the private "
                  "constructor FieldCodec.mk; a user's codec gives wide = false, read and written "
-                 "as UInt64 words, and a pointer gives wide = true, an unbounded Nat word; a "
+                 "as UInt64 words, and a handle gives wide = true, an unbounded Nat word; a "
                  "FieldCodec written by a user is refused")
 
 
@@ -916,6 +958,7 @@ FIGS = {
     "codec-trip": (codec_trip, "img/codec-trip.svg"),
     "field-codec": (field_codec, "img/field-codec.svg"),
     "slot-map": (slot_map, "slotmap/img/slot-map.svg"),
+    "handle-bits": (handle_bits, "slotmap/img/handle-bits.svg"),
     "store-map": (store_map, "slotmap/img/store-map.svg"),
     "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
     "word-bits": (word_bits, "slotmap/img/word-bits.svg"),
