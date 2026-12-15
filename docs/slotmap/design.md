@@ -41,7 +41,8 @@ before each use, or asks for a proof that it is alive.
 ![Two tables; handles c and r are alive, the stale handle old reads as dead](img/slot-map.svg)
 
 *`old` was a circle of radius 2, now freed. `c` took its slot, and the slot's generation went up
-to 2. Follow the red arrow: `old` still says generation 1, so it is dead.*
+to 2. Follow the red arrow: `old` still says generation 1, so it is dead. Slot 0 of each table is
+retired and never handed out: live bit 0, the last generation (`max`).*
 
 A circle is one word and a rect two, so they sit in different tables
 ([size classes](#how-objects-are-laid-out)).
@@ -61,9 +62,10 @@ kind is not in the number. It is in the type.
 - **The kind** is the `k` of `Ptr k`, and it picks the table. Two kinds of one size class share a
   table, so the slot's header word holds a kind number too.
 
-A handle is **alive** while its slot's header says: an object of the handle's kind, at the
-handle's generation. Freeing an object makes its handles dead at once. Reusing the slot counts the
-generation up, so they stay dead.
+A handle is **alive** while its slot's header has three things: the live bit at 1, the handle's
+kind number, and the handle's generation. Freeing an object sets the live bit to 0, so its handles
+are dead at once. Reusing the slot sets the bit back to 1 but counts the generation up, so they
+stay dead.
 
 A dead handle is not an error. Reading a field through it gives the field's default (`0` for a
 number), and writing through it changes nothing. [Handles and the header
