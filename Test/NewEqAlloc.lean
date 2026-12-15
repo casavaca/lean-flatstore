@@ -9,9 +9,9 @@ hold, because `allocWriter` builds the writer and the witness from the same, swa
 `eq_alloc` rules that out: it equates `new` with the generic `Store.alloc` applied to an
 initializer written out by hand, field by field.
 
-`eq_alloc` is hand-written here for now. `slot_schema` will generate it as
-`G.point.new.eq_alloc`; then the hand-written theorem below is deleted and the getter theorems
-and the `#guard` stay as client tests of the generated one.
+`slot_schema` generates `eq_alloc` for every kind of a plain store. Here its full statement is
+checked against an initializer written out by hand, and the getter theorems and the `#guard` are
+client tests of it.
 
 The getter theorems hold for an arbitrary store `s`. The `#guard` reads the fields back through
 the public getters with distinct literals, so a swap fails `lake build` even without the proofs.
@@ -26,17 +26,14 @@ slot_schema G where
     x : UInt32
     y : UInt32
 
-/-- Hand-written for now; `slot_schema` will generate it. -/
-theorem G.point.new.eq_alloc (s : G.Store) (a b : UInt32) :
+/-- The generated law, checked against an initializer written out here by hand: a law that stored
+`a` in `y` would not have this type. -/
+example (s : G.Store) (a b : UInt32) :
     G.point.new s a b =
       s.alloc G.Kind.point (fun f => match f with
         | G.PointField.x => a
-        | G.PointField.y => b) := by
-  unfold G.point.new
-  apply MemPrim.MemMap.allocW_eq
-  intro m base
-  rw [Mem.writeBatch_eq]
-  <;> rfl
+        | G.PointField.y => b) :=
+  G.point.new.eq_alloc s a b
 
 theorem G.point.new.get_x (s : G.Store) (a b : UInt32) :
     let r := G.point.new s a b

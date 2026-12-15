@@ -399,6 +399,102 @@ private def elabPush2Law (kind own : Name) (storeId ptrId aliveId : Ident) (tgt 
       return none
     return some lawFull
 
+/-- The name of the law of a kind's `new`: `G.point.new.eq_alloc`, a child of the operation. -/
+private def newLawName (newOp : Name) : Name := Name.str newOp "eq_alloc"
+
+/-- The value variables of the law of `new` and the initializer they are stored by, as the law
+states it: one hygienic binder `a1`, `a2`, … per field, of that field's type, the terms that refer
+to them in order, and `fun f => match f with | G.PointField.x => a1 | G.PointField.y => a2 | …`.
+
+Its inputs are the kind's field type and the fields' names and types in declaration order, and
+nothing else: the `i`-th field's constructor is mapped to the `i`-th variable by position in that
+list. It does not see the values `new`'s writer was built from, the writer, its witness or the
+offsets, so the initializer is not a restatement of what `new` was generated with. Call it under
+`withFreshMacroScope`. -/
+private def newLawInit (ft : Ident) (fields : Array (Name × Expr)) :
+    CommandElabM (Array (TSyntax ``Lean.Parser.Term.bracketedBinder) × Array Term × Term) := do
+  let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
+  let mut args : Array Term := #[]
+  let mut arms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for (name, type) in fields, i in [1:fields.size + 1] do
+    let tyStx ← liftTermElabM do PrettyPrinter.delab type
+    let id := mkIdent (← MonadQuotation.addMacroScope (Name.mkSimple s!"a{i}"))
+    binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+      #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[],
+        mkAtom ")"]⟩
+    args := args.push id
+    arms := arms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $(mkIdent (ft.getId ++ name)):ident => $id))
+  let fId := mkIdent (← MonadQuotation.addMacroScope `f)
+  let init ← `(fun $fId => match $fId:ident with $arms:matchAlt*)
+  return (binders, args, init)
+
+/-- The law of a plain store's `new`: it is the generic `MemMap.alloc` with an initializer that
+stores each argument in the field at its position, for every store and values:
+
+    theorem G.point.new.eq_alloc (s : G.Store) (a1 a2 : UInt32) :
+        G.point.new s a1 a2 =
+          MemMap.alloc s G.Kind.point (fun f => match f with
+            | G.PointField.x => a1
+            | G.PointField.y => a2)
+
+The statement comes from `newLawInit`, so it is about the kind's declared fields and not about the
+writer `new` was generated with. The proof unfolds `new`, applies `MemMap.allocW_eq` and compares
+the writer with `initFields` of that initializer: by `rfl` for a straight line of writes, and after
+`Mem.writeBatch_eq` for the batch line. A writer that stores a value in the wrong field fails
+there, even though its own `WritesFields` witness holds.
+
+The failures are reported like `elabPush2Law`'s, as errors on the schema that name the law and
+the kind, and the rest of the schema is declared all the same:
+
+- the law's name is already declared;
+- the law does not elaborate, or is not a theorem about `new` without `sorry`. -/
+private def elabNewLaw (kind : Name) (storeId kindId ft : Ident) (spec : KindSpec)
+    (newOp : Name) : CommandElabM Unit := do
+  let lawFull := newLawName newOp
+  if (← getEnv).contains lawFull then
+    logError m!"`slot_schema` cannot declare `{lawFull}`, the law of the constructor of kind \
+      `{kind}`: that name is already declared.\n\n\
+      The law of `{newOp}` is always `{lawFull}`; rename or remove the declaration that has \
+      that name."
+    return
+  let newId := mkIdent (`_root_ ++ newOp)
+  withFreshMacroScope do
+    let sId := mkIdent (← MonadQuotation.addMacroScope `s)
+    let mId := mkIdent (← MonadQuotation.addMacroScope `m)
+    let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
+    let (binders, args, init) ← newLawInit ft (spec.fields.map fun f => (f.name, f.type))
+    let cmd ← `(command|
+      theorem $(mkIdent (`_root_ ++ lawFull)) ($sId : $storeId) $binders* :
+          $newId $sId $args* = _root_.FlatStore.MemPrim.MemMap.alloc $sId $kindId $init := by
+        unfold $newId:ident
+        apply _root_.FlatStore.MemPrim.MemMap.allocW_eq
+        intro $mId:ident $baseId:ident
+        first
+          | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
+          | rfl)
+    -- Elaborated in place rather than in the background, so a proof that fails is seen here.
+    let saved := (← get).messages
+    modify fun st => { st with messages := {} }
+    withScope (fun sc => { sc with opts := sc.opts.setBool `Elab.async false }) do
+      try elabCommand cmd catch e => logException e
+    let msgs := (← get).messages
+    modify fun st => { st with messages := saved ++ msgs }
+    let proved := match (← getEnv).find? lawFull with
+      | some (.thmInfo info) =>
+        !info.value.hasSorry && !info.type.hasSorry && info.type.getUsedConstants.contains newOp
+      | _ => false
+    if msgs.hasErrors || !proved then
+      let cause := if msgs.hasErrors then
+          m!"\n\nThe errors from elaborating the law are reported with this one."
+        else
+          m!"\n\nThe law elaborated without an error, but `{lawFull}` is not a theorem about \
+            `{newOp}` without `sorry`."
+      logError m!"`slot_schema` could not prove `{lawFull}`, the law of the constructor of kind \
+        `{kind}`: `{newOp}` could not be shown to equal `alloc` with each argument stored in the \
+        field at its position, so the constructor may store a value in the wrong field. This is \
+        a bug in `slot_schema`.{cause}"
+
 /-- What a kind's `new` passes as the run of writes that empties its own fields: a straight line
 of writes, one per own field, at a literal offset, and the proof that it writes what
 `clearOwnsAt`'s run over `owns k` writes.
@@ -692,6 +788,9 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (p : $ptrId) : Bool := s.owned p))
   -- The short alias of each double push's law and the law it names, declared at the end.
   let mut lawAliases : Array (Name × Name) := #[]
+  -- The `new` of each kind of a plain store, for its law, which is declared at the end: the kind,
+  -- its field type, its constructor's declared name, and whether this command declared it.
+  let mut newLaws : Array (KindSpec × Ident × Ident × Name × Bool) := #[]
   for (spec, ft) in specs.zip fieldTypeIds do
     let ns := kindNamespace schema spec.name
     let kindId := mkIdent (kindCtorName schema spec.name)
@@ -710,6 +809,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         `(s.allocCW $kindId $wrStx $clStx $pfStx $clPfStx)
       else
         `(s.allocW $kindId $wrStx $pfStx)
+    let newOp ← declaredName (ns ++ `new)
+    let newFresh := !(← getEnv).contains newOp
     -- The result type is written out rather than inferred: an inferred one is the type `allocW`
     -- gives, where the store and the handle have been unfolded to `OwnMap Graph.Kind` and
     -- `Ptr Graph.Kind.node`, and that is what `#check` and the error messages would then show.
@@ -717,6 +818,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       @[own_facts, inline] def $newId (s : $storeId) $binders* :
           _root_.FlatStore.Alloced $ptrId $storeId :=
         $newBody))
+    unless owning do
+      newLaws := newLaws.push (spec, ft, kindId, newOp, newFresh && (← getEnv).contains newOp)
     -- `newBatch`: `m` new objects in one go, the `i`-th taking each field's value from that
     -- field's function at `i`, with their pointers in order in a new array that has room for `m`. The size class's
     -- table is taken out of the store once for all of them (`MemMap.allocBatchW`), which an
@@ -1109,6 +1212,15 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       { name := alias, levelParams := info.levelParams, type := info.type,
         value := mkConst law (info.levelParams.map mkLevelParam), all := [alias] }
     addDocStringCore alias s!"`{law}`, by its former name."
+  -- The law of each plain kind's `new`, once every executable definition of the schema is there,
+  -- so that elaborating the laws takes no macro scope a definition would have had.
+  for (spec, ft, kindId, newOp, newOk) in newLaws do
+    if newOk then
+      elabNewLaw spec.name storeId kindId ft spec newOp
+    else
+      logError m!"`slot_schema` could not declare `{newOp}`, the constructor of kind \
+        `{spec.name}` (see the error with this one), so its law `{newLawName newOp}` is not \
+        declared either."
 
 
 elab_rules : command
