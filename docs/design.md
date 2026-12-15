@@ -1,48 +1,48 @@
 # FlatStore design
 
 FlatStore is a Lean library of mutable data structures whose contents live in flat arrays of
-64-bit words. This file is about the part every structure shares: the memory those arrays make,
-why it needs no trust beyond Lean, and what it costs. Each section answers one question, with a
-figure where one helps, and ends with what is still missing.
+64-bit words. This file is about the layer every structure shares: `Mem`, the memory those arrays
+make, why it needs no trust beyond Lean, and what it costs. Each section answers one question,
+with a figure where one helps, and ends with what is still missing.
 
-## What FlatStore is for
+## What `Mem` is for
 
-User code is pure. It passes a store value in and gets a new one back, the way it would use
-`Std.HashMap`. Here a graph store from [the slot map's example](slotmap/README.md#example) gains
-two nodes and an edge:
+Code on top of `Mem` is pure. It passes a memory value in and gets a new one back, the way it
+would use `Std.HashMap`. Here two writes, each giving a new memory:
 
 ```lean
-def threeSteps : Graph.Store :=
-  let a := Graph.node.new Graph.Store.empty 1 .nil   -- a node with label 1, no edges
-  let b := Graph.node.new a.store 2 .nil             -- a node with label 2
-  let e := Graph.edge.new b.store a.ptr b.ptr .nil   -- an edge a → b
-  e.store
+open FlatStore
+
+def twoWrites : Mem :=
+  let m0 := Mem.empty
+  let m1 := m0.write 0 5   -- address 0 now reads 5
+  let m2 := m1.write 1 7   -- address 1 now reads 7
+  m2
 ```
 
-Each step returns a new store value: `a.store`, then `b.store`, then `e.store`. At run time they
-are not copies. The code holds the only reference to each store, so each step writes into the
-same arrays, in place:
+The code names three memory values: `m0`, `m1` and `m2`. At run time they are not copies. The
+code holds the only reference to each memory, so each write changes the same array, in place:
 
-![Four store values in the code are one set of arrays at run time](img/store-flow.svg)
+![Three memory values in the code are one array at run time](img/mem-flow.svg)
 
-*Top: the four store values the code names. Middle: the one set of arrays they are at run time.
-Bottom: an old store kept alive makes the next write copy the arrays first.*
+*Top: the three memory values the code names. Middle: the one array they are at run time. Bottom:
+an old memory kept alive makes the next write copy the array first.*
 
 The bottom row is what the pure interface costs. Nothing in the types stops a program from keeping
 `old`. The program stays correct and becomes slower. [Testing](#testing) says how `lincheck`
 notices.
 
-**There is one definition of each operation.** The slot map is written once, as ordinary Lean, over
-a memory of unbounded naturals. Its laws are proved about that definition. The same definition is
-what runs, because the memory underneath it is a growable array at run time. Nothing is written
+**There is one definition of each operation.** A structure built on `Mem` is written once, as
+ordinary Lean, over a memory of unbounded naturals. Its laws are proved about that definition. The
+same definition is what runs, because `Mem` is a growable array at run time. Nothing is written
 twice, and nothing has to be shown to agree with anything.
 
-**The map.** Each layer uses the one below it:
+**The map.** `Mem` sits between what uses it and the array it is at run time:
 
-![The layers of FlatStore, and the document and source for each](img/design-map.svg)
+![Mem, the slot map above it, and the Array Nat it is at run time](img/design-map.svg)
 
-The slot map is explained in [`slotmap/design.md`](slotmap/design.md). This file takes the bottom
-two layers, in this order:
+The slot map above it is explained in [`slotmap/design.md`](slotmap/design.md). This file takes
+`Mem` and the array under it, in this order:
 
 1. what a memory is, and why two different arrays can be one memory;
 2. what a write does to the array, and what a value costs;
@@ -55,9 +55,8 @@ Codecs, testing and the layout of the source follow.
 
 *On the map: `Mem`.*
 
-The slot map needs a place to keep the words of its objects. It asks little of that place: every
-address has a value, and a write changes one address. That is `Mem`, in
-`FlatStore/MemPrim/Mem.lean`:
+What sits on top asks little of a memory: every address has a value, and a write changes one
+address. That is `Mem`, in `FlatStore/MemPrim/Mem.lean`:
 
 ```lean
 Mem.empty    : Mem
@@ -148,8 +147,8 @@ example : Mem.empty.write 8 0 = Mem.empty := Mem.write_eq_self _ (by simp)  -- t
 
 `Mem.write_eq_self` is one equality of this kind. `Mem.write_write_self` (writing an address twice
 is writing it once, with the second value) and `Mem.write_comm` (writes at two addresses commute)
-are two more. With them, a run of writes to a store can be sorted and collapsed: the words two
-operations both write are written once. Each is proved by `Mem.ext`: two memories that read alike
+are two more. With them, a run of writes can be sorted and collapsed: the words two operations
+both write are written once. Each is proved by `Mem.ext`: two memories that read alike
 at every address are equal.
 
 </details>
@@ -192,15 +191,16 @@ On an array of size 6 the three cases look like this:
 * Word 8 is past the end. `putGap` fills words 6 and 7 with zeros, then sets word 8. The size
   becomes 9.
 
-A write at or past the end takes the **growth path**: the array grows. Every word of a fresh slot
-is written this way, so the growth path is hot. That is why `put` tests `i = a.size` first.
+A write at or past the end takes the **growth path**: the array grows. Every new word a
+structure allocates is written this way, so the growth path is hot. That is why `put` tests
+`i = a.size` first.
 
 "In place" has a condition. `Array.set` and `Array.push` change the array in place only when it
 has one reference. A shared array is copied first: the bottom row of the figure in
-[What FlatStore is for](#what-flatstore-is-for).
+[What `Mem` is for](#what-mem-is-for).
 `Array.push` grows the capacity by doubling, so a run of writes at consecutive new addresses is
-amortised constant time. `Mem.emptyWithCapacity c` starts with room for `c` words, and
-`Store.withCapacity` uses it. It *is* `Mem.empty` (`Mem.emptyWithCapacity_eq_empty` holds by
+amortised constant time. `Mem.emptyWithCapacity c` starts with room for `c` words. It *is*
+`Mem.empty` (`Mem.emptyWithCapacity_eq_empty` holds by
 `rfl`), so it changes the run time and no law.
 
 **Still missing:** what one word of the array holds.
@@ -224,9 +224,11 @@ or above `2^63` costs an allocation instead of being a word. `encbench` makes 2�
 a kind with two `UInt64` fields. With the fields at `2^63 + i` it takes 5.3 times the instructions
 it takes with them at `i`, below `2^63`. That is the price of having no limit rather than an abort.
 
-In practice a field's own value is what reaches the bignum path. A header word and an address stay
-below `2^63`. A pointer stays below it until one size class has about `2^44` slots
-([Limits](slotmap/design.md#limits)).
+In the slot map, a field's value is what reaches the bignum path in practice. Its headers and
+pointers stay below `2^63` only while slot numbers stay below a bound
+([Limits](slotmap/design.md#limits)). A dead header is `g + l * 2^20`, with `l` the next free
+slot, so it needs slot numbers below about `2^43`. A pointer is `slot * 2^19 + gen`, so it needs
+slot numbers below about `2^44`.
 
 An address has no bound but the memory of the machine. A write far past the end grows the array
 with zeros, and exhausts memory the way `Array.replicate` with a huge size does. A read past the end
@@ -255,6 +257,10 @@ depend on Lean's three axioms and on nothing else:
 
 ## What the quotient costs
 
+The measurements below run the ring of the slot map's benchmarks
+([`slotmap/benchmarks.md`](slotmap/benchmarks.md)): a graph of nodes with two edges each. `gen` is
+its plain variant and `own-gen` the one with own fields.
+
 **A read** of an address inside the array is `Array.getD`: a bounds check and a load.
 
 **A write** is `put`'s tests, then a store or a push. The array is not unboxed: a value is a
@@ -276,36 +282,34 @@ So `put`, `write` and `writeU64` are inlined, and `read` and `readU64` are not. 
 address are inlined: `writeAt`, `writeAtU64`, `readAt` and `readAtU64`. The measurement that made
 the last two inline is in commit 5693100.
 
-**Testing for an append first pays.** The ring initializes eleven words per node in the plain
-store. The node has a header and two fields, and each of its two edges has a header and three
-fields. After the initial gap for slot zero in each field array, these writes append. Testing
-`i = size` first saves the bounds test and the call to `putGrow` on each append. At n = 10⁶ this
-saves 96 million user instructions on `b-gen` and 114 million on `b-own-gen`, relative to 9f16f40.
-Reusing a slot costs an extra equality test on a `Nat` write. Word-addressed updates through
-`putAt`, including the two updates to the node's list head, still check the bounds first and go
-straight to `uset`.
+**Testing for an append first pays.** The plain ring writes eleven fresh words per node: a
+header and two fields for the node, and a header and three fields for each of its two edges. After
+one gap at the start of each array, these writes append. Testing `i = size` first saves the bounds
+test and the call to `putGrow` on each append. At n = 10⁶ this saves 96 million user instructions
+on `b-gen` and 114 million on `b-own-gen`, relative to 9f16f40. What is lost: a write inside the
+array, such as one to a reused slot, pays an extra equality test on a `Nat` write. Word-addressed
+updates through `putAt`, including the ring's two updates to a node's list head, still check the
+bounds first and go straight to `uset`.
 
-**Still missing:** a new object writes several fields in a row, and each write tests its address
-again.
+**Still missing:** a run of writes at consecutive new addresses tests each address again.
 
 ## A batch of pushes: `Mem.writeBatch`
 
-*On the map: `Mem`, as the generated constructors use it.*
+*On the map: `Mem`.*
 
-A new edge writes `src`, `dst` and `next`, one word each, at three consecutive addresses. When the
-first address is the end of the array, all three are pushes, and only the first needs the test:
+Take three words `a`, `b` and `c`, written at three consecutive addresses. When the first address
+is the end of the array, all three are pushes, and only the first needs the test:
 
-![Mem.writeBatch on an edge at base 6: one test and three pushes](img/write-batch.svg)
+![Mem.writeBatch of three words at base 6: one test and three pushes](img/write-batch.svg)
 
-*Top: the edge starts at word 6 and the field array has size 6. One test, then three pushes; each
-push makes the size the next field's address. Middle: any other start, for example a reused slot,
-goes to the ordinary writer, which tests each address. Bottom: why the proof needs care.*
+*Top: the first word goes to address 6 and the array has size 6. One test, then three pushes; each
+push makes the size the next word's address. Middle: any other start, for example an address
+inside the array, goes to the ordinary writer, which tests each address. Bottom: why the proof
+needs care.*
 
-For a kind with at least two data fields, each one word wide, `slot_schema` generates this batch of
-pushes for **one** object. (This is not `newBatch`, which makes **many** objects of a kind in one
-call and is in [`slotmap/design.md`](slotmap/design.md#writing-a-schema). Each object `newBatch`
-makes is written by this same batch.) Each push still checks capacity. A multiword field keeps the
-whole kind on the ordinary writer. Own fields are initialized separately.
+Each push still checks capacity. The slot map uses `writeBatch` in the constructor of a kind with
+at least two data fields, each one word wide, and so in each object `newBatch` makes
+([`slotmap/design.md`](slotmap/design.md#the-laws-of-the-generated-constructors)).
 
 `Mem.writeBatch` takes the pushes, the ordinary writer `wr`, and a proof `h` that they agree:
 
@@ -329,11 +333,11 @@ Mem.writeBatch_eq : ∀ (m : Mem) (base : Nat) (push : Array Nat → Array Nat)
   m.writeBatch base push wr h = wr m base
 ```
 
-So every law about a constructor is a law about `wr`. The pushes change the speed and nothing
-else.
+So every law about a user of `writeBatch` is a law about `wr`. The pushes change the speed and
+nothing else.
 
-**Still missing:** a field holds a typed value, a `UInt32` or a `Ptr node`, and a memory holds
-`Nat`s. [Codecs](#codecs) say how one becomes the other.
+**Still missing:** a field of a structure holds a typed value, a `UInt32` or a `Bool`, and a memory
+holds `Nat`s. [Codecs](#codecs) say how one becomes the other.
 
 ## Codecs
 

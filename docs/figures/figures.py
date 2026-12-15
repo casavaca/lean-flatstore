@@ -503,90 +503,84 @@ def free_owned():
                  "(leaked, not dangling)")
 
 
-def store_flow():
+def mem_flow():
     f = Fig(700, 420)
-    f.text(20, 30, "Your code passes the store along; at run time it is changed in place", 16,
+    f.text(20, 30, "Your code passes the memory along; at run time it is one array", 16,
            "start", "bold")
-    xs, bw, by, bh = [120, 270, 420, 570], 80, 70, 40
+    xs, bw, by, bh = [150, 340, 530], 80, 70, 40
     f.text(20, by + 18, "your code", 14, "start", "bold")
     f.text(20, by + 36, "a value per step", 12, "start", fill=MUTED)
-    for x, name in zip(xs, ["empty", "a.store", "b.store", "e.store"]):
+    for x, name in zip(xs, ["m0", "m1", "m2"]):
         f.rect(x, by, bw, bh, sw=1.5, rx=4)
         f.text(x + bw / 2, by + 25, name, 13, mono=True, weight="bold")
-    for x, op in zip(xs, ["node.new", "node.new", "edge.new"]):
-        f.line(x + bw, by + 26, x + 150 - 2, by + 26, INK, 1.5, arrow=True)
-        f.text(x + bw + 35, by + 16, op, 11, mono=True, fill=MUTED)
+    for x, op in zip(xs, ["write 0 5", "write 1 7"]):
+        f.line(x + bw, by + 20, x + 190 - 2, by + 20, INK, 1.5, arrow=True)
+        f.text(x + bw + 55, by + 12, op, 11, mono=True, fill=MUTED)
     ry, rh = 180, 50
     f.text(20, ry + 22, "at run time", 14, "start", "bold")
-    f.text(20, ry + 40, "one set of arrays", 12, "start", fill=MUTED)
-    f.rect(120, ry, 530, rh, sw=1.5, rx=4)
-    f.text(385, ry + 22, "the store's arrays", 14, weight="bold")
-    f.text(385, ry + 40, "each step writes into them in place", 12, fill=MUTED)
+    f.text(20, ry + 40, "one array", 12, "start", fill=MUTED)
+    f.rect(150, ry, 460, rh, sw=1.5, rx=4)
+    f.text(380, ry + 22, "the array: #[], then #[5], then #[5, 7]", 14, weight="bold")
+    f.text(380, ry + 40, "each write changes it in place", 12, fill=MUTED)
     for x in xs:
         f.line(x + bw / 2, by + bh, x + bw / 2, ry - 2, GREY[0], 1.5, dash="4,3", arrow=True)
-    f.text(660, by + bh + 42, "", 12)
 
     # what is lost: a second reference makes the write copy
     f.line(20, 262, 680, 262, GREY[0], 1, dash="4,4")
-    f.rich(20, 290, [("Keep an old store, ", {"weight": "bold"}),
-                     ("let old := b.store", {"mono": True, "weight": "bold"}),
-                     (", and write to b.store:", {"weight": "bold"})], 13)
+    f.rich(20, 290, [("Keep an old memory, ", {"weight": "bold"}),
+                     ("let old := m1", {"mono": True, "weight": "bold"}),
+                     (", and write to m1:", {"weight": "bold"})], 13)
     y = 310
-    for x, name in [(120, "old"), (220, "b.store")]:
+    for x, name in [(120, "old"), (220, "m1")]:
         f.rect(x, y, 80, 34, sw=1.5, rx=4)
         f.text(x + 40, y + 22, name, 13, mono=True, weight="bold")
         f.line(x + 40, y + 34, 210, y + 62, GREY[0], 1.5, dash="4,3", arrow=True)
     f.rect(140, y + 64, 140, 30, sw=1.5, rx=4)
-    f.text(210, y + 84, "the arrays", 12, weight="bold")
+    f.text(210, y + 84, "the array #[5]", 12, weight="bold", mono=True)
     f.line(282, y + 79, 400, y + 79, BAD[0], 2, arrow=True)
-    f.text(341, y + 72, "edge.new", 11, mono=True, fill=MUTED)
-    f.rect(402, y + 64, 160, 30, col=BAD, sw=2, rx=4)
-    f.text(482, y + 84, "a copy of the arrays", 12, weight="bold", fill=BAD[0])
+    f.text(341, y + 72, "write 1 7", 11, mono=True, fill=MUTED)
+    f.rect(402, y + 64, 170, 30, col=BAD, sw=2, rx=4)
+    f.text(487, y + 84, "a copy, #[5, 7]", 12, weight="bold", fill=BAD[0])
     f.text(402, y + 52, "two references: the write copies first", 12, "start", fill=BAD[0])
-    return f.svg("A store is passed along and changed in place",
-                 "Your code makes a new store value at each step (empty, a.store, b.store, "
-                 "e.store); at run time all of them are the same arrays, written in place. If an "
-                 "old store is kept, the next write copies the arrays first")
+    return f.svg("A memory is passed along and changed in place",
+                 "Your code makes a new memory value at each write (m0, m1, m2); at run time all "
+                 "of them are one array, written in place. If an old memory is kept, the next "
+                 "write copies the array first")
 
 
 def design_map():
-    f = Fig(700, 390)
-    f.text(20, 30, "The parts of FlatStore, and where each one is explained", 16, "start", "bold")
+    f = Fig(700, 290)
+    f.text(20, 30, "Mem, what uses it, and what it is at run time", 16, "start", "bold")
     rows = [
-        ("your code", "passes a store in and out", None,
-         "docs/slotmap/README.md", "an example"),
-        ("slot_schema Graph where …", "makes the store, getters, setters, laws", None,
-         "docs/slotmap/design.md", "FlatStore/Schema/"),
-        ("the slot map", "alloc, free, get, set, own", ("codecs", "a value as words"),
-         "docs/slotmap/design.md; codecs: this file", "MemPrim/Store.lean, Codec.lean"),
+        ("the slot map", "uses Mem to keep its objects' words", GREY,
+         "docs/slotmap/design.md", "MemPrim/Store.lean, Schema/"),
         ("Mem", "address ↦ value, 0 if never written", None,
          "this file", "MemPrim/Mem.lean"),
-        ("Array Nat", "Lean's runtime", None,
-         "this file: What is trusted", "the kernel, compiler, runtime"),
+        ("Array Nat", "what a Mem is at run time", None,
+         "this file", "Lean's runtime"),
     ]
     y, h, gap, x0, w = 56, 50, 16, 20, 370
-    for i, (name, sub, side, doc, src) in enumerate(rows):
-        bw = w - 120 if side else w
-        f.rect(x0, y, bw, h, sw=1.3, rx=5)
-        f.text(x0 + 12, y + 21, name, 14, "start", "bold", mono=name != "the slot map"
-               and name != "your code")
+    for i, (name, sub, col, doc, src) in enumerate(rows):
+        if col:
+            f.rect(x0, y, w, h, col=col, sw=1.3, rx=5, dash="4,3")
+        else:
+            f.rect(x0, y, w, h, sw=3 if name == "Mem" else 1.3, rx=5)
+        f.text(x0 + 12, y + 21, name, 14, "start", "bold", mono=name != "the slot map",
+               fill=MUTED if col else INK)
         f.text(x0 + 12, y + 40, sub, 12, "start", fill=MUTED)
-        if side:
-            f.rect(x0 + bw + 10, y, 110, h, sw=1.3, rx=5)
-            f.text(x0 + bw + 65, y + 21, side[0], 14, weight="bold")
-            f.text(x0 + bw + 65, y + 40, side[1], 12, fill=MUTED)
         if i < len(rows) - 1:
             f.line(x0 + 60, y + h, x0 + 60, y + h + gap - 2, INK, 1.3, arrow=True)
-        f.text(420, y + 21, doc, 13, "start", "bold" if "this file" in doc else "normal")
+        f.text(420, y + 21, doc, 13, "start", "bold" if "this file" in doc else "normal",
+               fill=INK if "this file" in doc else MUTED)
         f.text(420, y + 40, src, 12, "start", fill=MUTED, mono="/" in src)
         y += h + gap
     f.text(x0 + 72, 56 + h + gap / 2 + 4, "uses", 11, "start", fill=MUTED)
-    f.text(20, y + 14, "Testing and the layout of the source, at the end of this file, cover "
-           "every layer.", 12, "start", fill=MUTED)
-    return f.svg("The parts of FlatStore",
-                 "Five layers: your code, the store slot_schema makes, the slot map with codecs "
-                 "beside it, the memory Mem, and Lean's Array Nat; beside each, the document "
-                 "and the source that explain it")
+    f.text(x0 + 72, 56 + 2 * h + gap * 1.5 + 4, "is, at run time", 11, "start", fill=MUTED)
+    f.text(20, y + 14, "This file is about the two bottom boxes; codecs, testing and the layout "
+           "of the source follow them.", 12, "start", fill=MUTED)
+    return f.svg("Mem and its neighbours",
+                 "Three layers: the slot map uses Mem; Mem, this file's subject, is an Array Nat "
+                 "at run time; beside each, the document and the source that explain it")
 
 
 def _cells(f, x0, y, cells, cw=44, ch=34):
@@ -687,12 +681,12 @@ def mem_values():
 
 def write_batch():
     f = Fig(700, 450)
-    f.text(20, 30, "Mem.writeBatch: an edge's three fields, at base 6", 16, "start", "bold")
+    f.text(20, 30, "Mem.writeBatch: three words, at base 6", 16, "start", "bold")
     X0, cw = 160, 40
     for i in range(10):
         f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
     old = [("old", "·")] * 6
-    new = [("new", "src"), ("new", "dst"), ("new", "next")]
+    new = [("new", "a"), ("new", "b"), ("new", "c")]
     y = 74
     f.text(20, y + 15, "6 = size", 13, "start", "bold", mono=True)
     f.text(20, y + 31, "one test, 3 pushes", 12, "start", fill=MUTED)
@@ -704,8 +698,8 @@ def write_batch():
     f.text(20, y + 31, "wr: 3 writes,", 12, "start", fill=MUTED)
     f.text(20, y + 45, "a test each", 12, "start", fill=MUTED)
     _cells(f, X0, y, old + new + [("old", "·")], cw)
-    f.text(X0 + 10 * cw + 10, y + 15, "e.g. slot 2,", 12, "start", fill=MUTED)
-    f.text(X0 + 10 * cw + 10, y + 31, "reused", 12, "start", fill=MUTED)
+    f.text(X0 + 10 * cw + 10, y + 15, "e.g. size 10:", 12, "start", fill=MUTED)
+    f.text(X0 + 10 * cw + 10, y + 31, "an overwrite", 12, "start", fill=MUTED)
 
     # the proof: two arrays of one memory take different branches
     f.line(20, 214, 680, 214, GREY[0], 1, dash="4,4")
@@ -734,7 +728,7 @@ def write_batch():
     f.rich(20, 424, [("writeBatch m base push wr h = wr m base", {"mono": True, "weight": "bold"}),
                      (" for every memory.", {})], 13)
     return f.svg("Mem.writeBatch",
-                 "When the base 6 equals the array's size, the three fields of an edge are pushed "
+                 "When the base 6 equals the array's size, the three words a, b and c are pushed "
                  "after one test; otherwise the ordinary writer wr writes them, testing each "
                  "address. Arrays of size 6 and 7 can be one memory and take different branches; "
                  "the proof h makes both give wr m 6")
@@ -795,7 +789,7 @@ FIGS = {
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
     "free-owned": (free_owned, "slotmap/img/free-owned.svg"),
     "mem-write": (mem_write, "img/mem-write.svg"),
-    "store-flow": (store_flow, "img/store-flow.svg"),
+    "mem-flow": (mem_flow, "img/mem-flow.svg"),
     "design-map": (design_map, "img/design-map.svg"),
     "mem-same": (mem_same, "img/mem-same.svg"),
     "mem-values": (mem_values, "img/mem-values.svg"),
