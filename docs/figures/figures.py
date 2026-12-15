@@ -778,7 +778,97 @@ def mem_write():
                  "end answers 0")
 
 
+def codec_trip():
+    f = Fig(700, 322)
+    f.text(20, 30, "A codec: a value to n words and back, with nothing lost", 16, "start", "bold")
+    xv, xw, xb, cw = 20, 250, 520, 56
+    f.text(xw + cw, 62, "the field's words", 12, fill=MUTED)
+
+    def row(y, val, words, ty, n):
+        f.rect(xv, y, 170, 40, sw=1.3, rx=5)
+        f.text(xv + 85, y + 25, val, 14, mono=True, weight="bold")
+        f.text(xv + 85, y + 58, ty, 12, fill=MUTED, mono=True)
+        f.line(xv + 172, y + 20, xw - 4, y + 20, INK, 1.5, arrow=True)
+        f.text((xv + 170 + xw) / 2, y + 14, "encW", 12, mono=True)
+        for i, w in enumerate(words):
+            f.rect(xw + i * cw, y, cw, 40, col=FLD, sw=1.3, rx=0)
+            f.text(xw + i * cw + cw / 2, y + 25, w, 14, mono=True)
+        f.text(xw + n * cw / 2, y + 58, f"n = {n}", 12, fill=MUTED, mono=True)
+        x1 = xw + n * cw
+        f.line(x1 + 2, y + 20, xb - 4, y + 20, INK, 1.5, arrow=True)
+        f.text((x1 + xb) / 2, y + 14, "decW", 12, mono=True)
+        f.rect(xb, y, 160, 40, sw=1.3, rx=5)
+        f.text(xb + 80, y + 25, val, 14, mono=True, weight="bold", fill=OK)
+
+    row(74, "7", ["7"], "UInt32", 1)
+    row(156, "⟨3, 4⟩", ["3", "4"], "Pair", 2)
+    y = 240
+    f.rect(xv, y, 170, 40, col=BAD, sw=1.5, rx=5)
+    f.text(xv + 85, y + 25, "Nat", 14, mono=True, weight="bold", fill=BAD[0])
+    f.text(xw - 40, y + 17, "no Codec: no fixed number of words holds every Nat.", 13,
+           "start", fill=BAD[0])
+    f.text(xw - 40, y + 35, "slot_schema rejects the field and names the type.", 13, "start",
+           fill=BAD[0])
+    f.text(20, 314, "decW_encW: decW (encW a) = a. Words come from encW; decW gets back the "
+           "value that went in.", 12, "start", fill=MUTED)
+    return f.svg("A codec's round trip",
+                 "A UInt32 7 is encoded to one word and decoded back to 7; a Pair ⟨3, 4⟩ to two "
+                 "words 3 and 4 and back; a Nat has no codec, and a schema with a Nat field is "
+                 "rejected with a message naming the type")
+
+
+def field_codec():
+    f = Fig(700, 408)
+    f.text(20, 30, "What a schema asks for: a FieldCodec, made only by the library", 16,
+           "start", "bold")
+    lx, lw, dx, dw, rx_, rw = 20, 200, 268, 116, 432, 248
+
+    def box(x, y, w, col, lines, sw=1.3, dash=None):
+        f.rect(x, y, w, 20 + 18 * len(lines), col=col, sw=sw, rx=5, dash=dash)
+        for i, (s, o) in enumerate(lines):
+            f.text(x + 10, y + 22 + 18 * i, s, o.get("size", 12), "start",
+                   o.get("weight", "normal"), fill=o.get("fill", INK), mono=o.get("mono", False))
+
+    # left: what comes in
+    y1, y2, y3 = 100, 204, 308
+    box(lx, y1, lw, None, [("Codec α n", {"mono": True, "weight": "bold", "size": 13}),
+                           ("a user's instance:", {"fill": MUTED}),
+                           ("UInt64 words, round trip", {"fill": MUTED})])
+    box(lx, y2, lw, PTR, [("Ptr k, Ptr? k", {"mono": True, "weight": "bold", "size": 13}),
+                          ("the library's instances:", {"fill": MUTED}),
+                          ("one Nat word, raw", {"fill": MUTED})])
+    box(lx, y3, lw, BAD, [("instance : FieldCodec α", {"mono": True, "weight": "bold",
+                                                        "size": 12, "fill": BAD[0]}),
+                          ("written by a user", {"fill": BAD[0]})], dash="4,3")
+    # middle: the door, the only way in
+    f.rect(dx, 56, dw, 314, sw=2.5, rx=4)
+    f.text(dx + dw / 2, 80, "FieldCodec.mk", 12, mono=True, weight="bold")
+    f.text(dx + dw / 2, 98, "private", 12, fill=MUTED)
+    f.line(lx + lw + 2, y1 + 37, rx_ - 4, y1 + 37, INK, 1.8, arrow=True)
+    f.line(lx + lw + 2, y2 + 37, rx_ - 4, y2 + 37, PTR[0], 1.8, arrow=True)
+    f.line(lx + lw + 2, y3 + 28, dx - 4, y3 + 28, BAD[0], 1.8, arrow=True)
+    f.text(dx + 12, y3 + 33, "✗ refused", 13, "start", "bold", fill=BAD[0])
+    # right: what the store gets
+    box(rx_, y1 - 9, rw, None, [("wide = false", {"mono": True, "weight": "bold", "size": 13}),
+                                ("Nat word = UInt64 word, < 2^64", {}),
+                                ("read with readU64,", {"fill": MUTED}),
+                                ("written with writeU64", {"fill": MUTED})])
+    box(rx_, y2 - 9, rw, PTR, [("wide = true", {"mono": True, "weight": "bold", "size": 13}),
+                               ("Nat word = raw, no bound", {}),
+                               ("read with read,", {"fill": MUTED}),
+                               ("written with write", {"fill": MUTED})])
+    f.text(20, 398, "Only a pointer is wide: its Nat word can reach 2^64. "
+           "Every other field is read and written as UInt64 words.", 12, "start", fill=MUTED)
+    return f.svg("How a field type gets its FieldCodec",
+                 "A user's Codec and the library's pointer instances pass through the private "
+                 "constructor FieldCodec.mk; a user's codec gives wide = false, read and written "
+                 "as UInt64 words, and a pointer gives wide = true, an unbounded Nat word; a "
+                 "FieldCodec written by a user is refused")
+
+
 FIGS = {
+    "codec-trip": (codec_trip, "img/codec-trip.svg"),
+    "field-codec": (field_codec, "img/field-codec.svg"),
     "store-map": (store_map, "slotmap/img/store-map.svg"),
     "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
     "word-bits": (word_bits, "slotmap/img/word-bits.svg"),
