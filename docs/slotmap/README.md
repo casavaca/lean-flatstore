@@ -30,7 +30,8 @@ the kind `node`, written with the kind's bare name, and `Ptr? node` one that may
 
 From this `slot_schema` generates the kinds (`Graph.Kind.node`), the store (`Graph.Store`), a
 handle type per kind (`Graph.NodePtr`, and `Graph.NodePtr?` for one that may be empty), and for each
-kind a function that creates an object (`Graph.node.new`), a getter and a setter per field
+kind a function that creates an object (`Graph.node.new`) and one that creates many
+(`Graph.node.newBatch`, [below](#many-objects-in-one-call)), a getter and a setter per field
 (`Graph.node.label`, `Graph.node.setFirstEdge`, …), and a theorem per law. A field that owns what
 it points at brings a few more, listed with ownership below.
 
@@ -55,6 +56,33 @@ example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive
 
 The example is `Test/Macro.lean` in the repository. The full list of theorems and how a store is
 laid out are in [`design.md`](design.md).
+
+### Many objects in one call
+
+`new` makes one object. To make many objects of one kind, `newBatch` takes, for each field, a
+function from the object's index to the field's value:
+
+```lean
+-- three nodes labelled 10, 11 and 12, none with an edge
+def threeLabels : Array UInt32 :=
+  let r := Graph.node.newBatch Graph.Store.empty 3 (fun i => 10 + i.toUInt32) (fun _ => .nil)
+  r.1.map fun p => Graph.node.label r.2 p                 -- #[10, 11, 12]
+```
+
+`Graph.node.newBatch s m labelAt firstEdgeAt` makes `m` nodes. The node with index `i`, counting
+from 0, gets the label `labelAt i` and the first edge `firstEdgeAt i`. Each argument is named
+after its field with `At` after it. The result is a pair, not an `Alloced`: `.1` is an array of
+the new handles in the order the nodes were made, and `.2` is the changed store.
+
+What it buys: `newBatch` takes the table that holds nodes out of the store once for all `m`
+objects, where `m` calls of `new` take it out `m` times. What it does not change: the objects are
+the ones `m` calls of `new` in a row would make. Two generated theorems say so.
+`Graph.node.newBatch.eq_allocSeq` says the batch is `m` allocations in a row, the one with index
+`i` given `labelAt i` and `firstEdgeAt i`. `Graph.node.new.eq_alloc` says `new` is that same
+allocation.
+
+`newBatch` is generated for a store with no own fields only. A store with own fields
+([below](#fields-that-own-what-they-point-at)) has no `newBatch` yet.
 
 ## Walking a list
 
@@ -303,6 +331,7 @@ there and has no owner. Each is the allocation and the `put` with nothing in bet
 | `Stack.cell.newIntoNext` | allocates a cell into the field of a cell that is already there |
 | `Stack.cell.newOwningNext` | allocates a cell whose field holds a cell that is already there |
 | `Stack.cell.pushNext` | allocates a cell into the field and hangs what the field held under it ([below](#a-new-head-for-an-owned-list-in-one-operation)) |
+| `Stack.cell.push2Next` | `pushNext` twice, as one operation |
 | `Stack.cell.owned` | whether some own field holds this cell |
 | `Stack.cell.free` | frees a cell nothing owns |
 | `Stack.cell.alive_next` | what a live cell's field holds is alive |
@@ -452,6 +481,46 @@ they are what the rules are stated over, and what there is to write where a fiel
 of a list. `addEdge`, `addEdge1` and a ring built both ways and compared word for word are in
 `Test/Macro.lean`.
 
+### Two new heads in one operation
+
+A program that pushes twice onto one list can do both in one operation, named `push2` and the
+field. For `Stack`, `Stack.cell.push2Next s p value value2` pushes a cell holding `value` onto
+`p`'s list, then a cell holding `value2` on top of that:
+
+```lean
+-- a cell holding 0, then 1 and 2 pushed onto its list in one operation
+def pushTwo : List UInt32 :=
+  let a := Stack.cell.new Stack.Store.empty 0
+  let r := Stack.cell.push2Next a.store a.ptr 1 2
+  let head : Stack.CellPtr := ⟨(Stack.cell.next r.store a.ptr).raw⟩   -- `r.ptr`
+  let below : Stack.CellPtr := ⟨(Stack.cell.next r.store head).raw⟩
+  [Stack.cell.value r.store head, Stack.cell.value r.store below]  -- [2, 1]
+```
+
+After the call, `a`'s `next` holds the cell with 2, whose `next` holds the cell with 1, whose
+`next` is empty, as `a`'s was before.
+
+- **It takes the new object's data fields twice.** The first group is named after the fields,
+  as `pushNext`'s arguments are. The second group is named after the fields with `2` after them:
+  `value2` here, `src2` and `dst2` for `OwnGraph.node.push2FirstEdge`. Where that name is already
+  taken, by another field (a kind with fields `x` and `x2`) or by `s`, `p` or `hp`, the field's
+  name gets `_2` instead (`x_2`).
+- **It hands back the second object**, which is the list's new head, as `.ptr`, and the store as
+  `.store`.
+- **Its one condition is that `p` is alive**, as for `pushNext`.
+- **It equals two pushes.** The generated theorem `Stack.cell.push2Next.eq_push_twice` says
+  `push2Next s p x y` is `pushNext s p x` followed by `pushNext` of `y` on the store that returns,
+  handle and store. `own_tactic` knows this too, so after a `push2Next` it still knows `p` is
+  alive, and a further push on `p` needs no proof written. The same theorem is also there under
+  a short name, `Stack.cell.push2Next_eq`, unless the schema already uses that name.
+- **It writes less than two pushes.** Two `pushNext` calls write `p`'s field twice, first with
+  the cell holding `value` and then with the cell holding `value2`. `push2Next` writes it once,
+  with the cell holding `value2`.
+
+<!-- FIGURE: pushTwo's store after the call: cell a (0) → cell 2 → cell 1 → empty, with r.ptr
+pointing at cell 2. Highlight a's `next` as written once, with cell 2; beside it, the two-pushNext
+version where a's `next` is first written with cell 1 and then overwritten with cell 2. -->
+
 ## Extending it: an operation of your own
 
 Everything above is a call to an operation the library generated, and not one of them needed a
@@ -566,6 +635,72 @@ store it was given, and leaves the old chain in the store with nothing owning it
 rather than linked.
 
 All three are in `Test/Stack.lean`, compiled on every build.
+
+## When `slot_schema` cannot declare a law
+
+Most theorems `slot_schema` generates are a library law applied to your kinds and fields. Three
+are proved anew for each schema, while the schema is declared, because each is about code the
+command has just written:
+
+| law, after `<kind>.` | generated for | says |
+|---|---|---|
+| `new.eq_alloc` | every kind | `new` puts its `i`-th argument in the `i`-th data field |
+| `newBatch.eq_allocSeq` | every kind, if no field owns | `newBatch` is `m` allocations in a row |
+| `push2<Field>.eq_push_twice` | every own field that heads a list | `push2<Field>` is two pushes |
+
+Two things can stop one of them. `slot_schema` reports each as an error on the `slot_schema`
+line, naming the law and the kind, and it reports the two differently. In both cases the rest of
+the schema is still declared, so code after the schema that uses it still elaborates and does not
+add errors of its own. The messages below are Lean's, with line breaks added.
+
+**The name is already taken.** Each law's name is the operation's name with one more part
+(`new.eq_alloc`), so nothing the schema generates can have it; only a declaration of your own can.
+A theorem of yours declared before the schema, at the law's name:
+
+```lean
+theorem Pt.point.new.eq_alloc : True := trivial
+
+slot_schema Pt where
+  point where
+    x : UInt32
+    y : UInt32
+```
+
+```
+error: `slot_schema` cannot declare `Pt.point.new.eq_alloc`, the law of the constructor of kind
+`point`: that name is already declared.
+
+The law of `Pt.point.new` is always `Pt.point.new.eq_alloc`; rename or remove the declaration
+that has that name.
+```
+
+What to do: rename or remove your declaration, as the message says. The law's name is fixed.
+
+The name taken can also be the operation's own. With a `def Q.point.newBatch` of yours declared
+before a schema `Q` of the same shape, Lean reports `` `Q.point.newBatch` has already been
+declared ``, and `slot_schema` adds the error below. Rename your declaration there too.
+
+```
+error: `slot_schema` could not declare `Q.point.newBatch`, the batch constructor of kind `point`
+(see the error with this one), so its law `Q.point.newBatch.eq_allocSeq` is not declared either.
+```
+
+**The proof fails.** The message starts "`slot_schema` could not prove" and the law's name, says
+what the law would have shown, and then says "This is a bug in `slot_schema`." Lean's own errors
+from the failed proof are reported with it. Your schema did not cause this. It means the
+operation the law is about may store a value in a field other than the one its argument names:
+the law is how the library checks that, and the check did not go through. When the macro's
+mapping from arguments to fields was reversed on purpose, this is the error each of the three
+laws gave.
+
+What to do: do not rely on the operation the message names, since nothing proves where it puts
+its values. Report the schema that triggers it as a bug in `slot_schema`. The rest of the schema
+is declared and can be used.
+
+One name is skipped without a message. `push2<Field>.eq_push_twice` is also declared under its
+short name, `push2<Field>_eq`. That name can belong to the schema itself, for instance as
+the getter of a data field called `push2Next_eq`. In that case the short name is left to the
+schema and only the long one is declared.
 
 ## Threading the store with a monad, if you like
 
