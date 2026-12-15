@@ -1,62 +1,16 @@
 # The memory under FlatStore
 
 FlatStore is a Lean library of mutable data structures whose contents live in flat arrays of
-64-bit words. This file is about the layer every structure shares: `Mem`, the memory those arrays
-make, why it needs no trust beyond Lean, and what it costs. Each section answers one question,
-with a figure where one helps, and ends with what is still missing.
-
-## What `Mem` is for
-
-Code on top of `Mem` is pure. It passes a memory value in and gets a new one back, the way it
-would use `Std.HashMap`. Here two writes, each giving a new memory:
-
-```lean
-open FlatStore
-
-def twoWrites : Mem :=
-  let m0 := Mem.empty
-  let m1 := m0.write 0 5   -- address 0 now reads 5
-  let m2 := m1.write 1 7   -- address 1 now reads 7
-  m2
-```
-
-The code names three memory values: `m0`, `m1` and `m2`. At run time they are not copies. The
-code holds the only reference to each memory, so each write changes the same array, in place:
-
-![Three memory values in the code are one array at run time](img/mem-flow.svg)
-
-*Top: the three memory values the code names. Middle: the one array they are at run time. Bottom:
-an old memory kept alive makes the next write copy the array first.*
-
-The bottom row is what the pure interface costs. Nothing in the types stops a program from keeping
-`old`. The program stays correct and becomes slower. [Testing](#testing) says how `lincheck`
-notices.
-
-**There is one definition of each operation.** A structure built on `Mem` is written once, as
-ordinary Lean, over a memory of unbounded naturals. Its laws are proved about that definition. The
-same definition is what runs, because `Mem` is a growable array at run time. Nothing is written
-twice, and nothing has to be shown to agree with anything.
-
-**The map.** `Mem` sits between what uses it and the array it is at run time:
+64-bit words. This file is about the layer they all share: `Mem`, a memory from addresses to
+values. Code passes a `Mem` along as a value. In the logic it is a quotient of `Array Nat`. At run
+time it is one `Array Nat`, and a write is a set, a push, or a grow with zeros. The slot map
+above `Mem` is explained in [`slotmap/design.md`](slotmap/design.md).
 
 ![Mem, the slot map above it, and the Array Nat it is at run time](img/design-map.svg)
 
-The slot map above it is explained in [`slotmap/design.md`](slotmap/design.md). This file takes
-`Mem` and the array under it, in this order:
+## A memory is a value
 
-1. what a memory is, and why two different arrays can be one memory;
-2. what a write does to the array, and what a value costs;
-3. why nothing in it is trusted;
-4. what that costs at run time, and a batch of pushes that wins some of it back.
-
-Codecs, testing and the layout of the source follow.
-
-## A memory: an address in, a value out
-
-*On the map: `Mem`.*
-
-What sits on top asks little of a memory: every address has a value, and a write changes one
-address. That is `Mem`, in `FlatStore/MemPrim/Mem.lean`:
+`FlatStore/MemPrim/Mem.lean` gives a memory five operations and two laws:
 
 ```lean
 Mem.empty    : Mem
@@ -64,54 +18,38 @@ Mem.read     : Mem → Nat → Nat
 Mem.write    : Mem → Nat → Nat → Mem
 Mem.readU64  : Mem → Nat → UInt64
 Mem.writeU64 : Mem → Nat → UInt64 → Mem
-```
 
-An address is a `Nat`, and so is a value. `readU64` and `writeU64` are `read` and `write` with the
-value as a machine word. Two laws say everything a memory does:
-
-```lean
 Mem.read_empty : ∀ (i : Nat), Mem.empty.read i = 0
 Mem.read_write : ∀ (m : Mem) (i v j : Nat),
   (m.write i v).read j = if j = i then v else m.read j
 ```
 
-The empty memory reads `0` at every address. After a write, the address written reads the new
-value, and every other address reads what it read before. So an address never written reads `0`.
-`simp` computes reads with the two laws:
+An address is a `Nat`, and so is a value. An address never written reads `0`, and `simp` computes
+reads with the two laws. Neither law mentions a size, so what is built on a memory needs no bound.
+`readAt`, `writeAt`, `readAtU64` and `writeAtU64` take the address as a `USize`, so it can stay in
+a register. Each is proved equal to the `Nat` version at `a.toNat`.
 
-```lean
-open FlatStore
-example : ((Mem.empty.write 0 5).write 1 7).read 1 = 7 := by simp
-example : ((Mem.empty.write 0 5).write 1 7).read 3 = 0 := by simp
-```
+Code on top of `Mem` is pure, the way code on `Std.HashMap` is. At run time the memories it names
+are one array, changed in place:
 
-Neither law mentions a size or a capacity. So the laws of what is built on a memory need no bound
-either.
+![Three memory values in the code are one array at run time](img/mem-flow.svg)
 
-The same four exist with an address that is a machine word: `Mem.readAt`, `Mem.writeAt`,
-`Mem.readAtU64` and `Mem.writeAtU64 : Mem → USize → …`. Each is proved equal to the `Nat` version
-at `a.toNat`, so no law is stated twice. They let an address computed in a register stay in one.
-
-**Still missing:** what a memory is at run time.
+What is won: each operation of a structure is written once, as ordinary Lean. Its laws are proved
+about that definition, and the same definition is what runs. What is lost is the bottom row:
+nothing in the types stops a program from keeping `old`. The program stays correct and becomes
+slower. [Testing](#testing) says how `lincheck` notices.
 
 ## One memory, many arrays
 
-*On the map: `Mem` and the `Array Nat` under it.*
-
-At run time a memory is an `Array Nat`: address `i` is element `i`, and a read past the end answers
-`0`. Then different arrays read the same:
+Address `i` is element `i` of the array, and a read past the end answers `0`. So arrays that differ
+only in zeros at the end read the same at every address:
 
 ![#[5, 7], #[5, 7, 0] and #[5, 7, 0, 0] are one memory; #[5, 7, 1] is another](img/mem-same.svg)
 
-*The first three arrays differ only in zeros stored at the end. Every address reads the same in
-all three. The fourth reads `1` at address 2.*
-
-FlatStore counts the first three as one memory. "The same memory" is defined by what each address
-reads (`Mem.lean`):
+`Mem` counts them as one memory:
 
 ```lean
 -- Mem.lean, abridged
-/-- Two arrays are the same memory when every address reads the same. -/
 instance setoid : Setoid (Array Nat) where
   r a b := ∀ i, a.getD i 0 = b.getD i 0
   iseqv := ⟨fun _ _ => rfl, fun h i => (h i).symm, fun h₁ h₂ i => (h₁ i).trans (h₂ i)⟩
@@ -119,62 +57,28 @@ instance setoid : Setoid (Array Nat) where
 def Mem : Type := Quotient Mem.setoid
 ```
 
-`a.getD i 0` is element `i` of `a`, or `0` when `i` is past the end. `Quotient Mem.setoid` is the
-type of arrays in which two arrays related by `setoid` are equal. So Lean proves the first two rows
-of the figure equal:
-
-```lean
-example : (Quotient.mk _ #[5, 7] : Mem) = Quotient.mk _ #[5, 7, 0] :=
-  Quotient.sound fun i => by
-    match i with
-    | 0 | 1 | 2 => rfl
-    | _ + 3 => simp
-```
-
-`read` and `write` are defined on arrays and carried to `Mem` by `Quotient.lift`. `read` is
-`Array.getD`, and `write` is `Mem.put`, [below](#writing-in-place-push-or-grow). `Quotient.lift`
-takes a proof that arrays of one memory give the same answer, and each comes with one.
+`a.getD i 0` is element `i` of `a`, or `0` past the end. `read` is `Array.getD` and `write` is
+`Mem.put`, both on arrays. `Quotient.lift` carries each to `Mem`, given a proof that arrays of one
+memory give the same answer.
 
 <details><summary>Why a quotient, and not the array itself?</summary>
 
-Some equalities hold for memories and fail for arrays. Writing `0` past the end of an array makes
-the array longer. The memory does not change, because that address read `0` already:
+Some equalities hold for memories and fail for arrays. Writing `0` at address 8 of `#[]` gives
+an array of size 9, yet `Mem.empty.write 8 0 = Mem.empty` (`Mem.write_eq_self`): that address read
+`0` already. `Mem.write_write_self` (a second write to an address replaces the first) and
+`Mem.write_comm` (writes at two addresses commute) are two more. With them a run of writes can be
+sorted and collapsed, so a word two operations both write is written once. Each is proved by
+`Mem.ext`: memories that read alike at every address are equal.
 
-```lean
-example : (Mem.put #[] 8 0).size = 9 := by decide                         -- the array grew
-example : Mem.empty.write 8 0 = Mem.empty := Mem.write_eq_self _ (by simp)  -- the memory did not
-```
-
-`Mem.write_eq_self` is one equality of this kind. `Mem.write_write_self` (writing an address twice
-is writing it once, with the second value) and `Mem.write_comm` (writes at two addresses commute)
-are two more. With them, a run of writes can be sorted and collapsed: the words two operations
-both write are written once. Each is proved by `Mem.ext`: two memories that read alike
-at every address are equal.
+The quotient also hides the size. A function out of `Mem` must give one answer for all arrays of
+one memory, and the size does not: `#[]` and `#[0]` are one memory with sizes 0 and 1. So no
+program can tell two equal memories apart, and there is nothing to seal.
 
 </details>
 
-> **You might ask:** can a program ask a memory for its size? No. A function out of `Mem` must
-> come with a proof that it gives one answer for all arrays of one memory. Such a function cannot
-> depend on how long the array is or on what its unwritten tail holds. The size is not such a
-> function:
->
-> ```lean
-> example : ¬ ∀ a b : Array Nat, a ≈ b → a.size = b.size := by
->   intro h
->   have := h #[] #[0] (fun i => by match i with | 0 => rfl | _ + 1 => simp)
->   simp at this
-> ```
->
-> So no program can tell two equal memories apart, and there is nothing to seal.
+## A write: set, push, or grow
 
-**Still missing:** what a write does to the array.
-
-## Writing: in place, push, or grow
-
-*On the map: the `Array Nat` under `Mem`.*
-
-`Mem.write` is `Mem.put` on the array. `put` tests the address against the array's size, in this
-order:
+`Mem.write` is `Mem.put` on the array. `put` tests the address against the size in this order:
 
 ```lean
 @[inline] def put (a : Array Nat) (i v : Nat) : Array Nat :=
@@ -182,149 +86,91 @@ order:
   else if h : i < a.size then a.set i v h else putGap a i v
 ```
 
-On an array of size 6 the three cases look like this:
-
 ![On an array of size 6: set word 5, push word 6, grow to word 8](img/mem-write.svg)
 
-* Word 5 is inside the array. `Array.set` overwrites it in place.
-* Word 6 is the size. `Array.push` appends it, and the size becomes 7.
-* Word 8 is past the end. `putGap` fills words 6 and 7 with zeros, then sets word 8. The size
-  becomes 9.
-
-A write at or past the end takes the **growth path**: the array grows. Every new word a
-structure allocates is written this way, so the growth path is hot. That is why `put` tests
-`i = a.size` first.
-
-"In place" has a condition. `Array.set` and `Array.push` change the array in place only when it
-has one reference. A shared array is copied first: the bottom row of the figure in
-[What `Mem` is for](#what-mem-is-for).
-`Array.push` grows the capacity by doubling, so a run of writes at consecutive new addresses is
-amortised constant time. `Mem.emptyWithCapacity c` starts with room for `c` words. It *is*
-`Mem.empty` (`Mem.emptyWithCapacity_eq_empty` holds by
-`rfl`), so it changes the run time and no law.
-
-**Still missing:** what one word of the array holds.
+A write at or past the end takes the **growth path**. Every new word a structure allocates goes
+this way, so `put` tests `i = a.size` first. `Array.push` doubles the capacity, so writes at
+consecutive new addresses take amortised constant time. `Mem.emptyWithCapacity c` starts with room
+for `c` words; it is `Mem.empty` by `rfl`, so it changes the run time and no law.
 
 ## Values: a word or a big number
 
-*On the map: the `Array Nat` under `Mem`.*
-
-A value is a `Nat`, with no upper bound. Lean stores a small `Nat` inside the array element and a
-large one on the heap:
+A value is a `Nat`, with no upper bound:
 
 ![Below 2^63 a word is in the array; 2^63 is a big number on the heap](img/mem-values.svg)
 
-* A `Nat` below `2^63` is a **tagged scalar**: it sits in the element itself, eight bytes, and
-  writing or reading it allocates nothing.
-* A `Nat` at or above `2^63` is a Lean **big number**. It is allocated on the heap, and the element
-  points to it. This is the **bignum path**.
+Below `2^63` a `Nat` is a **tagged scalar** in the array element, and reading or writing it
+allocates nothing. At or above `2^63` it is a Lean **big number** on the heap: the **bignum path**.
+What is won: no value is out of range, and no write aborts. What is lost: `encbench` makes 2·10⁶
+allocations of a kind with two `UInt64` fields. With the fields at `2^63 + i` it takes 5.3 times
+the instructions it takes with them at `i`.
 
-What is won: no value is out of range, and no write aborts. What is lost: `writeU64` of a word at
-or above `2^63` costs an allocation instead of being a word. `encbench` makes 2·10⁶ allocations of
-a kind with two `UInt64` fields. With the fields at `2^63 + i` it takes 5.3 times the instructions
-it takes with them at `i`, below `2^63`. That is the price of having no limit rather than an abort.
+<details><summary>What reaches the bignum path, and how large an address can be</summary>
 
-In the slot map, a field's value is what reaches the bignum path in practice. Its headers and
-pointers stay below `2^63` only while slot numbers stay below a bound
-([Limits](slotmap/design.md#limits)). A dead header is `g + l * 2^20`, with `l` the next free
-slot, so it needs slot numbers below about `2^43`. A pointer is `slot * 2^19 + gen`, so it needs
-slot numbers below about `2^44`.
+In the slot map, field values reach the bignum path. Headers and pointers stay below `2^63` while
+slot numbers stay below a bound ([Limits](slotmap/design.md#limits)): about `2^43` for a dead
+header `g + l * 2^20` (`l` the next free slot), about `2^44` for a pointer `slot * 2^19 + gen`.
 
-An address has no bound but the memory of the machine. A write far past the end grows the array
-with zeros, and exhausts memory the way `Array.replicate` with a huge size does. A read past the end
-answers `0` whatever the address, because `Array.getD` takes a `Nat`. `Test/Wrap.lean` checks that
-an address too large for a machine word (`2^61`, `2^64`) reads `0`, both in the logic and in the
-compiled program.
+An address is bounded only by the memory of the machine. A write far past the end grows the array
+with zeros, and exhausts memory the way `Array.replicate` with a huge size does. A read past the
+end answers `0` whatever the address, because `Array.getD` takes a `Nat`. `Test/Wrap.lean` checks
+this at `2^61` and `2^64`, both in the logic and in the compiled program.
 
-**Still missing:** why all of this can be believed without trusting FlatStore.
+</details>
 
 ## What is trusted
 
-**Nothing beyond Lean itself.** At run time a `Quotient` is its representative. So a memory is the
-array itself, the compiled `read` is `Array.getD`, and the compiled `write` is `Mem.put`. Those are
-the definitions the laws are proved about. There is no second implementation to trust: no
-`unsafeCast`, no `@[implemented_by]`, no `@[extern]` and no C anywhere in the library.
-
-What is trusted is what any Lean program trusts: the kernel, the compiler and the runtime. The laws
-depend on Lean's three axioms and on nothing else:
+Nothing beyond Lean itself: its kernel, compiler and runtime. At run time a `Quotient` is its
+representative, so the compiled `read` and `write` are `Array.getD` and `Mem.put`, the definitions
+the laws are about. The library has no `unsafeCast`, `@[implemented_by]`, `@[extern]` or C. The
+laws depend on Lean's three axioms only:
 
 ```lean
 #print axioms Mem.read_write
 -- 'FlatStore.Mem.read_write' depends on axioms: [propext, Classical.choice, Quot.sound]
 ```
 
-**Still missing:** what doing it this way costs at run time.
-
 ## What the quotient costs
 
-The measurements below run the ring of the slot map's benchmarks
-([`slotmap/benchmarks.md`](slotmap/benchmarks.md)): a graph of nodes with two edges each. `gen` is
-its plain variant and `own-gen` the one with own fields.
+A read inside the array is `Array.getD`: a bounds check and a load. A write is `put`'s tests, then
+a store or a push. The array is boxed, so replacing a value tests the old one for a reference
+count; for a scalar that test finds nothing to release. Two choices were measured: `read` and
+`readU64` are not inlined, and `put` tests for an append first. The second costs an extra
+equality test on a `Nat` write inside the array, such as one to a reused slot.
 
-**A read** of an address inside the array is `Array.getD`: a bounds check and a load.
+<details><summary>The measurements</summary>
 
-**A write** is `put`'s tests, then a store or a push. The array is not unboxed: a value is a
-tagged word, and replacing one is a test of the old value for a reference count, which is nothing
-for a scalar.
+They run the ring of [`slotmap/benchmarks.md`](slotmap/benchmarks.md): nodes with two edges each,
+in a plain variant `gen` and a variant with own fields `own-gen`.
 
 **Inlining the reads does not pay.** Making `read` and `readU64` `@[inline]` saves 0.4% of the
 instructions of `gen` (3.393e9 against 3.407e9). It costs 0.9% on `own-gen` (5.039e9 against
-4.992e9), and emits 3.3% more C. The bounds check inside `Array.getD` lands at every call site
-instead of once: the 126 calls to `Mem.read` and `Mem.readU64` in `Bench/Workload.c` go away, and
-its count of array bounds checks rises by the same 126, from 148 to 274.
-
-An inlined read also changes which reference the caller holds across a write. That can turn the
-`own` variant's bump into a copy of the array on every write, which makes it quadratic in `n`.
-`lincheck` is the test that notices. At this layout the inlined read keeps every ratio near 2: the
-`own` variant's is 1.77 at n = 10⁵ and 2.12 at n = 4·10⁵.
+4.992e9), and emits 3.3% more C. The 126 calls to `Mem.read` and `Mem.readU64` in
+`Bench/Workload.c` go away, and its array bounds checks rise by the same 126, from 148 to 274.
+An inlined read can also change which reference the caller holds across a write, and turn the
+`own` variant's bump into a copy of the array per write, quadratic in `n`; `lincheck` notices.
+At this layout the inlined read keeps every ratio near 2: the `own` variant's is 1.77 at n = 10⁵
+and 2.12 at n = 4·10⁵.
 
 So `put`, `write` and `writeU64` are inlined, and `read` and `readU64` are not. All four at a word
-address are inlined: `writeAt`, `writeAtU64`, `readAt` and `readAtU64`. The measurement that made
-the last two inline is in commit 5693100.
+address are inlined; the measurement that made `readAt` and `readAtU64` inline is in commit
+5693100.
 
-**Testing for an append first pays.** The plain ring writes eleven fresh words per node: a
-header and two fields for the node, and a header and three fields for each of its two edges. After
-one gap at the start of each array, these writes append. Testing `i = size` first saves the bounds
-test and the call to `putGrow` on each append. At n = 10⁶ this saves 96 million user instructions
-on `b-gen` and 114 million on `b-own-gen`, relative to 9f16f40. What is lost: a write inside the
-array, such as one to a reused slot, pays an extra equality test on a `Nat` write. Word-addressed
-updates through `putAt`, including the ring's two updates to a node's list head, still check the
-bounds first and go straight to `uset`.
+**Testing for an append first pays.** The plain ring writes eleven fresh words per node: a header
+and two fields for the node, and a header and three fields for each edge. After one gap at the
+start of each array, they all append, and each skips the bounds test and the call to `putGrow`.
+At n = 10⁶ this saves 96 million user instructions on `b-gen` and 114 million on `b-own-gen`,
+relative to 9f16f40. Word-addressed updates through `putAt`, such as the ring's two updates to a
+node's list head, still test the bounds first and go straight to `uset`.
 
-**Still missing:** a run of writes at consecutive new addresses tests each address again.
+</details>
 
 ## A batch of pushes: `Mem.writeBatch`
 
-*On the map: `Mem`.*
-
-Take three words `a`, `b` and `c`, written at three consecutive addresses. When the first address
-is the end of the array, all three are pushes, and only the first needs the test:
+A run of writes at consecutive new addresses tests each address. When the run starts at the end of
+the array, every write in it is a push, and only the first needs the test:
 
 ![Mem.writeBatch of three words at base 6: one test and three pushes](img/write-batch.svg)
-
-*Top: the first word goes to address 6 and the array has size 6. One test, then three pushes; each
-push makes the size the next word's address. Middle: any other start, for example an address
-inside the array, goes to the ordinary writer, which tests each address. Bottom: why the proof
-needs care.*
-
-Each push still checks capacity. The slot map uses `writeBatch` in the constructor of a kind with
-at least two data fields, each one word wide, and so in each object `newBatch` makes
-([`slotmap/design.md`](slotmap/design.md#writing-a-schema) says which kinds).
-
-`Mem.writeBatch` takes the pushes, the ordinary writer `wr`, and a proof `h` that they agree:
-
-```lean
-Mem.writeBatch : Mem → Nat →
-  (push : Array Nat → Array Nat) → (wr : Mem → Nat → Mem) →
-  (∀ (a : Array Nat), Quotient.mk Mem.setoid (push a) = wr (Quotient.mk Mem.setoid a) a.size) →
-  Mem
-```
-
-The test `base = a.size` looks at the array, not at the memory. Two arrays of one memory can have
-different sizes, so they can take different branches: the bottom of the figure. `h` says the
-pushes agree with `wr` at the end of *every* array, so both branches give the same memory. The
-generated proof of `h` uses `pushField_eq` and `size_pushField`. With `h`, `writeBatch_eq` holds
-for every memory, shared ones included:
 
 ```lean
 Mem.writeBatch_eq : ∀ (m : Mem) (base : Nat) (push : Array Nat → Array Nat)
@@ -333,11 +179,19 @@ Mem.writeBatch_eq : ∀ (m : Mem) (base : Nat) (push : Array Nat → Array Nat)
   m.writeBatch base push wr h = wr m base
 ```
 
-So every law about a user of `writeBatch` is a law about `wr`. The pushes change the speed and
-nothing else.
+`wr` is the ordinary writer. The test `base = a.size` looks at the array, and two arrays of one
+memory can have different sizes (bottom of the figure). So `writeBatch` takes `h`: the pushes
+agree with `wr` at the end of *every* array. Then `writeBatch_eq` holds for every memory, shared
+ones included. Every law about a user of `writeBatch` is a law about `wr`; the pushes change only
+the speed. Each push still checks capacity.
 
-**Still missing:** a field of a structure holds a typed value, a `UInt32` or a `Bool`, and a memory
-holds `Nat`s. [Codecs](#codecs) say how one becomes the other.
+The slot map uses `writeBatch` in the constructor of a kind with at least two one-word data
+fields, and so in each object `newBatch` makes
+([`slotmap/design.md`](slotmap/design.md#writing-a-schema) says which kinds). Its proof of `h`
+uses `pushField_eq` and `size_pushField`.
+
+A field holds a typed value, such as a `UInt32` or a `Bool`, and a memory holds `Nat`s.
+[Codecs](#codecs) say how one becomes the other.
 
 ## Codecs
 
