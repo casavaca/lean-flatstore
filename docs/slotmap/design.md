@@ -28,9 +28,8 @@ section's example has two kinds:
 slot_schema Shapes where
   circle where
     radius : UInt64
-  rect where
-    width : UInt64
-    height : UInt64
+  square where
+    side : UInt64
 ```
 
 Each object sits in a **slot**. Making an object returns a **handle**: the value that names that
@@ -38,23 +37,26 @@ one object. A handle to an object of kind `k` has the type `Ptr k`, so a field o
 holds a handle. A handle is not an address. It can outlive its object, so the store checks it
 before each use, or asks for a proof that it is alive.
 
-![Two tables; handles c and r are alive, the stale handle old reads as dead](img/slot-map.svg)
+Kinds whose objects take the same number of words share one table of slots. A circle and a square
+are one word each, so here one table holds both. [How objects are laid
+out](#how-objects-are-laid-out) has the rest, the size classes.
 
-*`old` was a circle of radius 2, now freed. `c` took its slot, and the slot's generation went up
-to 2. Follow the red arrow: `old` still says generation 1, so it is dead. Slot 0 of each table is
-retired and never handed out: live bit 0, the last generation (`max`).*
+![One table of five slots; handles e and f are alive, a, b and d are dead](img/slot-map.svg)
 
-A circle is one word and a rect two, so they sit in different tables
-([size classes](#how-objects-are-laid-out)).
+*Circles `a`, `b`, `d` and square `c` were made in slots 1 to 4. Then `a` was freed and square
+`e` took slot 1. `d` was freed and circle `f` took slot 4. Last, `b` was freed. Each reuse counted
+the slot's generation up to 2. Slot 0 is retired and never handed out. Follow the red arrows: each
+dead handle fails a different part of the test.*
 
 ### What a handle is made of
 
 A handle is one `Nat`, `raw = slot * 2^19 + gen` (`mkRaw` in `FlatStore/MemPrim/Bits.lean`). The
 kind is not in the number. It is in the type.
 
-![old, c and r: slot above bit 19, generation below, kind in the type](img/handle-bits.svg)
+![a, e and f: slot above bit 19, generation below, kind in the type](img/handle-bits.svg)
 
-*`old` and `r` are the same number, `2^19 + 1`. Their types send them to different tables.*
+*`a` and `e` both name slot 1. Their types ask the header for different kind numbers: 0 for a
+circle, 1 for a square.*
 
 - **The slot** leads straight to the object, with no hashing and no search.
 - **The generation** counts how often the slot has been taken: 1 the first time, one more at each
@@ -65,7 +67,8 @@ kind is not in the number. It is in the type.
 A handle is **alive** while its slot's header has three things: the live bit at 1, the handle's
 kind number, and the handle's generation. Freeing an object sets the live bit to 0, so its handles
 are dead at once. Reusing the slot sets the bit back to 1 but counts the generation up, so they
-stay dead.
+stay dead. In the figure, `b` fails on the live bit, `d` on the generation, and `a` on both the
+kind and the generation.
 
 A dead handle is not an error. Reading a field through it gives the field's default (`0` for a
 number), and writing through it changes nothing. [Handles and the header

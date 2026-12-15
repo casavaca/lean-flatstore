@@ -13,84 +13,111 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def slot_map():
-    f = Fig(700, 388)
+    f = Fig(700, 432)
     f.text(20, 30, "A handle leads straight to its slot; a stale handle reads as dead", 16,
            "start", "bold")
-    hy, hh, by, bh = 102, 28, 130, 64
-    f.text(20, hy + 19, "header", 13, "start", fill=HDR[0])
-    f.text(20, by + 37, "object", 13, "start", fill=FLD[0])
-    w0, w1 = 100, 180
-    c0 = (34, 26, 40)        # slot 0's header: link, live, generation
-    c1 = (76, 34, 70)        # slot 1's header: kind, live, generation
-    tables = [(95, "class 0: circles, kind 0"), (405, "class 1: rects, kind 1")]
-    for t, (tx, title) in enumerate(tables):
-        f.text(tx, 56, title, 13, "start", "bold")
-        # slot 0: retired when the table is made, dead at the last generation
-        f.text(tx + w0 / 2, 80, "slot 0", 12, fill=MUTED)
-        x = tx
-        for w, s in zip(c0, ["0", "0", "max"]):
-            f.rect(x, hy, w, hh, col=GREY, sw=1.2, rx=0)
-            f.text(x + w / 2, hy + 19, s, 12, fill=MUTED)
-            x += w
-        f.rect(tx, by, w0, bh, col=GREY, sw=1.2, rx=0)
-        f.text(tx + w0 / 2, by + 28, "retired", 12, fill=MUTED)
-        f.text(tx + w0 / 2, by + 45, "never handed out", 11, fill=MUTED)
-        # slot 1: kind, live, generation
-        x = tx + w0
-        f.text(x + w1 / 2, 80, "slot 1", 13, weight="bold")
-        g = "gen 2" if t == 0 else "gen 1"
+    f.text(72, 56, "one table, size class 0: circles (kind 0) and squares (kind 1)", 13,
+           "start", "bold")
+    hy, hh, by, bh = 90, 28, 118, 64
+    f.text(14, hy + 19, "header", 12, "start", fill=HDR[0])
+    f.text(14, by + 37, "object", 12, "start", fill=FLD[0])
+    x0, sw = 72, 124
+    cw = (42, 36, 46)        # a header word: kind or link, live bit, generation
+    # (top field, live bit, generation, object); object None is free, "retired" slot 0
+    slots = [(("link 0", "live 0", "gen max"), "retired"),
+             (("kind 1", "live 1", "gen 2"), ("square", "side 5")),
+             (("link 0", "live 0", "gen 1"), None),
+             (("kind 1", "live 1", "gen 1"), ("square", "side 3")),
+             (("kind 0", "live 1", "gen 2"), ("circle", "radius 6"))]
+    mid = lambda i: x0 + sw * i + sw / 2
+    for i, (hdr, obj) in enumerate(slots):
+        x = x0 + sw * i
+        dead = obj is None or obj == "retired"
+        f.text(mid(i), hy - 8, f"slot {i}", 12, weight="normal" if i == 0 else "bold",
+               fill=MUTED if i == 0 else INK)
         xx = x
-        for w, s, lab, col in zip(c1, [f"kind {t}", "1", g], ["kind", "live", "generation"],
-                                  [HDR, HDR, GEN]):
-            f.rect(xx, hy, w, hh, col=col, sw=1.3, rx=0)
-            f.text(xx + w / 2, hy + 19, s, 13, weight="bold" if col is GEN else "normal")
-            f.text(xx + w / 2, hy - 6, lab, 11, fill=MUTED)
+        for j, (w, s) in enumerate(zip(cw, hdr)):
+            if i == 0:
+                col = GREY
+            elif j == 2:
+                col = GEN
+            else:
+                col = GREY if dead else HDR
+            f.rect(xx, hy, w, hh, col=col, sw=1.2, rx=0)
+            f.text(xx + w / 2, hy + 18, s, 11, fill=MUTED if i == 0 else INK,
+                   weight="bold" if j == 2 and i else "normal")
             xx += w
-        f.rect(x, by, w1, bh, col=FLD, sw=1.3, rx=0)
-        cx, cy = x + 40, by + bh / 2
-        if t == 0:
-            r = 22
+        if dead:
+            f.rect(x, by, sw, bh, col=GREY, sw=1.2, rx=0)
+            if i == 0:
+                f.text(mid(i), by + 28, "retired", 12, fill=MUTED)
+                f.text(mid(i), by + 45, "never handed out", 10, fill=MUTED)
+            else:
+                f.text(mid(i), by + 28, "free", 12, fill=MUTED)
+                f.text(mid(i), by + 45, "no object", 10, fill=MUTED)
+            continue
+        f.rect(x, by, sw, bh, col=FLD, sw=1.3, rx=0)
+        kind, field = obj
+        cx, cy = x + 32, by + bh / 2
+        if kind == "circle":
+            r = 18
             f.path(f"M {cx - r} {cy} a {r} {r} 0 1 0 {2 * r} 0 a {r} {r} 0 1 0 {-2 * r} 0",
                    INK, 1.6, arrow=False, fill=PAPER)
-            f.text(x + 122, cy + 5, "radius 5", 13)
         else:
-            f.rect(cx - 16, cy - 22, 33, 44, sw=1.6, rx=0)
-            f.text(x + 120, cy - 3, "width 3", 13)
-            f.text(x + 120, cy + 15, "height 4", 13)
-    # the handles, and the alive test on each
-    py, ph, pw = 240, 52, 150
-    f.text(20, py + 31, "handles", 13, "start", fill=PTR[0])
-    s0, s1 = 95 + w0 + w1 / 2, 405 + w0 + w1 / 2
-    hs = [("old", "Ptr circle", 0, 1, 160, s0 - 30, False),
-          ("c", "Ptr circle", 0, 2, 340, s0 + 20, True),
-          ("r", "Ptr rect", 1, 1, s1, s1, True)]
-    for name, ty, kd, gen, cx, tx, ok in hs:
+            f.rect(cx - 16, cy - 16, 32, 32, sw=1.6, rx=0, fill=PAPER, stroke=INK)
+        f.text(x + 88, cy + 5, field, 12)
+    # the handles, one under each slot column, and the alive test on each
+    py, ph, pw = 240, 44, 116
+    f.text(14, py + 27, "handles", 12, "start", fill=PTR[0])
+    # name, kind, slot, gen, the slot's header (live, kind, gen), arrow end x offset
+    hs = [("a", "circle", 0, 1, 1, (1, 1, 2), -14),
+          ("e", "square", 1, 1, 2, (1, 1, 2), 14),
+          ("b", "circle", 0, 2, 1, (0, None, 1), 0),
+          ("d", "circle", 0, 4, 1, (1, 0, 2), -14),
+          ("f", "circle", 0, 4, 2, (1, 0, 2), 14)]
+    for i, (name, ty, kd, slot, gen, (hl, hk, hg), dx) in enumerate(hs):
+        cx = mid(i)
+        ok_live, ok_kind, ok_gen = hl == 1, hk == kd, hg == gen
+        ok = ok_live and ok_kind and ok_gen
         col = PTR if ok else BAD
         f.rect(cx - pw / 2, py, pw, ph, col=col, sw=1.5, rx=4)
-        f.rich(cx, py + 21, [(name, {"mono": True, "weight": "bold", "fill": col[0]}),
-                             (" : " + ty, {"mono": True})], 14, anchor="middle")
-        f.text(cx, py + 41, f"slot 1, gen {gen}", 12)
-        f.line(cx, py - 2, tx, by + bh + 4, col[0], 2, dash=None if ok else "6,4", arrow=True)
-        f.rich(cx, py + ph + 20,
-               [("✓ live  ", {"fill": OK}), (f"✓ kind {kd}  ", {"fill": OK}),
-                (f"{'✓' if ok else '✗'} gen {gen}", {"fill": OK if ok else BAD[0],
-                                                    "weight": "normal" if ok else "bold"})],
-               12, anchor="middle")
-        if ok:
-            f.text(cx, py + ph + 40, "alive", 13, weight="bold", fill=OK)
+        f.rich(cx, py + 18, [(name, {"mono": True, "weight": "bold", "fill": col[0]}),
+                             (" : Ptr " + ty, {"mono": True})], 12, anchor="middle")
+        f.text(cx, py + 35, f"slot {slot}, gen {gen}", 11)
+        f.line(cx, py - 2, mid(slot) + dx, by + bh + 4, col[0], 2,
+               dash=None if ok else "6,4", arrow=True)
+        mark = lambda good: ("✓ ", OK) if good else ("✗ ", BAD[0])
+        lines = []
+        m, c = mark(ok_live)
+        lines.append((m + ("live" if ok_live else "live is 0"), c))
+        if hk is None:
+            lines.append(("– no kind: free", MUTED))
         else:
-            f.text(cx, py + ph + 40, "dead: gen 1 ≠ gen 2", 13, weight="bold", fill=BAD[0])
-            f.text(cx, py + ph + 57, "reads 0, writes nothing", 12, fill=BAD[0])
-    f.text(20, 376, "Alive: the slot's live bit is 1, and its kind and generation are the "
+            m, c = mark(ok_kind)
+            lines.append((m + (f"kind {kd}" if ok_kind else f"kind {kd} ≠ {hk}"), c))
+        m, c = mark(ok_gen)
+        lines.append((m + (f"gen {gen}" if ok_gen else f"gen {gen} ≠ {hg}"), c))
+        for j, (s, c) in enumerate(lines):
+            f.text(cx - 40, py + ph + 20 + 17 * j, s, 12, "start", fill=c,
+                   weight="normal" if c in (OK, MUTED) else "bold")
+        f.text(cx, py + ph + 20 + 17 * 3 + 6, "alive" if ok else "dead", 13, weight="bold",
+               fill=OK if ok else BAD[0])
+    f.text(20, 398, "Alive: the slot's live bit is 1, and its kind and generation are the "
            "handle's.", 13, "start", fill=MUTED)
+    f.text(20, 418, "A dead handle reads 0 and writes nothing.", 13, "start", fill=MUTED)
     return f.svg("A handle leads straight to its slot",
-                 "Two tables, one per size class. Each slot has a header (kind number, live bit, "
-                 "generation) and an object. Slot 0 of each table is retired: link 0, live 0, the "
-                 "last generation. Class 0 holds a circle of radius 5 in slot 1, header kind 0, "
-                 "live 1, generation 2; class 1 a 3 by 4 rect in slot 1, header kind 1, live 1, "
-                 "generation 1. Handles c and r match their slot's live bit, kind and generation "
-                 "and are alive; old names slot 1 of the circles at generation 1, but that slot "
-                 "is at generation 2, so old reads as dead")
+                 "One table, size class 0, holding circles (kind 0) and squares (kind 1). Each "
+                 "slot has a header (kind number or free list link, live bit, generation) and "
+                 "an object. Slot 0 is retired: link 0, live 0, the last generation. Slot 1 "
+                 "holds a square of side 5, header kind 1, live 1, generation 2. Slot 2 is "
+                 "free: link 0, live 0, generation 1. Slot 3 holds a square of side 3 at "
+                 "generation 1. Slot 4 holds a circle of radius 6 at generation 2. Handle a, a "
+                 "circle handle to slot 1 at generation 1, is dead: the slot holds kind 1 at "
+                 "generation 2. Handle e, a square handle to slot 1 at generation 2, is alive. "
+                 "Handle b, a circle handle to slot 2 at generation 1, is dead: the live bit "
+                 "is 0. Handle d, a circle handle to slot 4 at generation 1, is dead: the slot "
+                 "is at generation 2. Handle f, a circle handle to slot 4 at generation 2, is "
+                 "alive")
 
 
 def handle_bits():
@@ -101,29 +128,30 @@ def handle_bits():
     f.text(xt - 14, 62, "handle : type", 13, "start", fill=MUTED)
     f.text((x1 + x2) / 2, 62, "bits 19 and up", 13, fill=MUTED)
     f.text((x2 + x3) / 2, 62, "bits 0 – 18", 13, fill=MUTED)
-    f.text(xr, 62, "table", 13, "start", fill=MUTED)
-    rows = [("old", "Ptr circle", 1, "class 0"), ("c", "Ptr circle", 2, "class 0"),
-            ("r", "Ptr rect", 1, "class 1")]
+    f.text(xr, 62, "header kind", 13, "start", fill=MUTED)
+    rows = [("a", "Ptr circle", 1, 1, "0"), ("e", "Ptr square", 1, 2, "1"),
+            ("f", "Ptr circle", 4, 2, "0")]
     y = 72
-    for name, ty, gen, cl in rows:
+    for name, ty, slot, gen, kd in rows:
         f.rich(xt, y + 17, [(name, {"mono": True, "weight": "bold", "fill": PTR[0]}),
                             (" : " + ty, {"mono": True})], 14)
-        f.text(xt, y + 34, f"raw = 2^19 · 1 + {gen}", 12, "start", fill=MUTED, mono=True)
+        f.text(xt, y + 34, f"raw = 2^19 · {slot} + {gen}", 12, "start", fill=MUTED, mono=True)
         f.rect(x1, y, x2 - x1, 40, col=PTR, sw=1.3, rx=0)
-        f.text((x1 + x2) / 2, y + 25, "slot = 1", 14)
+        f.text((x1 + x2) / 2, y + 25, f"slot = {slot}", 14)
         f.rect(x2, y, x3 - x2, 40, col=GEN, sw=1.3, rx=0)
         f.text((x2 + x3) / 2, y + 25, f"generation = {gen}", 14, weight="bold")
-        f.text(xr, y + 25, cl, 13, "start", "bold")
+        f.text(xr, y + 25, f"must be {kd}", 13, "start", "bold")
         y += 50
     # the kind is in the type, not in the number
     f.rect(xt - 14, 68, 214, 156, sw=2, rx=4, fill="none", stroke=INK, dash="6,4")
     f.text(xt - 14, 242, "the kind: in the type, not in the number", 12, "start", "bold")
-    f.text(x1, 242, "old and r are the same number; their types pick different tables", 12,
+    f.text(x1, 242, "a and e name slot 1; their types ask for different kinds", 12,
            "start", fill=MUTED)
     return f.svg("What a handle is made of",
                  "A handle is one Nat: the slot number in bits 19 and up, the generation in bits "
-                 "0 to 18. Its kind is in its type, Ptr circle or Ptr rect, and picks the table. "
-                 "old and r are both 2^19 + 1, but old is a circle handle and r a rect handle")
+                 "0 to 18. Its kind is in its type, Ptr circle or Ptr square, and fixes the kind "
+                 "number the slot's header must hold: 0 for a circle, 1 for a square. a is slot "
+                 "1 at generation 1, e slot 1 at generation 2, f slot 4 at generation 2")
 
 
 def store_map():
