@@ -279,6 +279,11 @@ back what was in it, alive and with no owner — which is exactly what `putNext`
 stay **alive and unowned**. They are leaked: nothing points at them any more unless you kept a
 handle.
 
+![free c is refused while p owns c; free p leaves c alive and unowned](img/free-owned.svg)
+
+*Left: `free` is refused on an owned cell, because of rule 2. Right: freeing the owner leaves the
+child alive with no owner, so no own field holds a dead cell.*
+
 That is a choice, and the alternative is worse. A `free` that left the children owned by a dead
 object would make rule 2 false, and rule 2 is what every unchecked read in the program rests on;
 a leaked object, by contrast, is still alive, still readable through a handle, and still free-able.
@@ -517,9 +522,10 @@ After the call, `a`'s `next` holds the cell with 2, whose `next` holds the cell 
   the cell holding `value` and then with the cell holding `value2`. `push2Next` writes it once,
   with the cell holding `value2`.
 
-<!-- FIGURE: pushTwo's store after the call: cell a (0) → cell 2 → cell 1 → empty, with r.ptr
-pointing at cell 2. Highlight a's `next` as written once, with cell 2; beside it, the two-pushNext
-version where a's `next` is first written with cell 1 and then overwritten with cell 2. -->
+![two pushNext calls write a's next twice; push2Next writes it once](img/push2-next.svg)
+
+*Look at the outlined field, `a`'s `next`: two `pushNext` calls write it with the cell holding 1,
+then with the cell holding 2. `push2Next` writes it once. `r.ptr` is the cell holding 2.*
 
 ## Extending it: an operation of your own
 

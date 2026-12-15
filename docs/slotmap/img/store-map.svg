@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="340" viewBox="0 0 700 340" role="img">
+<title>A store holds one table per size class; a table is a header memory with one word per slot and a field memory with a slot's width of words per slot</title>
+<defs><marker id="a111827" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#111827"/></marker></defs>
+<rect x="0" y="0" width="700" height="340" rx="8" fill="#ffffff"/>
+<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" fill="#111827">A store: one table per size class</text>
+<text x="20" y="46" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827"></text>
+<rect x="20" y="50" width="230" height="28" rx="3" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<text x="30" y="69" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">class 0</text>
+<text x="98" y="69" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">1 word</text>
+<rect x="20" y="82" width="230" height="28" rx="3" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<text x="30" y="101" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">class 1</text>
+<text x="98" y="101" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">2 words</text>
+<text x="240" y="101" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="end" font-weight="bold" fill="#111827">node</text>
+<rect x="20" y="114" width="230" height="28" rx="3" fill="#ffffff" stroke="#111827" stroke-width="2.5"/>
+<text x="30" y="133" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">class 2</text>
+<text x="98" y="133" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">3 words</text>
+<text x="240" y="133" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="end" font-weight="bold" fill="#111827">edge</text>
+<rect x="20" y="146" width="230" height="28" rx="3" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<text x="30" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">class 3</text>
+<text x="98" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">4 words</text>
+<rect x="20" y="178" width="230" height="28" rx="3" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<text x="30" y="197" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">class 4</text>
+<text x="98" y="197" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">6 words</text>
+<text x="60" y="231" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="middle" font-weight="normal" fill="#111827">⋮</text>
+<rect x="20" y="242" width="230" height="28" rx="3" fill="#ffffff" stroke="#111827" stroke-width="1"/>
+<text x="30" y="261" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">class 31</text>
+<text x="98" y="261" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563"></text>
+<text x="20" y="292" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">A kind's width picks its class;</text>
+<text x="20" y="310" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">kinds of one class share a table.</text>
+<rect x="300" y="50" width="380" height="272" rx="6" fill="#ffffff" stroke="#111827" stroke-width="1.5"/>
+<text x="312" y="72" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="start" font-weight="bold" fill="#111827">Table of class 2: slots 3 words wide</text>
+<line x1="250" y1="128" x2="300" y2="72" stroke="#111827" stroke-width="1.5" marker-end="url(#a111827)"/>
+<text x="314" y="117" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="start" font-weight="bold" fill="#1d4ed8">hdr</text>
+<rect x="370" y="100" width="20" height="24" rx="0" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2"/>
+<text x="380.0" y="117" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">0</text>
+<rect x="390" y="100" width="20" height="24" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="400.0" y="117" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827">1</text>
+<rect x="410" y="100" width="20" height="24" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="420.0" y="117" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827">2</text>
+<rect x="430" y="100" width="20" height="24" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="440.0" y="117" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827">3</text>
+<rect x="450" y="100" width="20" height="24" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.2"/>
+<text x="460.0" y="117" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827">4</text>
+<text x="482" y="117" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">one word per slot</text>
+<text x="314" y="207" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="start" font-weight="bold" fill="#15803d">fld</text>
+<rect x="370" y="190" width="20" height="24" rx="0" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2"/>
+<rect x="390" y="190" width="20" height="24" rx="0" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2"/>
+<rect x="410" y="190" width="20" height="24" rx="0" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2"/>
+<text x="400.0" y="232" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">slot 0</text>
+<line x1="380.0" y1="124" x2="400.0" y2="190" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
+<rect x="430" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="450" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="470" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<text x="460.0" y="232" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">slot 1</text>
+<line x1="400.0" y1="124" x2="460.0" y2="190" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
+<rect x="490" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="510" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="530" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<text x="520.0" y="232" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">slot 2</text>
+<line x1="420.0" y1="124" x2="520.0" y2="190" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
+<rect x="550" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="570" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="590" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<text x="580.0" y="232" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">slot 3</text>
+<line x1="440.0" y1="124" x2="580.0" y2="190" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
+<rect x="610" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="630" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<rect x="650" y="190" width="20" height="24" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.2"/>
+<text x="640.0" y="232" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">slot 4</text>
+<line x1="460.0" y1="124" x2="640.0" y2="190" stroke="#9ca3af" stroke-width="1" stroke-dasharray="3,3"/>
+<line x1="370" y1="186" x2="370" y2="218" stroke="#111827" stroke-width="1.6"/>
+<line x1="430" y1="186" x2="430" y2="218" stroke="#111827" stroke-width="1.6"/>
+<line x1="490" y1="186" x2="490" y2="218" stroke="#111827" stroke-width="1.6"/>
+<line x1="550" y1="186" x2="550" y2="218" stroke="#111827" stroke-width="1.6"/>
+<line x1="610" y1="186" x2="610" y2="218" stroke="#111827" stroke-width="1.6"/>
+<line x1="670" y1="186" x2="670" y2="218" stroke="#111827" stroke-width="1.6"/>
+<text xml:space="preserve" x="314" y="262" font-size="13" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" fill="#111827">a field of slot </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">s</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" fill="#111827"> is at </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">fld[s × 3 + field index]</tspan></text>
+<text xml:space="preserve" x="314" y="284" font-size="13" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">next = 5</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" fill="#4b5563">   first slot never used</tspan></text>
+<text x="314" y="304" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">slot 0 is retired when the table is made (grey)</text>
+</svg>

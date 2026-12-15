@@ -63,6 +63,11 @@ calls `putGap` to grow the array with zeros before setting word 8. The array is 
 is a tagged word, and replacing one is a test of the old value for a reference count, which is
 nothing for a scalar.
 
+![a memory of size 6 and the three kinds of write](img/mem-write.svg)
+
+*The three writes on an array of size 6. Word 5 is overwritten, word 6 is pushed, and word 8
+first fills words 6 and 7 with zeros.*
+
 Making `read` and `readU64` `@[inline]` does not pay. At this layout it saves 0.4% of the
 instructions of `gen` (3.393e9 against 3.407e9), costs 0.9% on `own-gen` (5.039e9 against
 4.992e9), and emits 3.3% more C, because the bounds check inside `Array.getD` lands at every call

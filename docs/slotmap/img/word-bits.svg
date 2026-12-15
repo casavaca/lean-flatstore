@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="306" viewBox="0 0 700 306" role="img">
+<title>The same bits read as a header and as a handle: bits 0 to 18 are the generation in both; bit 19 is the live bit of a header and the lowest bit of a handle's slot number</title>
+<defs></defs>
+<rect x="0" y="0" width="700" height="306" rx="8" fill="#ffffff"/>
+<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" fill="#111827">One word, three readings: the generation is in the same bits</text>
+<text x="310.0" y="62" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="normal" fill="#4b5563">bits 20 and up</text>
+<text x="450.0" y="62" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="normal" fill="#4b5563">bit 19</text>
+<text x="580.0" y="62" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="normal" fill="#4b5563">bits 0 – 18</text>
+<text xml:space="preserve" x="20" y="94" font-size="14" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#1d4ed8">hdr[1]</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827"> = 2^19 + 1</tspan></text>
+<text x="20" y="112" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">b is alive</text>
+<rect x="200" y="74" width="220" height="44" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="310.0" y="101" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="normal" fill="#111827">kind = 0</text>
+<rect x="420" y="74" width="60" height="44" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="450.0" y="101" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="normal" fill="#111827">1</text>
+<rect x="480" y="74" width="200" height="44" rx="0" fill="#fef08a" stroke="#a16207" stroke-width="1.5"/>
+<text x="580.0" y="101" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">generation = 1</text>
+<text x="190" y="101" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827"></text>
+<text xml:space="preserve" x="20" y="158" font-size="14" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#1d4ed8">hdr[1]</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827"> = 1</tspan></text>
+<text x="20" y="176" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">after b is freed</text>
+<rect x="200" y="138" width="220" height="44" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="310.0" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="normal" fill="#111827">next free slot = 0</text>
+<rect x="420" y="138" width="60" height="44" rx="0" fill="#dbeafe" stroke="#1d4ed8" stroke-width="1.5"/>
+<text x="450.0" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="normal" fill="#111827">0</text>
+<rect x="480" y="138" width="200" height="44" rx="0" fill="#fef08a" stroke="#a16207" stroke-width="1.5"/>
+<text x="580.0" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">generation = 1</text>
+<text x="190" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827"></text>
+<text xml:space="preserve" x="20" y="234" font-size="14" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#15803d">fld[5]</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827"> = 2^19 + 1</tspan></text>
+<text x="20" y="252" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">a.next: b's handle</text>
+<rect x="200" y="214" width="280" height="44" rx="0" fill="#ffedd5" stroke="#c2410c" stroke-width="1.5"/>
+<text x="340.0" y="241" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="normal" fill="#111827">slot = 1</text>
+<rect x="480" y="214" width="200" height="44" rx="0" fill="#fef08a" stroke="#a16207" stroke-width="1.5"/>
+<text x="580.0" y="241" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">generation = 1</text>
+<text x="190" y="241" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827"></text>
+<text x="450.0" y="132" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#1d4ed8">live bit</text>
+<text x="450.0" y="196" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#1d4ed8">live bit</text>
+<rect x="476" y="68" width="208" height="196" rx="4" fill="none" stroke="#a16207" stroke-width="2.5" stroke-dasharray="6,4"/>
+<text xml:space="preserve" x="476" y="290" font-size="13" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#111827">h % 2^19</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" fill="#111827"> reads it out of all three</tspan></text>
+</svg>

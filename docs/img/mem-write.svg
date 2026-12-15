@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="350" viewBox="0 0 700 350" role="img">
+<title>A memory of size 6: a write to word 5 overwrites in place, a write to word 6 pushes, a write to word 8 grows the array with zeros first; a read past the end answers 0</title>
+<defs></defs>
+<rect x="0" y="0" width="700" height="350" rx="8" fill="#ffffff"/>
+<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" fill="#111827">A memory is an array; reads past its end answer 0</text>
+<text x="212.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">0</text>
+<text x="256.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">1</text>
+<text x="300.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">2</text>
+<text x="344.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">3</text>
+<text x="388.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">4</text>
+<text x="432.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">5</text>
+<text x="476.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">6</text>
+<text x="520.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">7</text>
+<text x="564.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">8</text>
+<text x="608.0" y="62" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">9</text>
+<text x="20" y="91" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">size 6</text>
+<rect x="190" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="212.0" y="98" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="234" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="256.0" y="98" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="278" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="300.0" y="98" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="322" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="344.0" y="98" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="366" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="388.0" y="98" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="410" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="432.0" y="98" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="454" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#9ca3af" stroke-width="1.2" stroke-dasharray="3,3"/>
+<text x="476.0" y="98" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="middle" font-weight="normal" fill="#9ca3af">0</text>
+<rect x="498" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#9ca3af" stroke-width="1.2" stroke-dasharray="3,3"/>
+<text x="520.0" y="98" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="middle" font-weight="normal" fill="#9ca3af">0</text>
+<rect x="542" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#9ca3af" stroke-width="1.2" stroke-dasharray="3,3"/>
+<text x="564.0" y="98" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="middle" font-weight="normal" fill="#9ca3af">0</text>
+<rect x="586" y="76" width="44" height="34" rx="0" fill="#ffffff" stroke="#9ca3af" stroke-width="1.2" stroke-dasharray="3,3"/>
+<text x="608.0" y="98" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="middle" font-weight="normal" fill="#9ca3af">0</text>
+<text x="542" y="128" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">not stored: read answers 0</text>
+<line x1="20" y1="144" x2="680" y2="144" stroke="#9ca3af" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="20" y="175" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">write word 5</text>
+<text x="20" y="191" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">overwritten in place</text>
+<rect x="190" y="160" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="212.0" y="182" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="234" y="160" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="256.0" y="182" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="278" y="160" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="300.0" y="182" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="322" y="160" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="344.0" y="182" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="366" y="160" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="388.0" y="182" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="410" y="160" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="3"/>
+<text x="432.0" y="182" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" text-anchor="middle" font-weight="bold" fill="#111827">v</text>
+<text x="20" y="235" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">write word 6</text>
+<text x="20" y="251" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">pushed: size 7</text>
+<rect x="190" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="212.0" y="242" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="234" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="256.0" y="242" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="278" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="300.0" y="242" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="322" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="344.0" y="242" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="366" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="388.0" y="242" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="410" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="432.0" y="242" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="454" y="220" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="3"/>
+<text x="476.0" y="242" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" text-anchor="middle" font-weight="bold" fill="#111827">v</text>
+<text x="20" y="295" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">write word 8</text>
+<text x="20" y="311" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">zeros, then v: size 9</text>
+<rect x="190" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="212.0" y="302" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="234" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="256.0" y="302" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="278" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="300.0" y="302" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="322" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="344.0" y="302" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="366" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="388.0" y="302" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="410" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.2"/>
+<text x="432.0" y="302" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="middle" font-weight="normal" fill="#111827">·</text>
+<rect x="454" y="280" width="44" height="34" rx="0" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2"/>
+<text x="476.0" y="302" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="middle" font-weight="normal" fill="#4b5563">0</text>
+<rect x="498" y="280" width="44" height="34" rx="0" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.2"/>
+<text x="520.0" y="302" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" text-anchor="middle" font-weight="normal" fill="#4b5563">0</text>
+<rect x="542" y="280" width="44" height="34" rx="0" fill="#ffffff" stroke="#111827" stroke-width="3"/>
+<text x="564.0" y="302" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" text-anchor="middle" font-weight="bold" fill="#111827">v</text>
+<text x="20" y="340" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">Mem.put tests in this order: word = size (push), word &lt; size (set), else grow with zeros.</text>
+</svg>

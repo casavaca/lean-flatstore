@@ -72,36 +72,21 @@ first, then `a` with the value 5 and `a.next` pointing at `b`, in that order bec
 exist to be pointed at. Each allocation takes the next slot never used, and slot 0 is out of use,
 so `b` is slot 1 and `a` is slot 2. The two memories then hold:
 
-```
-  b.header  is  hdr[1]
-  a.header  is  hdr[2]
+![hdr: one word per slot; fld: two words per slot](img/two-memories.svg)
 
-  b.value   is  fld[2]  = 7
-  b.next    is  fld[3]  = .nil
-  a.value   is  fld[4]  = 5
-  a.next    is  fld[5]  = b's handle
-```
+*Slot `i` is `hdr[i]` and `fld[2i]`, `fld[2i+1]`. Follow the orange arrow: `a.next` in `fld[5]`
+holds `b`'s handle, which leads to slot 1.*
 
-Each of those cells is one number. The two headers and `a.next` have fields packed into them: a
+Each of those cells is one number. `fld[2]`, `fld[3]` and `fld[4]` are not packed: each is the
+value, `7`, `0` (`.nil`) and `5`. The two headers and `a.next` have fields packed into them: a
 kind, a live bit, a slot index, and in each of them a **generation** — which of that slot's lives
 this is, so that a handle kept past a `free` can be told from a handle to whatever is in the slot
-now. All three cells hold the same number, `2^19 + 1`:
+now. All three cells hold the same number, `2^19 + 1`. The figure shows `hdr[1]` and `fld[5]`,
+and `hdr[1]` once more as it would be after `b` is freed:
 
-```
-             63 ─────────── 20      19      18 ─────────── 0
-           ┌────┬────┬────┬────┐  ┌────┐  ┌────┬────┬────┬────┐
-hdr[1] =   │  0 │  0 │ ·· │  0 │  │  1 │  │  0 │ ·· │  0 │  1 │
-hdr[2] =   │  0 │  0 │ ·· │  0 │  │  1 │  │  0 │ ·· │  0 │  1 │
-           └────┴────┴────┴────┘  └────┘  └────┴────┴────┴────┘
-            └──── kind = 0 ────┘   alive   └─ generation = 1 ─┘
+![the bits of a live header, a dead header and a handle](img/word-bits.svg)
 
-           ┌────┬────┬────┬────┐  ┌────┐  ┌────┬────┬────┬────┐
-fld[5] =   │  0 │  0 │ ·· │  0 │  │  1 │  │  0 │ ·· │  0 │  1 │
-           └────┴────┴────┴────┘  └────┘  └────┴────┴────┴────┘
-            └───── slot index = 1 ─────┘   └─ generation = 1 ─┘
-
-fld[2] =  7        fld[3] =  0        fld[4] =  5      -- no packing: the cell is the value
-```
+*Look at the yellow column: bits 0-18 are the generation in all three words.*
 
 **The same sixty-four bits, read two ways.** The generation is in bits 0-18 of both, which is what
 this layout is for: one formula, `h % 2^19`, reads it out of either (`genOfH`, `genOf`). Above that
@@ -133,15 +118,14 @@ structure OwnStore K where
 `par` is addressed by the slot number, as `hdr` is. Take the two cells from above with `next`
 owning — `a` in slot 2 holding `b` in slot 1 — and the link runs both ways:
 
-```
-   fld[5] ────────→ b          a.next holds b     (the same packed handle as before)
-     ▲
-     └───────────── par[1]     b is owned by a.next
-```
+![par has one word per slot; par[1] = 161 points back at the field fld[5]](img/back-pointer.svg)
+
+*Follow the purple arrow: `par[1]` leads back to the cell `fld[5]`, the field `a.next`, and not
+to `a`'s slot as a whole.*
 
 `fld[5]` does not change: an owning field holds the handle a weak one would, which is why the
-drawing above needs no redrawing. The new cell is `par[1]`, and it names **the field**, not the
-owning object:
+two memories in the first figure need no redrawing. The new cell is `par[1]`, and it names
+**the field**, not the owning object:
 
 ```
    par[1] = the owning field's address in `fld`, times 32, plus the owner's class

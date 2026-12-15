@@ -203,6 +203,11 @@ width: kinds of one class share a table, and the widths are 1, 2, 3, 4, 6, 8, 12
 3 on at most half again as wide as the one before, so a slot is less than half again as wide as the kind's
 fields and a kind pays for its own fields rather than for the widest kind's.
 
+![one table per size class; a table has a header and a field memory](img/store-map.svg)
+
+*`Graph`'s two kinds: `node` (2 words) is in class 1, `edge` (3 words) in class 2. In the
+table, follow the dashed lines: header word `i` goes with the three field words of slot `i`.*
+
 `Schema` also asks for a number per kind, written into every object's header, and the proof that
 distinct kinds get distinct numbers — without it a `Ptr k` could be alive on an object of another
 kind and its fields read with the wrong codecs. The schema proves that every field's words fit the
@@ -434,6 +439,11 @@ no message. What `slot_schema` reports when a law cannot be declared is in the
 so every pointer to the slot's earlier objects compares unequal and reads as dead. The kind in the
 header makes a pointer of one kind dead on a slot holding another.
 
+![slot 3 allocated at generation 1, freed, allocated again at generation 2](img/slot-life.svg)
+
+*Look at the yellow box in step 3: the reuse counted the generation up to 2, so `h`, made at
+generation 1, no longer matches `hdr[3]` and reads as dead.*
+
 A slot whose generation has reached `maxGen = 2^19 - 1` is retired when freed: it leaves the free
 list and is never reused, which is what makes a freed pointer dead forever with no bound on the
 number of operations. A retired slot keeps its memory; a program that allocates and frees in a
@@ -480,6 +490,11 @@ through `allocBatchW_eq_allocSeq`, and `push2<Field>.eq_push_twice` ties the fus
 single pushes; [the laws](#the-laws-of-the-generated-constructors) list all three. When the
 mapping in the macro was reversed on purpose, each of the three failed to prove, with the
 "could not prove" error [the README](README.md#when-slot_schema-cannot-declare-a-law) describes.
+
+![a swapped writer passes WritesFields and fails new.eq_alloc](img/constructor-law.svg)
+
+*On the left, the writer and the `WritesFields` proof come from one swapped list, so they agree.
+On the right, `new.eq_alloc` builds its `init` from the declared field order, and the swap fails.*
 
 What is still lost: `push<Field>`, `newInto<Field>` and `newOwning<Field>` are built from the same
 kind of writer and have only their `WritesFields` proof, with no equation that fixes the mapping.
@@ -619,10 +634,10 @@ The theorems around that equation:
 with two pushes by what reads back, and `owngendiff` runs a double push on a live node against the
 ownership model's push run twice.
 
-<!-- FIGURE: a node's list before and after push2FirstEdge: the old head, then the first and the
-second new edge stacked on it; highlight that the node's field is written once (with the second
-edge) and that the first edge never sits in the field. Beside it, two pushFirstEdge calls with the
-field written twice. -->
+![two pushes write a.firstEdge twice; push2 writes it once](img/push2-first-edge.svg)
+
+*Look at the outlined field `a.firstEdge`: two pushes write it twice, the second time over `e1`.
+`push2FirstEdge` writes it once, with `e2`. The list at the end is the same.*
 
 ### What the operations do
 
