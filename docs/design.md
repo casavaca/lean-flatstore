@@ -190,65 +190,8 @@ fields, and so in each object `newBatch` makes
 ([`slotmap/design.md`](slotmap/design.md#writing-a-schema) says which kinds). Its proof of `h`
 uses `pushField_eq` and `size_pushField`.
 
-A field holds a typed value, such as a `UInt32` or a `Bool`, and a memory holds `Nat`s.
-[Codecs](#codecs) say how one becomes the other.
-
-## Codecs
-
-A field holds a typed value, such as a `UInt32`, or a `Pair` of two `UInt64`s. Its codec fixes
-how many words the value takes, `n`, and how the value becomes those words. `Codec α n` in
-`FlatStore/Codec.lean` has three fields. `encW` gives the `n` words of an `α`. `decW` reads an
-`α` back from `n` words. `decW_encW` proves `decW (encW a) = a`.
-
-![A UInt32 to one word and back, a Pair to two words and back; Nat has no codec](img/codec-trip.svg)
-
-The round trip makes a codec lossless. A type with more than `2^(64 n)` values has no codec of `n`
-words, and `Nat` has no codec of any width. `slot_schema` rejects a field whose type has no codec,
-and its message names the field and the type. What is lost: a string or a list has no codec
-either. The message suggests storing such a value as objects with pointer fields, or in a table
-beside the store.
-
-The library has codecs of one word for `UInt8`, `UInt16`, `UInt32`, `UInt64` and `Bool`. A user
-writes any other, such as this one of two words:
-
-```lean
--- Test/Shapes.lean, abridged
-structure Pair where
-  lo : UInt64
-  hi : UInt64
-
-instance : Codec Pair 2 where
-  encW p i := if i.val = 0 then p.lo else p.hi
-  decW ws := ⟨ws 0, ws 1⟩
-  decW_encW p := by cases p; rfl
-```
-
-`n` is part of the instance, so the width is a literal where the schema is written. A field of one
-word is written with one `writeU64` and read with one `readU64`, with no loop.
-
-A schema does not ask for a `Codec`. It asks for a `FieldCodec`, in `FlatStore/Schema/Class.lean`.
-A `FieldCodec` sees a field's words two ways. `encN` and `decN` see them as `Nat`s, the words the
-memory holds. `encW` and `decW` see them as `UInt64`s, the words the code reads and writes. A
-third field, `wide`, says whether a `Nat` word can reach `2^64`:
-
-![A user's Codec and the pointer types pass the private FieldCodec.mk](img/field-codec.svg)
-
-The constructor `FieldCodec.mk` is private, so every `FieldCodec` is made by the library. From a
-user's `Codec` it makes one with `wide = false`, whose `Nat` words are the `UInt64` words. For
-`Ptr k` and `Ptr? k` it makes one with `wide = true`. A pointer's `raw` is a `Nat` with no bound,
-so no `UInt64` holds every pointer, and the one word of a pointer field is that `Nat`. A user
-supplies words and a round trip. The proofs that the two views agree are the library's.
-
-<details><summary>Why a field that is not wide can be read as a machine word</summary>
-
-`decN_mod` says that `decN` of a codec that is not `wide` looks only at each word mod `2^64`.
-With `decW_eq`, this makes `decW` of the `readU64` words equal `decN` of the `read` words
-(`readFU_eq` in `MemPrim/Store.lean`). It holds for every memory, with no bound on what the memory
-holds. So the laws are about `Nat` words, and the compiled code reads `UInt64`s. For a write,
-`encW_eq` says the `UInt64` word is the `Nat` word below `2^64`, and `encN_lt` says a codec that
-is not `wide` stays below.
-
-</details>
+A memory holds `Nat`s. How a typed field, such as a `UInt32`, becomes words is the slot map's
+business: [codecs](slotmap/design.md#codecs).
 
 ## Testing
 

@@ -2,7 +2,7 @@
 
 The first structure is a **slot map**: the store hands out a key when an object is allocated, and
 the key leads directly to the object's slot, with no hashing. This is Rust's `slotmap` with the
-laws proved. The memory under it, codecs and testing are in [`../design.md`](../design.md);
+laws proved. The memory under it and testing are in [`../design.md`](../design.md);
 [`walkthrough.md`](walkthrough.md) follows one object through the layout below with real numbers.
 
 ## Writing a schema
@@ -225,6 +225,32 @@ table, follow the dashed lines: header word `i` goes with the three field words 
 distinct kinds get distinct numbers — without it a `Ptr k` could be alive on an object of another
 kind and its fields read with the wrong codecs. The schema proves that every field's words fit the
 slot (`index_fit`) and that two fields of a kind do not overlap (`index_disj`).
+
+## Codecs
+
+A field holds a typed value, and the memory holds words. A field's **codec** turns the value into
+a fixed number of words, `n`, and back. `Codec α n` (`FlatStore/Codec.lean`) is the two functions,
+`encW` and `decW`, and a proof that `decW (encW a) = a`, so nothing is lost:
+
+![A UInt32 to one word and back, a Pair to two words and back; Nat has no codec](../img/codec-trip.svg)
+
+The library has one-word codecs for `UInt8`, `UInt16`, `UInt32`, `UInt64` and `Bool`; a user can
+write others, such as the two-word `Pair` in `Test/Shapes.lean`. A type no fixed number of words
+can hold, such as `Nat` or `String`, has none, and `slot_schema` rejects the field, naming the type.
+
+<details><summary>What a schema actually asks for: <code>FieldCodec</code></summary>
+
+A schema asks for a `FieldCodec` (`FlatStore/Schema/Class.lean`), which only the library can make:
+
+![A user's Codec and the pointer types pass the private FieldCodec.mk](../img/field-codec.svg)
+
+From a user's `Codec` it makes one whose words are machine words, read with `readU64`; for
+`Ptr k` and `Ptr? k` it makes one whose single word is the pointer's unbounded `Nat`
+(`wide = true`). `decN_mod` and `decW_eq` make a machine-word read equal to the `Nat` read for
+every memory (`readFU_eq`), so the laws are about `Nat` words while the compiled code reads
+`UInt64`s.
+
+</details>
 
 ## Pointers
 

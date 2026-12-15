@@ -75,7 +75,7 @@ lake build
 
 ## Documentation
 
-- [`docs/design.md`](docs/design.md) — the memory and what is trusted, codecs, testing, the layout of the source
+- [`docs/design.md`](docs/design.md) — the memory and what is trusted, testing, the layout of the source
 - [`docs/slotmap/README.md`](docs/slotmap/README.md) — the slot map: an example, ownership, and its performance
 - [`docs/slotmap/design.md`](docs/slotmap/design.md) — schemas, handles, operations, theorems, ownership, limits
 - [`docs/slotmap/walkthrough.md`](docs/slotmap/walkthrough.md) — how it works, walked through with real numbers: the two memories, what a header cell holds and why, where the data is, what a stale handle compares against
