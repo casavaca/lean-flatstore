@@ -12,6 +12,52 @@ from svglib import *
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def slot_map():
+    f = Fig(700, 330)
+    f.text(20, 30, "A pointer leads straight to its slot; a stale pointer reads as dead", 16,
+           "start", "bold")
+    x0, sw, gy, gh, by, bh = 150, 130, 70, 24, 94, 46
+    f.text(20, gy + 17, "generation", 13, "start", fill=GEN[0])
+    f.text(20, by + 28, "object", 13, "start", fill=FLD[0])
+    slots = [("retired", None, ""), ("c", "2", "value 9"), ("a", "1", "value 5"),
+             ("never used", None, "")]
+    for i, (name, gen, val) in enumerate(slots):
+        x = x0 + i * sw
+        f.text(x + sw / 2, gy - 10, f"slot {i}", 13, fill=MUTED if gen is None else INK,
+               weight="normal" if gen is None else "bold")
+        if gen is None:
+            f.rect(x, gy, sw, gh + bh, col=GREY, sw=1.2, rx=0, dash="4,3" if i == 3 else None)
+            f.text(x + sw / 2, gy + 40, name, 13, fill=MUTED)
+            continue
+        f.rect(x, gy, sw, gh, col=GEN, sw=1.3, rx=0)
+        f.text(x + sw / 2, gy + 17, f"gen {gen}", 13, weight="bold")
+        f.rect(x, by, sw, bh, col=FLD, sw=1.3, rx=0)
+        f.text(x + sw / 2, by + 20, name, 15, weight="bold", mono=True)
+        f.text(x + sw / 2, by + 38, val, 12, fill=MUTED)
+    # the pointers
+    py, ph, pw = 210, 46, 132
+    f.text(20, py + 28, "pointers", 13, "start", fill=PTR[0])
+    ptrs = [("b", 1, 1, 222, False), ("c", 1, 2, 392, True), ("a", 2, 1, 548, True)]
+    for name, slot, gen, cx, ok in ptrs:
+        f.rect(cx - pw / 2, py, pw, ph, col=PTR if ok else BAD, sw=1.5, rx=4)
+        f.text(cx, py + 20, name, 15, weight="bold", mono=True,
+               fill=PTR[0] if ok else BAD[0])
+        f.text(cx, py + 38, f"slot {slot}, gen {gen}", 12)
+        tx = x0 + slot * sw + sw / 2 + (-28 if not ok else (0 if name == "a" else 14))
+        f.line(cx, py - 2, tx, by + bh + 4, PTR[0] if ok else BAD[0], 2,
+               dash=None if ok else "6,4", arrow=True)
+        if ok:
+            f.text(cx, py + ph + 20, "alive", 13, weight="bold", fill=OK)
+    f.text(222, py + ph + 20, "gen 1 ≠ gen 2: dead", 13, weight="bold", fill=BAD[0])
+    f.text(222, py + ph + 38, "reads 0, writes nothing", 12, fill=BAD[0])
+    f.text(20, 322, "b was made in slot 1 and freed; c took slot 1, and the slot's generation "
+           "went up to 2.", 12, "start", fill=MUTED)
+    return f.svg("A pointer leads straight to its slot",
+                 "Three pointers into one table: a and c lead to the slots they name and match "
+                 "the slot's generation, so they are alive; b names slot 1 at generation 1, but "
+                 "slot 1 is at generation 2 since c took it, so b reads as dead")
+
+
 def store_map():
     f = Fig(700, 340)
     f.text(20, 30, "A store: one table per size class", 16, "start", "bold")
@@ -109,18 +155,18 @@ def two_memories():
     for s, name in enumerate(["slot 0", "slot 1: b", "slot 2: a"]):
         f.text(fx + 2 * s * cw + cw, fy + 80, name, 14, weight="bold",
                fill=MUTED if s == 0 else INK)
-    # a.next holds b's handle: it leads to slot 1
+    # a.next holds b's pointer: it leads to slot 1
     x5 = fx + 5 * cw + cw / 2
     f.path(f"M {x5} {fy + 52} L {x5} {fy + 118} L {fx + 3 * cw} {fy + 118} L {fx + 3 * cw} {fy + 88}",
            PTR[0], 2)
-    f.text(fx + 4 * cw, fy + 140, "b's handle: slot 1, generation 1", 13, fill=PTR[0])
+    f.text(fx + 4 * cw, fy + 140, "b's pointer: slot 1, generation 1", 13, fill=PTR[0])
     # address formulas
     f.text(fx + 6 * cw + 14, hy + 23, "hdr[slot]", 13, "start", mono=True)
     f.text(fx + 6 * cw + 14, fy + 22, "fld[slot × 2", 13, "start", mono=True)
     f.text(fx + 6 * cw + 14, fy + 40, "    + index]", 13, "start", mono=True)
     return f.svg("Two memories: hdr and fld",
                  "Two memories: hdr holds one header word per slot, fld holds two field words per "
-                 "slot; a.next in fld[5] holds a handle to slot 1, where b is")
+                 "slot; a.next in fld[5] holds a pointer to slot 1, where b is")
 
 
 def word_bits():
@@ -869,6 +915,7 @@ def field_codec():
 FIGS = {
     "codec-trip": (codec_trip, "img/codec-trip.svg"),
     "field-codec": (field_codec, "img/field-codec.svg"),
+    "slot-map": (slot_map, "slotmap/img/slot-map.svg"),
     "store-map": (store_map, "slotmap/img/store-map.svg"),
     "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
     "word-bits": (word_bits, "slotmap/img/word-bits.svg"),

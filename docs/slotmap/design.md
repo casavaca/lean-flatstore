@@ -1,11 +1,52 @@
 # The slot map
 
-The first structure is a **slot map**: the store hands out a key when an object is allocated, and
-the key leads directly to the object's slot, with no hashing. This is Rust's `slotmap` with the
-laws proved. The memory under it and testing are in [`../design.md`](../design.md);
-[`walkthrough.md`](walkthrough.md) follows one object through the layout below with real numbers.
+A slot map is a store of objects in which a pointer leads straight to its object, and a pointer
+to a freed object reads as dead. FlatStore's slot map is Rust's `slotmap` with the laws proved. It
+keeps its words in `Mem`, the memory of [`../design.md`](../design.md). How to use it is in
+[`README.md`](README.md).
 
-## Writing a schema
+This page, in order:
+
+1. [What a slot map is](#what-a-slot-map-is): objects, pointers, dead pointers.
+2. [How objects are laid out](#how-objects-are-laid-out): a schema, size classes, one table of two
+   memories per class, codecs.
+3. [Pointers](#pointers) and the header word: how a pointer is packed, the generation, the free
+   list, retired slots.
+4. [Operations](#operations): what each one does, what `slot_schema` generates, how `alloc`
+   writes an object.
+5. [Laws](#laws), including the laws of the generated constructors.
+6. [Ownership](#ownership): a third memory, the two rules, the operations, `own_tactic`.
+7. [Limits](#limits).
+
+## What a slot map is
+
+A slot map holds objects. Each object has a **kind**, such as `node` or `edge`, and the kind fixes
+its fields. Each object sits in a **slot**. Making an object returns a **pointer** to it, of type
+`Ptr k` for an object of kind `k`. (The README calls a pointer a handle.)
+
+![Three pointers into one table: a and c are alive, b is stale and reads as dead](img/slot-map.svg)
+
+*Follow the red arrow: `b` names slot 1 at generation 1, but slot 1 is at generation 2 since `c`
+took it, so `b` is dead.*
+
+A pointer is two numbers: a slot and a generation. The slot leads straight to the object, with no
+hashing and no search. Each slot counts its **generation**: every time the slot is taken, the
+count goes up. A pointer is **alive** while its slot holds an object of its kind at its
+generation. Freeing an object makes its pointers dead at once. Reusing the slot counts the
+generation up, so they stay dead, though the slot holds an object again.
+
+A dead pointer is not an error. Reading a field through it gives the field's default (`0` for a
+number), and writing through it changes nothing. [Pointers](#pointers) says how the two numbers fit
+in one word.
+
+The store is a value. Each operation takes a store and returns the changed one, as `Std.HashMap`
+does, and at run time the store is changed in place
+([a memory is a value](../design.md#a-memory-is-a-value)).
+
+## How objects are laid out
+
+A **schema** lists the kinds and, for each kind, its fields and their types. `slot_schema` turns
+a schema into a store. The example on this page is a graph:
 
 ```lean
 slot_schema Graph where
@@ -18,19 +59,159 @@ slot_schema Graph where
     next : Ptr? edge
 ```
 
-A schema is a name of your own and, under it, a block per kind with a line per field. A field's
-type is either a type with a `Codec` (`UInt32`), a pointer to a kind of the same schema written by
-its bare name (`Ptr node`, or `Ptr? node` for one that may be empty), or an own field, below.
+`Ptr node` is a pointer to a `node`, and `Ptr? edge` is a pointer to an `edge` that may be empty.
+From a kind to a word in memory takes three steps: a kind gets a size class, a class gets a table,
+and a table keeps each object in two memories. The figure shows all three:
 
-That gives the kinds as `Graph.Kind`, a field type per kind, the `Schema` instance with every
-proof, a pointer type per kind (`Graph.NodePtr`), and the typed operations with their laws:
+![one table per size class; a table has a header and a field memory](img/store-map.svg)
+
+*`Graph`'s two kinds: `node` (2 words) is in class 1, `edge` (3 words) in class 2. In the
+table, follow the dashed lines: header word `i` goes with the three field words of slot `i`.*
+
+**A kind gets a size class.** A kind's width is the number of words its fields take: 2 for
+`node`, 3 for `edge`. Its **size class** is the narrowest class at least that wide. The class
+widths are 1, 2, 3, 4, 6, 8, 12, 16, …; from class 3 on, each is at most half again as wide as the
+one before. So a slot is less than half again as wide as its kind's fields, and a kind pays for
+its own width, not for the widest kind's.
+
+**A class gets a table.** Kinds of one class share one table: its slots, its slot numbers and its
+free list. A store has 32 tables, one per class.
+
+**A table keeps an object in two memories.** `hdr` holds one **header word** per slot: whether the
+slot is alive, the kind in it and its generation. `fld` holds `slotWidth` words per slot: the
+object's fields. Slot 0 is never handed out (grey in the figure; [the header
+word](#the-header-word) says why). So every word of an object has a fixed address:
+
+```
+the header of slot s    hdr[s]
+field f of slot s       fld[s * slotWidth + index f]
+```
+
+`index f` is the field's first word in the slot. `slot_schema` lays the fields out in the order
+they are written, from word 0, and own fields after the data fields. So `edge`'s `src`, `dst` and
+`next` are at 0, 1 and 2.
+
+### One table, two memories, with real numbers
+
+A schema with one kind of two words:
 
 ```lean
-let a := Graph.node.new Graph.Store.empty 1 .nil
-let e := Graph.edge.new a.store a.ptr a.ptr .nil
-let s := Graph.node.setFirstEdge e.store a.ptr (.of e.ptr)
-Graph.node.label s (Graph.edge.dst s e.ptr)
+slot_schema Chain where
+  cell where
+    value : UInt32      -- index 0
+    next  : Ptr? cell   -- index 1: a pointer to another cell, or `.nil`
 ```
+
+Its table has slots two words wide. Make `b` with the value 7 first, then `a` with the value 5 and
+`a.next` pointing at `b`. Each of the two takes the first slot never used, and slot 0 is never
+handed out, so `b` is slot 1 and `a` is slot 2:
+
+![hdr: one word per slot; fld: two words per slot](img/two-memories.svg)
+
+*Slot `i` is `hdr[i]` and `fld[2i]`, `fld[2i+1]`. Follow the orange arrow: `a.next` in `fld[5]`
+holds `b`'s pointer, which leads to slot 1.*
+
+`fld[2]`, `fld[3]` and `fld[4]` hold the values as they are: `7`, `0` and `5`. `0` is `.nil`, the
+pointer that names no slot. `fld[5]` holds `b`'s pointer, the number `2^19 + 1`: slot 1,
+generation 1. The headers pack a kind, a live bit and a generation; [the header
+word](#the-header-word) unpacks them. All the data is in `fld`, and nothing in `hdr` is data.
+
+<details><summary>Why two memories, and not a header in front of each slot</summary>
+
+The two memories answer different questions. `hdr` answers *is this pointer alive*; `fld` answers
+*what are the object's fields*. With one header word per slot, the headers are dense, and a
+liveness check reads only headers. A header in front of each slot's data would pull a cache line
+of data in with every check. No benchmark isolates this: the measured numbers compare the store
+against other data structures, not against itself laid out differently.
+
+</details>
+
+### What a schema proves
+
+`slot_schema` writes an instance of the class `Schema` (`FlatStore/Schema/Class.lean`). The
+instance is the layout above, together with the proofs that it is sound:
+
+| part | what it is | proved with it |
+|---|---|---|
+| `Field k`, `Ty f` | the fields of kind `k`; the type of field `f` | |
+| `codec f` | how the field's value becomes words ([codecs](#codecs)) | |
+| `index f` | the field's first word in the slot | `index_fit`, `index_disj` |
+| `cls k`, `slotWidth k` | the kind's class, a `Fin 32`; the width of its slots | `slotWidth_cls` |
+| `kindIdx k` | a number per kind, written into every header | `kindIdx_inj` |
+
+`index_fit` says a field's words fit in the slot, and `index_disj` that two fields of a kind do
+not overlap. `slotWidth_cls` says kinds of one class have one width. `kindIdx_inj` says distinct
+kinds get distinct numbers. It is needed because kinds of one class share slots: without it, a
+`Ptr k` could be alive on an object of another kind, and its fields would be read with the wrong
+codecs. `slot_schema` numbers the kinds 0, 1, 2, … in the order they are written.
+
+### Codecs
+
+A field holds a typed value, and the memory holds words. A field's **codec** turns the value into
+a fixed number of words, `n`, and back. `Codec α n` (`FlatStore/Codec.lean`) is the two functions,
+`encW` and `decW`, and a proof that `decW (encW a) = a`, so nothing is lost:
+
+![A UInt32 to one word and back, a Pair to two words and back](../img/codec-trip.svg)
+
+The library has one-word codecs for `UInt8`, `UInt16`, `UInt32`, `UInt64` and `Bool`; a user can
+write others, such as the two-word `Pair` in `Test/Shapes.lean`. A type no fixed number of words
+can hold, such as `Nat` or `String`, has none, and `slot_schema` rejects the field, naming the type.
+
+<details><summary>What a schema actually asks for: <code>FieldCodec</code></summary>
+
+A schema asks for a `FieldCodec` (`FlatStore/Schema/Class.lean`), which only the library can make:
+
+![A user's Codec and the pointer types pass the private FieldCodec.mk](../img/field-codec.svg)
+
+From a user's `Codec` it makes one whose words are machine words, read with `readU64`; for
+`Ptr k` and `Ptr? k` it makes one whose single word is the pointer's unbounded `Nat`
+(`wide = true`). `decN_mod` and `decW_eq` make a machine-word read equal to the `Nat` read for
+every memory (`readFU_eq`), so the laws are about `Nat` words while the compiled code reads
+`UInt64`s.
+
+</details>
+
+## Pointers
+
+`Ptr k` holds one `Nat`: `raw = slot * 2^19 + gen`, the slot number and the slot's generation when
+the object was allocated. In the logic `slot` has no bound; below `2^44` slots `raw < 2^63`, so a
+pointer is an unboxed scalar — no allocation, no reference count.
+
+## The header word
+
+One header word per slot, contiguous:
+
+```
+bits 0-18    the generation, counted up every time the slot is taken
+bit 19       1 while the slot holds an object, 0 while it does not
+bits 20 up   the kind number, or, while the slot is dead, the free list's link: the next free
+             slot, 0 at the end
+```
+
+Slot 0 is retired when a table is made — dead at its last generation, which is the header `free`
+writes to retire a slot — so no slot that can be handed out is numbered 0, and `0` names no slot
+wherever one would go: in a link, in the free list's head, in a back-pointer. It is retired rather
+than left unwritten so that it is an ordinary retired slot: a slot below `next` that is neither
+alive nor on the free list stays one case and not two.
+
+**The top field is unbounded in the logic, and that is what makes every law unconditional.**
+Nothing in the laws says a store holds fewer than so many slots: a link grows as a `Nat` and the
+arithmetic stays exact. At run time a store that had handed out `2^43` slots would push a header
+word to `2^63`, where it stops being a tagged scalar in the array and takes the bignum path, stored as a big number —
+`64 TiB` of headers away.
+
+The generation is in the **same bits as a pointer's**, so one formula, `h % 2^19`, reads it out of
+either, and a dead header is a generation plus a link shifted, with nothing in between. The live
+bit sits above the generation rather than below it, so it is the generation's bound — at most
+`maxGen`, which every operation keeps — that holds the two fields apart.
+
+The free list lives in the dead headers themselves, so freeing and reusing a slot allocates
+nothing. The live bit is never read on its own: `alive` compares the whole word against the one a
+live slot of that kind and generation would hold, which answers all three questions at once.
+
+## What `slot_schema` generates
+
+<!-- Moved here unchanged from the old "Writing a schema"; rewritten with Operations. -->
 
 An operation that makes an object returns the object and the changed store together, as the
 `ptr` and `store` fields of an `Alloced`; `take` returns a `Taken`, whose fields are `taken` and
@@ -130,8 +311,6 @@ the check:
 if h : Graph.node.alive s p then Graph.node.labelU s p h else 0
 ```
 
-A field type with no `Codec` is reported where the schema is written, naming the type.
-
 Own fields are declared in the same place, and the command then generates the `OwnSchema` instance
 and makes the schema's one store the owning one:
 
@@ -207,88 +386,6 @@ One law reads differently in the two stores, and it is the law ownership is abou
 object nothing owns — which is `free`'s own argument here, since in an owning store `free` takes
 the proof. An owned object is freed through its owner, and that is what makes an own field of a
 live object always hold a live object.
-
-## Schema
-
-A `Schema` is a type `K` of kinds, for each kind its fields, and for each field its type, a codec
-and the first word of the slot it takes. Each kind also names a **size class** and that class's slot
-width: kinds of one class share a table, and the widths are 1, 2, 3, 4, 6, 8, 12, 16, …, each from
-3 on at most half again as wide as the one before, so a slot is less than half again as wide as the kind's
-fields and a kind pays for its own fields rather than for the widest kind's.
-
-![one table per size class; a table has a header and a field memory](img/store-map.svg)
-
-*`Graph`'s two kinds: `node` (2 words) is in class 1, `edge` (3 words) in class 2. In the
-table, follow the dashed lines: header word `i` goes with the three field words of slot `i`.*
-
-`Schema` also asks for a number per kind, written into every object's header, and the proof that
-distinct kinds get distinct numbers — without it a `Ptr k` could be alive on an object of another
-kind and its fields read with the wrong codecs. The schema proves that every field's words fit the
-slot (`index_fit`) and that two fields of a kind do not overlap (`index_disj`).
-
-## Codecs
-
-A field holds a typed value, and the memory holds words. A field's **codec** turns the value into
-a fixed number of words, `n`, and back. `Codec α n` (`FlatStore/Codec.lean`) is the two functions,
-`encW` and `decW`, and a proof that `decW (encW a) = a`, so nothing is lost:
-
-![A UInt32 to one word and back, a Pair to two words and back; Nat has no codec](../img/codec-trip.svg)
-
-The library has one-word codecs for `UInt8`, `UInt16`, `UInt32`, `UInt64` and `Bool`; a user can
-write others, such as the two-word `Pair` in `Test/Shapes.lean`. A type no fixed number of words
-can hold, such as `Nat` or `String`, has none, and `slot_schema` rejects the field, naming the type.
-
-<details><summary>What a schema actually asks for: <code>FieldCodec</code></summary>
-
-A schema asks for a `FieldCodec` (`FlatStore/Schema/Class.lean`), which only the library can make:
-
-![A user's Codec and the pointer types pass the private FieldCodec.mk](../img/field-codec.svg)
-
-From a user's `Codec` it makes one whose words are machine words, read with `readU64`; for
-`Ptr k` and `Ptr? k` it makes one whose single word is the pointer's unbounded `Nat`
-(`wide = true`). `decN_mod` and `decW_eq` make a machine-word read equal to the `Nat` read for
-every memory (`readFU_eq`), so the laws are about `Nat` words while the compiled code reads
-`UInt64`s.
-
-</details>
-
-## Pointers
-
-`Ptr k` holds one `Nat`: `raw = slot * 2^19 + gen`, the slot number and the slot's generation when
-the object was allocated. In the logic `slot` has no bound; below `2^44` slots `raw < 2^63`, so a
-pointer is an unboxed scalar — no allocation, no reference count.
-
-## The header word
-
-One header word per slot, contiguous:
-
-```
-bits 0-18    the generation, counted up every time the slot is taken
-bit 19       1 while the slot holds an object, 0 while it does not
-bits 20 up   the kind number, or, while the slot is dead, the free list's link: the next free
-             slot, 0 at the end
-```
-
-Slot 0 is retired when a table is made — dead at its last generation, which is the header `free`
-writes to retire a slot — so no slot that can be handed out is numbered 0, and `0` names no slot
-wherever one would go: in a link, in the free list's head, in a back-pointer. It is retired rather
-than left unwritten so that it is an ordinary retired slot: a slot below `next` that is neither
-alive nor on the free list stays one case and not two.
-
-**The top field is unbounded in the logic, and that is what makes every law unconditional.**
-Nothing in the laws says a store holds fewer than so many slots: a link grows as a `Nat` and the
-arithmetic stays exact. At run time a store that had handed out `2^43` slots would push a header
-word to `2^63`, where it stops being a tagged scalar in the array and takes the bignum path, stored as a big number —
-`64 TiB` of headers away.
-
-The generation is in the **same bits as a pointer's**, so one formula, `h % 2^19`, reads it out of
-either, and a dead header is a generation plus a link shifted, with nothing in between. The live
-bit sits above the generation rather than below it, so it is the generation's bound — at most
-`maxGen`, which every operation keeps — that holds the two fields apart.
-
-The free list lives in the dead headers themselves, so freeing and reusing a slot allocates
-nothing. The live bit is never read on its own: `alive` compares the whole word against the one a
-live slot of that kind and generation would hold, which answers all three questions at once.
 
 ## Operations
 
