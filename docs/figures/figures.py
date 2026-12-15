@@ -749,35 +749,101 @@ def _badge(f, x, y, text, col=INK):
     f.text(x + 4 + 3.6 * len(text), y + 15, text, 12, weight="bold", fill=col)
 
 
-def push2_graph():
-    f = Fig(700, 450)
-    f.text(20, 30, "Two edges pushed onto a's list: e1 first, then e2", 16, "start", "bold")
-    A = ("a", "firstEdge", 36, 80)
-    E = lambda n: (n, "next", 40, 44)
-    X0, G = 150, 26
+def own_push():
+    f = Fig(740, 700)
+    f.text(20, 30, "Stack: a push and a push2, in one pass each", 16, "start", "bold")
+    f.text(20, 52, "Class 1, slots 1 to 4. s4 and s5 both start from s1, the put of the figure "
+           "above.", 12, "start", fill=MUTED)
+    x0, sw = 130, 136
+    hh, fh, ph = 24, 34, 28
+    NIL = ".nil"
+    # each slot: (alive, value, next, par); None = never used
+    U = None
     rows = [
-        (56, "before", [A, E("old")], None),
-        (140, "after 1st push", [A, E("e1"), E("old")], "write 1"),
-        (214, "after 2nd push", [A, E("e2"), E("e1"), E("old")], "write 2"),
-        (334, "after push2", [A, E("e2"), E("e1"), E("old")], "the only write"),
+        ("s1", "put a.next b", None,
+         [(True, "7", NIL, "161", "a.next"), (True, "5", "b", "0", ""), U, U], set(),
+         [[("", "a.next holds b, and par[1] = 161 names a.next. Slots 3 and 4 are unused.")]]),
+        ("s4", "pushNext a 9", "from s1",
+         [(True, "7", NIL, "225", "c.next"), (True, "5", "c", "0", ""),
+          (True, "9", "b", "161", "a.next"), U],
+         {(0, "par"), (1, "next"), (2, "all")},
+         [[("", "The new cell c goes in a.next, and the old head b goes in c.next.")],
+          [("225 = 7 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
+           ("   c.next, field address 7", {"fill": PAR[0]})],
+          [("", "take, newIntoNext and putNext end in this store too,")],
+          [("", "but they write a.next and par[1] twice each.")]]),
+        ("s5", "push2Next a 8 9", "from s1",
+         [(True, "7", NIL, "225", "c.next"), (True, "5", "d", "0", ""),
+          (True, "8", "b", "289", "d.next"), (True, "9", "c", "161", "a.next")],
+         {(0, "par"), (1, "next"), (2, "all"), (3, "all")},
+         [[("", "d holds 9 and goes in a.next; c holds 8 and goes under d; b goes under c.")],
+          [("289 = 9 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
+           ("   d.next, field address 9", {"fill": PAR[0]})],
+          [("", "pushNext a 8, then pushNext a 9, end in this store too,")],
+          [("", "but they write a.next and par[3] twice each.")]]),
     ]
-    f.text(20, 128, "two pushFirstEdge calls", 13, "start", "bold", mono=True)
-    f.text(20, 322, "one push2FirstEdge", 13, "start", "bold", mono=True)
-    for y, lab, objs, badge in rows:
-        f.text(20, y + 25, lab, 13, "start", fill=MUTED)
-        _chain(f, X0, y, objs, "rest", written=badge is not None, gap=G)
-        if badge:
-            _badge(f, X0 + 36 + 40 - 4 - 3.6 * len(badge), y + 44, badge)
-    f.line(20, 108, 680, 108, GREY[0], 1, dash="4,4")
-    f.line(20, 300, 680, 300, GREY[0], 1, dash="4,4")
-    f.text(20, 418, "The list at the end is the same. Two pushes write a.firstEdge twice;", 13,
-           "start")
-    f.text(20, 438, "push2 writes it once, with e2, and e1 never sits in a.firstEdge.", 13,
-           "start")
-    return f.svg("push2FirstEdge against two pushes",
-                 "Two pushFirstEdge calls write a.firstEdge twice, first with e1 and then with "
-                 "e2; push2FirstEdge writes it once, with e2, and e1 never sits in the field. "
-                 "The list at the end is the same")
+    y = 92
+    for name, what, what2, slots, changed, notes in rows:
+        f.text(20, y + 22, name, 15, "start", "bold", mono=True)
+        f.text(20, y + 42, what, 11, "start", mono=True, fill=INK if what2 else MUTED,
+               weight="bold" if what2 else "normal")
+        if what2:
+            f.text(20, y + 58, what2, 11, "start", fill=MUTED)
+        for i, sl in enumerate(slots):
+            x = x0 + sw * i
+            if y == 92:
+                f.text(x + sw / 2, y - 4, f"slot {i + 1}: {'bacd'[i]}", 12, weight="bold")
+            fy, py = y + 4 + hh, y + 4 + hh + fh
+            if sl is None:
+                f.rect(x, y + 4, sw, hh, col=GREY, sw=1.2, rx=0)
+                f.text(x + sw / 2, y + 21, "unused", 11, fill=MUTED)
+                f.rect(x, fy, sw, fh, col=GREY, sw=1.2, rx=0)
+                f.rect(x, py, sw, ph, col=GREY, sw=1.2, rx=0)
+                f.text(x + sw / 2, py + 19, "0", 12, mono=True, fill=MUTED)
+                continue
+            _, val, nxt, pv, pl = sl
+            f.rect(x, y + 4, sw, hh, col=HDR, sw=1.2, rx=0)
+            f.text(x + sw / 2, y + 21, "live 1 · gen 1", 11)
+            f.rect(x, fy, sw / 2, fh, col=FLD, sw=1.2, rx=0)
+            f.text(x + sw / 4, fy + 22, f"value {val}", 12)
+            ptr = nxt != NIL
+            f.rect(x + sw / 2, fy, sw / 2, fh, col=PTR if ptr else FLD, sw=1.2, rx=0)
+            f.rich(x + sw * 3 / 4, fy + 22,
+                   [("next ", {}), (nxt, {"mono": True, "weight": "bold" if ptr else "normal",
+                                          "fill": PTR[0] if ptr else INK})], 12, anchor="middle")
+            f.rect(x, py, sw, ph, col=PAR if pv != "0" else GREY, sw=1.2, rx=0)
+            f.rich(x + sw / 2, py + 19,
+                   [(pv, {"mono": True, "weight": "bold" if pv != "0" else "normal",
+                          "fill": PAR[0] if pv != "0" else MUTED})] +
+                   ([("  (" + pl + ")", {"fill": PAR[0]})] if pl else []), 12, anchor="middle")
+            if (i, "all") in changed:
+                f.rect(x, y + 4, sw, hh + fh + ph, sw=2.8, rx=0, fill="none", stroke=INK)
+            if (i, "next") in changed:
+                f.rect(x + sw / 2, fy, sw / 2, fh, sw=2.8, rx=0, fill="none", stroke=INK)
+            if (i, "par") in changed:
+                f.rect(x, py, sw, ph, sw=2.8, rx=0, fill="none", stroke=INK)
+        lx = x0 + 4 * sw + 12
+        f.text(lx, y + 21, "hdr", 12, "start", "bold", fill=HDR[0], mono=True)
+        f.text(lx, y + 4 + hh + 22, "fld", 12, "start", "bold", fill=FLD[0], mono=True)
+        f.text(lx, y + 4 + hh + fh + 19, "par", 12, "start", "bold", fill=PAR[0], mono=True)
+        ly = y + 4 + hh + fh + ph + 20
+        for k, line in enumerate(notes):
+            runs = [(b, {"fill": MUTED}) if not isinstance(b, dict) else (a, b) for a, b in line]
+            f.rich(x0, ly + 17 * k, runs, 12)
+        y += 4 + hh + fh + ph + 20 + 17 * len(notes) + 18
+    f.line(20, y - 6, 720, y - 6, GREY[0], 1, dash="4,4")
+    f.text(20, y + 14, "Thick outline: the words a step wrote. Every other word is as it was.", 12, "start", fill=MUTED)
+    f.h = y + 30
+    return f.svg("Stack: a push and a push2, in one pass each",
+                 "Four slots of class 1. s1: b in slot 1 (value 7), a in slot 2 (value 5), "
+                 "a.next holds b, par[1] = 161 names a.next; slots 3 and 4 unused. s4, pushNext "
+                 "a 9 from s1: a new cell c in slot 3 with value 9 and next b; a.next holds c; "
+                 "par[1] = 225 = 7 * 32 + 1 names c.next and par[3] = 161 names a.next. take, "
+                 "newIntoNext and putNext end in the same store but write a.next and par[1] "
+                 "twice each. s5, push2Next a 8 9 from s1: c in slot 3 with value 8 and next b, "
+                 "d in slot 4 with value 9 and next c; a.next holds d; par[1] = 225, par[3] = "
+                 "289 = 9 * 32 + 1 names d.next, par[4] = 161. Two pushNext calls end in the "
+                 "same store but write a.next and par[3] twice each")
 
 
 def push2_stack():
@@ -1299,7 +1365,7 @@ FIGS = {
     "laws": (laws, "slotmap/img/laws.svg"),
     "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
     "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
-    "push2-first-edge": (push2_graph, "slotmap/img/push2-first-edge.svg"),
+    "own-push": (own_push, "slotmap/img/own-push.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
     "free-owned": (free_owned, "slotmap/img/free-owned.svg"),

@@ -905,7 +905,10 @@ The laws are on `OwnMap` (`FlatStore/MemPrim/Own.lean`), grouped by what they sa
   only the new object's words. `child_free_other`, `owned_free_other`: `free` clears the `par`
   words of what the freed object held, and no others. `alive_set`, `alive_put`, `alive_take`,
   `alive_alloc`: none of these makes a live object dead.
-- **`free_dead`**: after `free s p h`, `p` is dead. It takes `free`'s proof that nothing owns `p`.
+- **`free` does what the figure shows.** `free_dead`: after `free s p h`, `p` is dead. It takes
+  `free`'s proof that nothing owns `p`, and it says nothing about other objects. Those are
+  separate laws: `alive_free` says every other object keeps its liveness, and
+  `child_free_other` and `owned_free_other` above say which own and `par` words stay.
 - **The data-field laws of the plain store hold word for word:** `get_set_self`,
   `get_set_other`, `get_set_field`, `get_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`,
   `modify_eq`, `alive_set`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne`, `raw_ne_zero`.
@@ -917,249 +920,218 @@ The laws are on `OwnMap` (`FlatStore/MemPrim/Own.lean`), grouped by what they sa
   `freeAt!_eq_self`, ….
 - **`allocCW_eq_alloc`**: `allocCW` with a writer of exactly `init`'s fields is `alloc` of `init`.
 
-The laws of a push are under [two pushes in one pass](#two-pushes-in-one-pass).
+The laws of a push are under [a push in one pass](#a-push-in-one-pass).
 
 </details>
 
-<!-- Left for the push / own_tactic block: the OwnGraph example the push text below uses, moved
-     here unchanged from the old "## Ownership" (blocks 4 and 5). It could switch to Stack, whose
-     pushNext and push2Next the README already uses. -->
+### A push in one pass
+
+To put a new cell on top of `a`'s list, a caller can write three steps. `takeNext` takes the old
+head out of `a.next`. `newIntoNext` makes the new cell in the emptied field. `putNext` puts the
+old head in the new cell's `next`. Between them, `a.next` is written twice, and so is the old
+head's `par` word.
+
+`slot_schema` makes the three steps one operation, named `push` and the field: `pushNext`. It
+does so for a field that heads a list, that is, when the kind the field holds has exactly one own
+field that holds that same kind. `Stack`'s `next` heads a list. Beside the push comes
+`push2Next`, which pushes two cells. Both calls start from s1 of the figure above:
 
 ```lean
-slot_schema OwnGraph where
-  node where
-    label : UInt32
-    firstEdge : edge?
-  edge where
-    src : Ptr node
-    dst : Ptr node
-    next : edge?
+let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
+let r5 := Stack.cell.push2Next s1 a.ptr 8 9   -- s5, and r5.ptr is d
 ```
 
-A `push` is generated for an own field when the kind the field holds has exactly one own field
-that holds that same kind, which is what makes the field the head of a list: here
-`OwnGraph.node.pushFirstEdge` and `OwnGraph.edge.pushNext`. Beside each `push` comes a `push2`,
-which pushes two objects in one pass: `OwnGraph.node.push2FirstEdge` and `OwnGraph.edge.push2Next`
-([below](#two-pushes-in-one-pass)). The own field itself is a constructor
-of `OwnGraph.NodeOwn`, which is what an operation named on the store takes:
-`s.freeAt a OwnGraph.NodeOwn.firstEdge` frees the head of `a`'s list through `a`.
+![pushNext and push2Next write a.next once each, and each par word once](img/own-push.svg)
 
-Then the unchecked read the ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word
-given that the object is alive, and `OwnGraph.node.alive_firstEdge` says what it holds is alive.
+*Follow `a.next` and `par[1]` from s1 to s4. The push writes each of them once. The three steps
+write `a.next` with `.nil` and then `c`, and `par[1]` with `0` and then `225`.*
 
-The operations in use — a new edge at the head of `a`'s list, with the old head moved under it:
+- **Its one condition is that `a` is alive.** The field need not be empty, as it must be for
+  `newIntoNext`. An old head is what goes under the new cell.
+- **It ends in the store the three steps end in.** `OwnMap.pushOwnW_eq` says so for every schema.
+  So every law of a `take`, an allocation and a `put` carries over to a push.
+- **The new cell's `next` is filled in the allocation's own run of writes.** The three steps take
+  the class's table out of the store a second time for it.
+- **A field that does not head a list gets no push.** A tree node with own fields `left` and
+  `right` of its own kind has two such fields, so neither gets a push. There, the three steps are
+  what to write.
 
-```lean
--- a node owns the head of its edge list, an edge owns the next edge; src and dst stay weak
-def addEdge (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
-    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
-  let t := OwnGraph.node.takeFirstEdge s a               -- the old head: ownership moves out
-  let r := OwnGraph.node.newIntoFirstEdge t.store a a b  -- the new head, owned by `a`
-  match h : t.taken.toOption with
-  | some o => OwnGraph.edge.putNext r.store r.ptr o      -- the old head is the new edge's now
-  | none => r.store
-```
+<details><summary>The push's law, and the laws that follow from it</summary>
 
-Not one condition of the `take`, the `newInto` or the `put` is written down. `a` is alive by the
-caller's proof; the new edge is alive, unowned and has an empty `next` because it was just
-allocated; the old head is alive and unowned because `take` is what took its owner away.
-`own_tactic` moves each of those facts across the operations between where it holds and where it
-is needed. The `match` binds `h`, because the laws about what a `take` hands back are stated over
-`t.taken.toOption = some o`.
+`pushNext` is `OwnMap.pushOwnW n o o'`, called through `pushOwnCW`, which equals it. `n` is the
+object pushed onto. `o` is the own field pushed into, and `o'` is the new object's own field that
+takes the old head. Own fields are values of a type the schema generates. For `Stack`, both are
+`Stack.CellOwn.next`.
 
-Each result is bound whole, with `let r := …`, and read through its field names. The fields are
-what makes that writing read: `r.store` and `r.ptr` rather than `r.2` and `r.1`.
+`OwnMap.pushRefW` is the push written with operations that already have laws: an allocation, a
+`take` of `o`, a `put` of the old head into `o'` when there is one, and a `put` of the new object
+into `o`. `OwnMap.pushOwnW_eq` says `pushOwnW = pushRefW`. In `pushRefW` the allocation comes
+first, where the three steps put the `take` first. With the allocation first, the writes after it
+sort and collapse into the ones `pushOwnW` makes. Three laws of `Mem` do that:
 
-Those three calls are also one generated operation:
+- `Mem.write_write_self`: a second write to an address replaces the first.
+- `Mem.write_comm`: writes to different addresses commute.
+- `Mem.write_eq_self`: writing what an address already reads changes nothing.
 
-```lean
-def addEdge1 (s : OwnGraph.Store) (a b : OwnGraph.NodePtr)
-    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
-  (OwnGraph.node.pushFirstEdge s a a b).store
-```
+Each is a line, because a memory is a quotient by what it reads. One more step is `allocW_post` in
+`Spec.lean`: a write added to the end of an allocation's run of writes is that write made after
+the allocation. `Test/Macro.lean` runs a push and the three steps on a ring, and compares the two
+stores field by field.
 
-`pushFirstEdge` is `OwnMap.pushOwnW n o o'`, where `o` is the field pushed into and `o'` the own
-field of the new object that takes what `o` held (the macro calls it through `pushOwnCW`, which
-equals it; see the invariant below). Its one condition is that `n` is alive; the
-field need not be empty. At run time it is one pass: it reads the old head, allocates the new
-object with a run of writes that ends by putting the old head in `o'` (`OwnStore.allocLinkW`),
-points the old head's back-pointer at `o'` if there was an old head, and `put`s the new object in
-`o`. The three calls each take a table or a back-pointer memory out of its vector and put it
-back, and between them write `n`'s own word twice and the old head's back-pointer twice.
+The laws of a push are all in `own_facts`:
 
-What is proved about it is one equation and what follows from it. `OwnMap.pushRefW` is the push
-written out of the operations that already have laws — an allocation, a `take` of `o`, a `put` of
-the old head into `o'` when there is one, and a `put` of the new object into `o` — and
-`OwnMap.pushOwnW_eq` says `pushOwnW = pushRefW`. The allocation comes first in `pushRefW`, where a
-user writing the three calls would put the `take` first; with the allocation first, the writes
-that follow it sort and collapse in place into the ones `pushOwnW` makes, by
-`Mem.write_write_self` (a second write to an address replaces the first), `Mem.write_comm` (writes
-to different addresses commute) and `Mem.write_eq_self` (writing what an address already reads
-changes nothing), each a line because a memory is a quotient by what it reads, and by
-`allocW_post` in `Spec.lean`, which says a write added to the end of an allocation's run of writes
-is that write made after the allocation. `Test/Macro.lean` reads the equation at this schema and
-runs the one operation against the three calls on a ring, word for word.
+- `alive_pushOwnW_self`, `owned_pushOwnW_self`, `child_pushOwnW`, `child_pushOwnW_link`: what a
+  push hands back is alive and owned, the field pushed into holds it, and its own field holds
+  what that field held before.
+- `alive_pushOwnW`, `child_pushOwnW_other`: a push leaves every live object alive, and changes no
+  other own field.
+- `owned_pushOwnW`: a push changes who has an owner only for the new object. The old head is left
+  out of that law: it keeps an owner, but a different one.
+- `distinct_pushOwnW`, `distinct_pushOwnW'`: the new object is no object that was alive.
 
-This is `Test/Macro.lean`. A schema written out by hand reaches the same store through the
-generic names — `OwnMap OKind`, `u.take a ONodeO.firstEdge`, `u.allocInto`,
-`u.put r.ptr OEdgeO.next o` — with the kinds, the field types and the own-field types declared by
-hand; `Test/OwnGraph.lean` is this function written that way, against the same `OwnMap`.
-
-Taking the result apart costs the proofs. A pattern that binds the store to a name of its own —
-`let ⟨old, u1⟩ := u.take a o`, or the same in a `match` — leaves nothing in the context saying
-what `u1` is, and the tactic has nothing to work from: the conditions of the next operation then
-have to be passed by hand or tested by a `?` or `!` form. That is the writing `ownRingLabel!` in
-`Test/Macro.lean` uses, next to `ownRingLabel`, which reads the fields and writes no proof.
+</details>
 
 ### Two pushes in one pass
 
-Two edges pushed onto one list in a row are one generated operation too:
+`push2Next s p value value2` pushes a cell holding `value` onto `p`'s list, and then a cell
+holding `value2` on top of it. Row s5 of the figure is `push2Next s1 a.ptr 8 9`. `d`, holding 9,
+is in `a.next`. `c`, holding 8, is under `d`, and `b` is under `c`. The result's `.ptr` is the
+second cell, `d`, the list's new head. The one condition is that `p` is alive, as for `pushNext`.
+
+**It writes less than two pushes.** `pushNext a 8` and then `pushNext a 9` end in s5 too. They
+write `a.next` twice, with `c` and then `d`. They write `par[3]` twice, with 161 and then 289.
+`push2Next` writes each of those words once, so `c` is never in `a.next`. Two pushes make two
+passes over the `par` memory, and `push2Next` makes one.
+
+**It equals two pushes.** The generated law, as `#check @` shows it (one long line broken):
 
 ```lean
-def addTwoEdges (s : OwnGraph.Store) (a b c : OwnGraph.NodePtr)
-    (ha : OwnGraph.node.alive s a := by own_tactic) : OwnGraph.Store :=
-  (OwnGraph.node.push2FirstEdge s a (src := a) (dst := b) (src2 := a) (dst2 := c)).store
+Stack.cell.push2Next.eq_push_twice : ∀ (s : Stack.Store) (p : Stack.CellPtr)
+  (a1 b1 : UInt32) (h : Stack.cell.alive s p = true),
+  Stack.cell.push2Next s p a1 b1 h =
+    let r := Stack.cell.pushNext s p a1 h;
+    Stack.cell.pushNext r.store p b1 ⋯
 ```
 
-`push2FirstEdge s a` takes the edge's data fields twice, as two groups. The first edge pushed gets
-the first group and the second edge gets the second. Afterwards the second edge is the head of
-`a`'s list, the first edge is under it, and the old head is under that. The result's `.ptr` is the
-second edge. Its one condition is that `a` is alive, as for `pushFirstEdge`.
+The two sides are equal as a whole result: the same handle and the same store. The law is also
+declared as `Stack.cell.push2Next_eq`, unless that name is taken
+([the laws of the generated constructors](#the-laws-of-the-generated-constructors)).
 
-The first group's arguments are named after the fields. The second group's are named after the
-field with `2` after it (`src2`). Where that name is already a field's name, or one of the fixed
-parameters `s`, `p`, `hp`, the field's name gets `_2` instead (`x_2` for a kind with fields `x`
-and `x2`), and then `_2_1`, `_2_2`, … until the name is free. A value is matched to its field by
-its position in the group, never by its name.
+**The second group's arguments are named after the fields, with `2` after them**: `value2`. So
+`push2Next s1 a.ptr (value := 8) (value2 := 9)` names both. Where that name is taken, by a field
+or by the fixed parameters `s`, `p` and `hp`, the field's name gets `_2` instead (`x_2` for a kind
+with fields `x` and `x2`). If that is taken too, `_2_1`, `_2_2`, … follow, until a name is free.
+A value goes to its field by its position in the group, never by its name.
 
-`push2FirstEdge` is `OwnMap.pushOwn2CW`. Against two `pushFirstEdge` calls, it writes less:
+<details><summary>How the equation is proved, and the theorems around it</summary>
 
-| | two `pushFirstEdge` calls | `push2FirstEdge` |
-|---|---|---|
-| writes of `a`'s own word | two: the first edge, then the second | one: the second edge |
-| passes over the back-pointer memory | two | one |
+`push2Next` is `OwnMap.pushOwn2CW`. `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` says it equals the
+two pushes, for every store in which `p` is alive. Its proof is in `OwnPush2.lean`. The step it
+needs beyond `Own.lean` is that an allocation commutes with a write to a live object's own word
+(`setOwnW_allocW_comm`). The fused push allocates the second cell before the writes the first
+push would make. The two pushes allocate it after them.
 
-The one pass writes the same back-pointers the two passes write: the old head's, if there is an
-old head, and the first edge's. The first edge is never written into `a`'s field and never read
-back out of it.
-
-What is proved is one equation. `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` says the fused push
-equals the two pushes, the second on the store the first returns, as a whole `Alloced`: the same
-handle and the same store, for every store in which `a` is alive. Its proof is in `OwnPush2.lean`.
-The step `Own.lean` does not have is that an allocation commutes with a write to a live object's
-own word (`setOwnW_allocW_comm`). The fused push allocates the second edge before the writes the
-first push would make, and the two pushes allocate it after them.
-
-The theorems around that equation:
-
-- `pushOwnCW_twice_eq` is the store half, with the two pushes on the left. The equation above is
-  proved from it. A `store_opt` rule that fuses two pushes in compiled code is proved from it as
-  well (`ownGenPushD2_eq` in `Bench/Workload.lean`).
+- `pushOwnCW_twice_eq` is the store half, with the two pushes on the left. The equation is proved
+  from it. So is a `store_opt` rule that fuses two pushes in compiled code (`ownGenPushD2_eq` in
+  `Bench/Workload.lean`).
 - `pushOwn2CW_ptr` and `pushOwn2CW_store` state the equation with two `pushOwnW`s, and are in
-  `own_facts` at high priority. So `own_tactic` reads a fused push as the two pushes it is, every
-  law of a push applies to it, and a third push after it needs no proof written.
-- The macro proves `OwnGraph.node.push2FirstEdge.eq_push_twice` from the equation, for each list
-  head ([Laws](#the-laws-of-the-generated-constructors)).
+  `own_facts` at high priority. So `own_tactic` reads a fused push as the two pushes it equals.
+  Every law of a push applies to it, and a third push after it needs no proof written.
+- The macro proves each `eq_push_twice` from the equation.
 
-`Test/Push2Laws.lean` checks the generated laws, `Test/Push2Relations.lean` compares a fused push
-with two pushes by what reads back, and `owngendiff` runs a double push on a live node against the
+`Test/Push2Laws.lean` checks the generated laws. `Test/Push2Relations.lean` compares a fused push
+with two pushes by what reads back. `owngendiff` runs a double push on a live node against the
 ownership model's push run twice.
 
-![two pushes write a.firstEdge twice; push2 writes it once](img/push2-first-edge.svg)
-
-*Look at the outlined field `a.firstEdge`: two pushes write it twice, the second time over `e1`.
-`push2FirstEdge` writes it once, with `e2`. The list at the end is the same.*
-
-<!-- Moved here from "The laws of the generated constructors" (block 5); placed with
-     Ownership. The OwnGraph new.eq_alloc law it held is now Stack's, under "### The
-     operations". -->
-
-The generated push law of the owning `OwnGraph` schema, as `#check @` shows it:
-
-```lean
-OwnGraph.node.push2FirstEdge.eq_push_twice : ∀ (s : OwnGraph.Store) (p : OwnGraph.NodePtr)
-  (a1 a2 b1 b2 : Ptr OwnGraph.Kind.node) (h : OwnGraph.node.alive s p = true),
-  OwnGraph.node.push2FirstEdge s p a1 a2 b1 b2 h =
-    let r := OwnGraph.node.pushFirstEdge s p a1 a2 h;
-    OwnGraph.node.pushFirstEdge r.store p b1 b2 ⋯
-```
-
-<!-- Left in place from the old "### What the operations do" for the push / own_tactic block:
-     its non-push part is now "### The operations" above. What is left is the guarded
-     addresses (childA and the push) and the laws of a push. -->
-
-The addresses of an own word and of a back-pointer are computed in a machine word under the guard
-the plain store's field addresses have, with the `Nat` formula as the fallback and a theorem per
-address that the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `writeParG_eq`). Two
-reads stay on the `Nat` path, through `ownWN`, and for one reason: the guard is a branch, and a
-branch before a table is taken out moves where the compiler can reuse that table's cell. One is
-the unchecked read a walk makes, `childA`: with the guard there the benchmark's `bump` and `sum`
-together executed 92.5·10⁶ instructions more at n = 10⁶. The other is the read of the old head at
-the start of a push: with the guard there every push allocated a table, and without it a push
-onto an empty list allocates nothing. For the same reason the push writes the old head's
-back-pointer as one `modifyPar` with the test for an empty list inside the function it is handed
-(`modifyPar_ite_setPar`), and not as a test with a store built in each arm.
-
-| law | what it says (ownership) |
-|---|---|
-| `pushOwnW_eq` | a push is an allocation, a `take` and a `put` or two: `pushOwnW = pushRefW` |
-| `pushOwn2CW_eq_pushOwnCW_pushOwnCW` | a fused push is two pushes, handle and store |
-| `pushOwn2CW_ptr`, `pushOwn2CW_store` | the same, as two `pushOwnW`s, for `own_tactic` |
-| `pushOwnCW_twice_eq` | the store half, two pushes on the left, for `store_opt` |
-| `alive_pushOwnW_self`, `owned_pushOwnW_self`, `child_pushOwnW`, `child_pushOwnW_link` | what a push hands back is alive and owned, the field pushed into holds it, and its own field holds what that field held before |
-| `alive_pushOwnW`, `child_pushOwnW_other`, `owned_pushOwnW`, `distinct_pushOwnW`, `distinct_pushOwnW'` | a push leaves every live object alive, changes no other own field, changes who has an owner only for the new object — the old head is left out of that law, since it keeps an owner but a different one — and allocates an object that was not alive |
+</details>
 
 ### Reading without a check, and `own_tactic`
 
-A handle is a handle; what makes a read unchecked is a proof that the object is alive, and the
-proof is an `autoParam`. `getA` reads a data field through one, `childA` walks an own field, and
-`alive_childA` gives the next step's proof, so a walk down an owned chain writes nothing:
+A checked read tests the object's header on every access. Down an own field, the rules make that
+test unnecessary: if `p` is alive, `p.next` is empty or holds a live cell. So a read that skips
+the test takes a proof that its object is alive instead:
+
+- `Stack.cell.valueU s p h` reads a data field (`OwnMap.getA`). Every data field has a `U` form.
+- `Stack.cell.nextU s p h` reads an own field (`OwnMap.childA`).
+- `Stack.cell.alive_next` (`OwnMap.alive_childA`) gives the next step's proof: if `p` is alive and
+  `p.next` is not empty, the cell it holds is alive.
+
+The proof is an `autoParam` filled by `own_tactic`, so a walk down a list writes no proof:
 
 ```lean
-def sumEdges (s : OwnGraph.Store) (fuel : Nat) (acc : UInt64) (e : OwnGraph.EdgePtr)
-    (he : OwnGraph.edge.alive s e := by own_tactic) : UInt64 :=
+def sumStack (s : Stack.Store) (fuel : Nat) (acc : UInt64) (p : Stack.CellPtr)
+    (hp : Stack.cell.alive s p := by own_tactic) : UInt64 :=
   match fuel with
   | 0 => acc
   | fuel + 1 =>
-    let d := OwnGraph.edge.dstU s e                       -- no check
-    let acc := acc + (OwnGraph.node.label s d).toUInt64   -- checked: `dst` is a weak handle
-    let q := OwnGraph.edge.nextU s e                      -- no check
-    if h : q.raw = 0 then acc else sumEdges s fuel acc ⟨q.raw⟩
+    let acc := acc + (Stack.cell.valueU s p).toUInt64   -- no check
+    let q := Stack.cell.nextU s p                       -- no check
+    if h : q.raw = 0 then acc else sumStack s fuel acc ⟨q.raw⟩
 ```
 
-The liveness proof is the **last** parameter, because Lean fills an `autoParam` only when the
-arguments have run out; `fuel` and `acc` therefore come first. Nothing moves a proof to the new
-store by hand: writing in a loop is
+On s5 of the figure, `sumStack r5.store 4 0 a.ptr` is 29. It reads 5, 9, 8 and 7, from `a`, `d`, `c`
+and `b`, and tests no header. The caller proves once that `a` is alive. Each step down gets its
+proof from `alive_next` and `h`.
 
-```lean
-    let s' := OwnGraph.node.setLabel s d v
-    if h : q.raw = 0 then s' else bumpEdges s' fuel ⟨q.raw⟩ v
-```
+- **The proof is the last parameter.** Lean fills an `autoParam` only when the arguments have run
+  out, so `fuel` and `acc` come before it.
+- **A write in the loop moves no proof by hand.** Here `own_tactic` carries the next cell's
+  liveness across `setValue` with `alive_set`:
 
-and `own_tactic` carries the next edge's liveness across the write with `alive_set`.
+  ```lean
+  def bumpStack (s : Stack.Store) (fuel : Nat) (p : Stack.CellPtr) (v : UInt32)
+      (hp : Stack.cell.alive s p := by own_tactic) : Stack.Store :=
+    match fuel with
+    | 0 => s
+    | fuel + 1 =>
+      let q := Stack.cell.nextU s p
+      let s' := Stack.cell.setValue s p v
+      if h : q.raw = 0 then s' else bumpStack s' fuel ⟨q.raw⟩ v
+  ```
 
-**What the tactic is.** A `simp` with the `own_facts` set and the hypotheses, closed by `rfl`,
-`assumption` or `decide`, and a `simp_all` with the same set where that fails. The set holds the
-laws above — the ones that move a fact from the store an operation produced to the store it was
-given — and a `simp` hypothesis is discharged with the same set, so a chain of operations peels
-off one law at a time until the fact the caller holds is reached. It runs with `zetaDelta`, so a
-store that arrives through `let` bindings is unfolded to the operations that made it. A generated
-schema puts its accessors in the set as well, so a goal written in `OwnGraph.node.alive` becomes
-one about `OwnMap.alive` before the laws run.
+**What the tactic is.** It is one `simp +zetaDelta only [own_facts, *]`, closed by `rfl`,
+`assumption` or `decide`. Where that fails, it tries a `simp_all` with the same set. `own_facts`
+is the set of laws that move a fact from the store an operation made back to the store it was
+given: `alive_set`, `alive_put`, `alive_pushOwnW` and the rest. `*` adds the hypotheses in
+context. `simp` proves each law's own hypotheses with the same set. So a chain of operations is
+peeled one law at a time, down to a fact the caller holds. `zetaDelta` unfolds a store bound by
+`let` into the operations that made it. A generated schema puts its accessors in the set, so a
+goal about `Stack.cell.alive` becomes one about `OwnMap.alive` first.
 
-**What an operation of your own needs.** The set is the tactic's whole knowledge, so a `def` of
-yours between two library calls is a name it has no law about and a chain through it stops. Either
-tag the definition `@[own_facts]`, which lets the tactic unfold it, or state the facts it
-guarantees as theorems and tag those; the slot map's
-[README](README.md#extending-it-an-operation-of-your-own) works both through.
+**What it does not prove:**
 
-**What it does not prove.** Anything that needs the invariant rather than the history of the
-store: that the tail of an edge list is not the edge that owns it, for instance, which is true but
-is a fact about `OWf` and not about the operations the store was built by. Nor does it see
-through a store bound by a pattern, which leaves no equation saying where the store came
-from. Where it stops, `put?` and
-`free!` are the answer, or the proof passed by hand — the `autoParam` is a default, not a wall.
-`Test/OwnGraph.lean`'s `oDropFirstEdge` has a `put?` for that reason.
+- **A fact across a `def` of your own.** The set is the tactic's whole knowledge, so a chain
+  through a name it has no law about stops there. Tag the definition `@[own_facts]`, or state
+  its guarantees as theorems and tag those. The slot map's
+  [README](README.md#extending-it-an-operation-of-your-own) works both through.
+- **A fact that needs the invariant, not the store's history.** For instance, that two different
+  live cells' `next` fields never hold one cell. Rule 1 makes it true, but it is a fact about
+  `OWf`, not about the operations the store was made by.
+- **A fact about a store bound by a pattern**, such as `let ⟨o, s⟩ := …`. Nothing then says which
+  operations made `s`.
+
+Where the tactic stops, pass the proof by hand, or use a `?` or `!` form, which tests the
+condition when it runs. The `autoParam` is a default, not a wall.
+
+<details><summary>Why <code>childA</code> and a push's first read compute addresses on
+<code>Nat</code></summary>
+
+The addresses of an own word and of a `par` word are computed in a machine word, under the guard
+the plain store's field addresses have, with the `Nat` formula as the fallback. A theorem per
+address says the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `writeParG_eq`). Two
+reads stay on the `Nat` path, through `ownWN`, for one reason. The guard is a branch, and a branch
+before a table is taken out moves where the compiler can reuse that table's cell.
+
+- `childA`, the read a walk makes. With the guard there, the benchmark's `bump` and `sum`
+  together executed 92.5·10⁶ instructions more at n = 10⁶.
+- The read of the old head at the start of a push. With the guard there, every push allocated a
+  table. Without it, a push onto an empty list allocates nothing.
+
+For the same reason, a push writes the old head's `par` word as one `modifyPar`, with the test
+for an empty list inside the function it is handed (`modifyPar_ite_setPar`). It does not write it
+as a test with a store built in each arm.
+
+</details>
 
 ## Limits
 
