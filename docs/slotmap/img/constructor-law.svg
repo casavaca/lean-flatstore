@@ -1,38 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="700" height="418" viewBox="0 0 700 418" role="img">
-<title>A swapped argument list gives a writer and a WritesFields proof that agree with each other; new.eq_alloc builds its init from the declared fields and fails on the swapped writer</title>
-<defs><marker id="a111827" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#111827"/></marker></defs>
-<rect x="0" y="0" width="700" height="418" rx="8" fill="#ffffff"/>
-<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" fill="#111827">A macro bug that swaps two arguments, and what catches it</text>
-<text xml:space="preserve" x="20" y="60" font-size="13" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#111827">new s a b</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" fill="#111827">  for a kind declared with fields </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">src, dst</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" fill="#111827">  should store </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">src := a, dst := b</tspan></text>
-<text x="20" y="96" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="start" font-weight="bold" fill="#111827">What the buggy macro builds</text>
-<rect x="80" y="110" width="140" height="34" rx="4" fill="#fee2e2" stroke="#b91c1c" stroke-width="1.5"/>
-<text xml:space="preserve" x="150" y="132" font-size="13" text-anchor="middle" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">values: [</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#111827">b</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">, </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#111827">a</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" fill="#111827">]</tspan></text>
-<text x="230" y="124" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#b91c1c">one list,</text>
-<text x="230" y="140" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#b91c1c">swapped</text>
-<rect x="20" y="200" width="140" height="58" rx="4" fill="#dcfce7" stroke="#15803d" stroke-width="1.5"/>
-<text x="90" y="222" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="bold" fill="#111827">writer wr</text>
-<text x="90" y="244" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827">src := b, dst := a</text>
-<rect x="184" y="200" width="166" height="58" rx="4" fill="#f3f4f6" stroke="#9ca3af" stroke-width="1.5"/>
-<text x="267" y="222" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="bold" fill="#111827">WritesFields proof</text>
-<text x="267" y="244" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" fill="#111827">init: src ↦ b, dst ↦ a</text>
-<line x1="120" y1="144" x2="90" y2="198" stroke="#111827" stroke-width="1.5" marker-end="url(#a111827)"/>
-<line x1="180" y1="144" x2="267" y2="198" stroke="#111827" stroke-width="1.5" marker-end="url(#a111827)"/>
-<text x="172" y="236" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="18" text-anchor="middle" font-weight="bold" fill="#4b5563">=</text>
-<text x="195" y="284" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">they agree, so the proof typechecks:</text>
-<text x="195" y="300" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">WritesFields cannot see the swap</text>
-<line x1="362" y1="84" x2="362" y2="320" stroke="#9ca3af" stroke-width="1" stroke-dasharray="4,4"/>
-<text xml:space="preserve" x="380" y="96" font-size="14" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" fill="#111827"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" fill="#111827">new.eq_alloc</tspan></text>
-<rect x="410" y="110" width="260" height="34" rx="4" fill="#ffffff" stroke="#111827" stroke-width="1.5"/>
-<text x="540" y="132" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="middle" font-weight="normal" fill="#111827">init: src ↦ a, dst ↦ b</text>
-<text x="442" y="176" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" fill="#4b5563">i-th declared field ↦ i-th argument</text>
-<line x1="430" y1="146" x2="430" y2="198" stroke="#111827" stroke-width="1.5" marker-end="url(#a111827)"/>
-<rect x="410" y="200" width="260" height="58" rx="4" fill="#fee2e2" stroke="#b91c1c" stroke-width="2.5"/>
-<text x="540" y="222" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="middle" font-weight="bold" fill="#111827">wr = initFields … init ?</text>
-<text x="540" y="244" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#b91c1c">src: wr writes b, init has a</text>
-<path d="M 50 258 L 50 334 L 420 334 L 420 260" fill="none" stroke="#111827" stroke-width="1.5" marker-end="url(#a111827)"/>
-<text x="220" y="350" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" fill="#4b5563">the same wr</text>
-<text x="545" y="284" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#b91c1c">the proof fails, and slot_schema</text>
-<text x="545" y="300" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#b91c1c">reports an error on the schema</text>
-<text x="20" y="380" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">The left proof only checks the writer against itself. The right one checks it</text>
-<text x="20" y="400" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">against an init built independently, from the order the fields are declared in.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="418" viewBox="0 0 700 418" role="img" aria-labelledby="t d">
+<!-- Generated by docs/figures/figures.py; edit that, not this file. -->
+<title id="t">What new.eq_alloc catches</title>
+<desc id="d">A swapped argument list gives a writer and a WritesFields proof that agree with each other; new.eq_alloc builds its init from the declared fields and fails on the swapped writer</desc>
+<style>
+  .f-ink { fill: #111827; } .s-ink { stroke: #111827; }
+  .f-muted { fill: #4b5563; } .s-muted { stroke: #4b5563; }
+  .f-paper { fill: #ffffff; } .s-paper { stroke: #ffffff; }
+  .f-hdr { fill: #1d4ed8; } .s-hdr { stroke: #1d4ed8; }
+  .f-hdr-bg { fill: #dbeafe; } .s-hdr-bg { stroke: #dbeafe; }
+  .f-fld { fill: #15803d; } .s-fld { stroke: #15803d; }
+  .f-fld-bg { fill: #dcfce7; } .s-fld-bg { stroke: #dcfce7; }
+  .f-par { fill: #7e22ce; } .s-par { stroke: #7e22ce; }
+  .f-par-bg { fill: #f3e8ff; } .s-par-bg { stroke: #f3e8ff; }
+  .f-ptr { fill: #c2410c; } .s-ptr { stroke: #c2410c; }
+  .f-ptr-bg { fill: #ffedd5; } .s-ptr-bg { stroke: #ffedd5; }
+  .f-gen { fill: #a16207; } .s-gen { stroke: #a16207; }
+  .f-gen-bg { fill: #fef08a; } .s-gen-bg { stroke: #fef08a; }
+  .f-bad { fill: #b91c1c; } .s-bad { stroke: #b91c1c; }
+  .f-bad-bg { fill: #fee2e2; } .s-bad-bg { stroke: #fee2e2; }
+  .f-grey { fill: #9ca3af; } .s-grey { stroke: #9ca3af; }
+  .f-grey-bg { fill: #f3f4f6; } .s-grey-bg { stroke: #f3f4f6; }
+  @media (prefers-color-scheme: dark) {
+    .f-ink { fill: #e6edf3; } .s-ink { stroke: #e6edf3; }
+    .f-muted { fill: #9198a1; } .s-muted { stroke: #9198a1; }
+    .f-paper { fill: #161b22; } .s-paper { stroke: #161b22; }
+    .f-hdr { fill: #4493f8; } .s-hdr { stroke: #4493f8; }
+    .f-hdr-bg { fill: #0c2d6b; } .s-hdr-bg { stroke: #0c2d6b; }
+    .f-fld { fill: #3fb950; } .s-fld { stroke: #3fb950; }
+    .f-fld-bg { fill: #04260f; } .s-fld-bg { stroke: #04260f; }
+    .f-par { fill: #ab7df8; } .s-par { stroke: #ab7df8; }
+    .f-par-bg { fill: #2b1a4a; } .s-par-bg { stroke: #2b1a4a; }
+    .f-ptr { fill: #f0883e; } .s-ptr { stroke: #f0883e; }
+    .f-ptr-bg { fill: #3d1d00; } .s-ptr-bg { stroke: #3d1d00; }
+    .f-gen { fill: #d29922; } .s-gen { stroke: #d29922; }
+    .f-gen-bg { fill: #4b3a00; } .s-gen-bg { stroke: #4b3a00; }
+    .f-bad { fill: #f85149; } .s-bad { stroke: #f85149; }
+    .f-bad-bg { fill: #3c0d10; } .s-bad-bg { stroke: #3c0d10; }
+    .f-grey { fill: #6e7681; } .s-grey { stroke: #6e7681; }
+    .f-grey-bg { fill: #21262d; } .s-grey-bg { stroke: #21262d; }
+  }
+</style>
+<defs><marker id="a-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ink"/></marker></defs>
+<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" class="f-ink">A macro bug that swaps two arguments, and what catches it</text>
+<text xml:space="preserve" x="20" y="60" font-size="13" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" class="f-ink"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" class="f-ink">new s a b</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" class="f-ink">  for a kind declared with fields </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" class="f-ink">src, dst</tspan><tspan font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-weight="normal" class="f-ink">  should store </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" class="f-ink">src := a, dst := b</tspan></text>
+<text x="20" y="96" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="start" font-weight="bold" class="f-ink">What the buggy macro builds</text>
+<rect x="80" y="110" width="140" height="34" rx="4" class="f-bad-bg s-bad" stroke-width="1.5"/>
+<text xml:space="preserve" x="150" y="132" font-size="13" text-anchor="middle" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" class="f-ink"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" class="f-ink">values: [</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" class="f-ink">b</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" class="f-ink">, </tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" class="f-ink">a</tspan><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="normal" class="f-ink">]</tspan></text>
+<text x="230" y="124" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" class="f-bad">one list,</text>
+<text x="230" y="140" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" class="f-bad">swapped</text>
+<rect x="20" y="200" width="140" height="58" rx="4" class="f-fld-bg s-fld" stroke-width="1.5"/>
+<text x="90" y="222" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="bold" class="f-ink">writer wr</text>
+<text x="90" y="244" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" class="f-ink">src := b, dst := a</text>
+<rect x="184" y="200" width="166" height="58" rx="4" class="f-grey-bg s-grey" stroke-width="1.5"/>
+<text x="267" y="222" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="middle" font-weight="bold" class="f-ink">WritesFields proof</text>
+<text x="267" y="244" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" text-anchor="middle" font-weight="normal" class="f-ink">init: src ↦ b, dst ↦ a</text>
+<line x1="120" y1="144" x2="90" y2="198" class="s-ink" stroke-width="1.5" marker-end="url(#a-ink)"/>
+<line x1="180" y1="144" x2="267" y2="198" class="s-ink" stroke-width="1.5" marker-end="url(#a-ink)"/>
+<text x="172" y="236" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="18" text-anchor="middle" font-weight="bold" class="f-muted">=</text>
+<text x="195" y="284" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" class="f-muted">they agree, so the proof typechecks:</text>
+<text x="195" y="300" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" class="f-muted">WritesFields cannot see the swap</text>
+<line x1="362" y1="84" x2="362" y2="320" class="s-grey" stroke-width="1" stroke-dasharray="4,4"/>
+<text xml:space="preserve" x="380" y="96" font-size="14" text-anchor="start" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" class="f-ink"><tspan font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-weight="bold" class="f-ink">new.eq_alloc</tspan></text>
+<rect x="410" y="110" width="260" height="34" rx="4" class="f-paper s-ink" stroke-width="1.5"/>
+<text x="540" y="132" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="middle" font-weight="normal" class="f-ink">init: src ↦ a, dst ↦ b</text>
+<text x="442" y="176" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="start" font-weight="normal" class="f-muted">i-th declared field ↦ i-th argument</text>
+<line x1="430" y1="146" x2="430" y2="198" class="s-ink" stroke-width="1.5" marker-end="url(#a-ink)"/>
+<rect x="410" y="200" width="260" height="58" rx="4" class="f-bad-bg s-bad" stroke-width="2.5"/>
+<text x="540" y="222" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="middle" font-weight="bold" class="f-ink">wr = initFields … init ?</text>
+<text x="540" y="244" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" class="f-bad">src: wr writes b, init has a</text>
+<path d="M 50 258 L 50 334 L 420 334 L 420 260" class="s-ink" fill="none" stroke-width="1.5" marker-end="url(#a-ink)"/>
+<text x="220" y="350" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="normal" class="f-muted">the same wr</text>
+<text x="545" y="284" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" class="f-bad">the proof fails, and slot_schema</text>
+<text x="545" y="300" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" class="f-bad">reports an error on the schema</text>
+<text x="20" y="380" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-ink">The left proof only checks the writer against itself. The right one checks it</text>
+<text x="20" y="400" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-ink">against an init built independently, from the order the fields are declared in.</text>
 </svg>

@@ -1,6 +1,8 @@
-"""The SVG figures of the docs. `python3 docs/figures/figures.py [name ...]` rewrites the named
-figures (all of them when none is named) under docs/ and prints each path it wrote. To look at
-one as an image: `magick -density 150 docs/slotmap/img/store-map.svg /tmp/store-map.png`."""
+"""The SVG figures of the docs. `python3 -B docs/figures/figures.py [name ...]` rewrites the named
+figures (all of them when none is named) under docs/ and prints each path it wrote. The SVG files
+are not edited by hand. Each has a light and a dark theme (`prefers-color-scheme`, see svglib.py)
+and no background of its own. To look at one as an image:
+`magick -density 150 -background white docs/img/mem-write.svg -flatten mem-write.png`."""
 import os
 import sys
 
@@ -68,7 +70,8 @@ def store_map():
     f.rich(tx + 14, fy + 94, [("next = 5", {"mono": True}), ("   first slot never used", {"fill": MUTED})], 13)
     f.text(tx + 14, fy + 114, "slot 0 is retired when the table is made (grey)", 13, "start",
            fill=MUTED)
-    return f.svg("A store holds one table per size class; a table is a header memory with one "
+    return f.svg("A store: one table per size class",
+                 "A store holds one table per size class; a table is a header memory with one "
                  "word per slot and a field memory with a slot's width of words per slot")
 
 
@@ -115,7 +118,8 @@ def two_memories():
     f.text(fx + 6 * cw + 14, hy + 23, "hdr[slot]", 13, "start", mono=True)
     f.text(fx + 6 * cw + 14, fy + 22, "fld[slot × 2", 13, "start", mono=True)
     f.text(fx + 6 * cw + 14, fy + 40, "    + index]", 13, "start", mono=True)
-    return f.svg("Two memories: hdr holds one header word per slot, fld holds two field words per "
+    return f.svg("Two memories: hdr and fld",
+                 "Two memories: hdr holds one header word per slot, fld holds two field words per "
                  "slot; a.next in fld[5] holds a handle to slot 1, where b is")
 
 
@@ -157,7 +161,8 @@ def word_bits():
            stroke=GEN[0], dash="6,4")
     f.rich(x3 - 4, 290, [("h % 2^19", {"mono": True, "weight": "bold"}),
                          (" reads it out of all three", {})], 13)
-    return f.svg("The same bits read as a header and as a handle: bits 0 to 18 are the "
+    return f.svg("One word, three readings",
+                 "The same bits read as a header and as a handle: bits 0 to 18 are the "
                  "generation in both; bit 19 is the live bit of a header and the lowest bit of a "
                  "handle's slot number")
 
@@ -214,7 +219,8 @@ def back_pointer():
     f.text(x0 + 6 * cw + 14, py + 78, "class 1", 13, "start", fill=PAR[0])
     f.text(x0 + 6 * cw + 14, fy + 22, "names the field", 13, "start", "bold", fill=PAR[0])
     f.text(x0 + 6 * cw + 14, fy + 40, "a.next, not a", 13, "start", "bold", fill=PAR[0])
-    return f.svg("A third memory par, one word per slot: par[1] = 161 = 5 * 32 + 1 names the "
+    return f.svg("The back-pointer memory par",
+                 "A third memory par, one word per slot: par[1] = 161 = 5 * 32 + 1 names the "
                  "field fld[5] (a.next) of class 1, which holds b")
 
 
@@ -280,7 +286,8 @@ def slot_life():
         yy += 54
     f.text(170 + 90, yy + 6, "from the handle", 12, fill=MUTED)
     f.text(382 + 90, yy + 6, "hdr[3]", 12, fill=MUTED, mono=True)
-    return f.svg("Slot 3 is allocated with generation 1, freed, and allocated again with "
+    return f.svg("Slot 3, freed and handed out again",
+                 "Slot 3 is allocated with generation 1, freed, and allocated again with "
                  "generation 2; the old handle at generation 1 no longer matches the header and "
                  "reads as dead")
 
@@ -305,7 +312,7 @@ def _chain(f, x, y, objs, tail, written=False, gap=30, h=40):
         if last and tail == "empty":
             f.text(cx, cy + 5, "empty", 12, fill=MUTED)
         else:
-            f.raw(f'<circle cx="{cx}" cy="{cy}" r="3.5" fill="{PTR[0]}"/>')
+            f.dot(cx, cy, 3.5, PTR[0])
             nx = x + nw + fw + gap
             if last:
                 f.line(cx, cy, nx - 2, cy, PTR[0], 2, arrow=True)
@@ -346,7 +353,8 @@ def push2_graph():
            "start")
     f.text(20, 438, "push2 writes it once, with e2, and e1 never sits in a.firstEdge.", 13,
            "start")
-    return f.svg("Two pushFirstEdge calls write a.firstEdge twice, first with e1 and then with "
+    return f.svg("push2FirstEdge against two pushes",
+                 "Two pushFirstEdge calls write a.firstEdge twice, first with e1 and then with "
                  "e2; push2FirstEdge writes it once, with e2, and e1 never sits in the field. "
                  "The list at the end is the same")
 
@@ -380,7 +388,8 @@ def push2_stack():
     f.text(20, 418, "The list at the end is the same. Two pushNext calls write a's next twice;",
            13, "start")
     f.text(20, 438, "push2Next writes it once, with the cell holding 2.", 13, "start")
-    return f.svg("pushTwo: two pushNext calls write a.next twice, first with the cell holding 1 "
+    return f.svg("push2Next against two pushes",
+                 "pushTwo: two pushNext calls write a.next twice, first with the cell holding 1 "
                  "and then with the cell holding 2; push2Next writes it once, with the cell "
                  "holding 2, which is r.ptr")
 
@@ -434,7 +443,8 @@ def ctor_law():
            13, "start")
     f.text(20, 400, "against an init built independently, from the order the fields are declared in.",
            13, "start")
-    return f.svg("A swapped argument list gives a writer and a WritesFields proof that agree with "
+    return f.svg("What new.eq_alloc catches",
+                 "A swapped argument list gives a writer and a WritesFields proof that agree with "
                  "each other; new.eq_alloc builds its init from the declared fields and fails on "
                  "the swapped writer")
 
@@ -448,7 +458,7 @@ def _obj(f, x, y, name, field, nw=40, fw=48, h=40, dead=False, dot=True):
                dash="4,3" if dead else None)
         f.text(x + nw + fw / 2, y + 15, field, 11, mono=True, fill=MUTED)
         if dot:
-            f.raw(f'<circle cx="{x + nw + fw / 2}" cy="{y + h - 11}" r="3.5" fill="{PTR[0]}"/>')
+            f.dot(x + nw + fw / 2, y + h - 11, 3.5, PTR[0])
     return x + nw + fw / 2, y + h - 11
 
 
@@ -488,13 +498,251 @@ def free_owned():
     f.text(px, 264, "is alive, readable through a handle", 12, "start")
     f.text(px, 280, "you kept, and can still be freed.", 12, "start")
     f.text(px, 306, "No own field is left pointing at a dead object.", 12, "start")
-    return f.svg("free c is refused while p.next owns c; free p leaves c alive with no owner "
+    return f.svg("free and ownership",
+                 "free c is refused while p.next owns c; free p leaves c alive with no owner "
                  "(leaked, not dangling)")
 
 
+def store_flow():
+    f = Fig(700, 420)
+    f.text(20, 30, "Your code passes the store along; at run time it is changed in place", 16,
+           "start", "bold")
+    xs, bw, by, bh = [120, 270, 420, 570], 80, 70, 40
+    f.text(20, by + 18, "your code", 14, "start", "bold")
+    f.text(20, by + 36, "a value per step", 12, "start", fill=MUTED)
+    for x, name in zip(xs, ["empty", "a.store", "b.store", "e.store"]):
+        f.rect(x, by, bw, bh, sw=1.5, rx=4)
+        f.text(x + bw / 2, by + 25, name, 13, mono=True, weight="bold")
+    for x, op in zip(xs, ["node.new", "node.new", "edge.new"]):
+        f.line(x + bw, by + 26, x + 150 - 2, by + 26, INK, 1.5, arrow=True)
+        f.text(x + bw + 35, by + 16, op, 11, mono=True, fill=MUTED)
+    ry, rh = 180, 50
+    f.text(20, ry + 22, "at run time", 14, "start", "bold")
+    f.text(20, ry + 40, "one set of arrays", 12, "start", fill=MUTED)
+    f.rect(120, ry, 530, rh, sw=1.5, rx=4)
+    f.text(385, ry + 22, "the store's arrays", 14, weight="bold")
+    f.text(385, ry + 40, "each step writes into them in place", 12, fill=MUTED)
+    for x in xs:
+        f.line(x + bw / 2, by + bh, x + bw / 2, ry - 2, GREY[0], 1.5, dash="4,3", arrow=True)
+    f.text(660, by + bh + 42, "", 12)
+
+    # what is lost: a second reference makes the write copy
+    f.line(20, 262, 680, 262, GREY[0], 1, dash="4,4")
+    f.rich(20, 290, [("Keep an old store, ", {"weight": "bold"}),
+                     ("let old := b.store", {"mono": True, "weight": "bold"}),
+                     (", and write to b.store:", {"weight": "bold"})], 13)
+    y = 310
+    for x, name in [(120, "old"), (220, "b.store")]:
+        f.rect(x, y, 80, 34, sw=1.5, rx=4)
+        f.text(x + 40, y + 22, name, 13, mono=True, weight="bold")
+        f.line(x + 40, y + 34, 210, y + 62, GREY[0], 1.5, dash="4,3", arrow=True)
+    f.rect(140, y + 64, 140, 30, sw=1.5, rx=4)
+    f.text(210, y + 84, "the arrays", 12, weight="bold")
+    f.line(282, y + 79, 400, y + 79, BAD[0], 2, arrow=True)
+    f.text(341, y + 72, "edge.new", 11, mono=True, fill=MUTED)
+    f.rect(402, y + 64, 160, 30, col=BAD, sw=2, rx=4)
+    f.text(482, y + 84, "a copy of the arrays", 12, weight="bold", fill=BAD[0])
+    f.text(402, y + 52, "two references: the write copies first", 12, "start", fill=BAD[0])
+    return f.svg("A store is passed along and changed in place",
+                 "Your code makes a new store value at each step (empty, a.store, b.store, "
+                 "e.store); at run time all of them are the same arrays, written in place. If an "
+                 "old store is kept, the next write copies the arrays first")
+
+
+def design_map():
+    f = Fig(700, 390)
+    f.text(20, 30, "The parts of FlatStore, and where each one is explained", 16, "start", "bold")
+    rows = [
+        ("your code", "passes a store in and out", None,
+         "docs/slotmap/README.md", "an example"),
+        ("slot_schema Graph where …", "makes the store, getters, setters, laws", None,
+         "docs/slotmap/design.md", "FlatStore/Schema/"),
+        ("the slot map", "alloc, free, get, set, own", ("codecs", "a value as words"),
+         "docs/slotmap/design.md; codecs: this file", "MemPrim/Store.lean, Codec.lean"),
+        ("Mem", "address ↦ value, 0 if never written", None,
+         "this file", "MemPrim/Mem.lean"),
+        ("Array Nat", "Lean's runtime", None,
+         "this file: What is trusted", "the kernel, compiler, runtime"),
+    ]
+    y, h, gap, x0, w = 56, 50, 16, 20, 370
+    for i, (name, sub, side, doc, src) in enumerate(rows):
+        bw = w - 120 if side else w
+        f.rect(x0, y, bw, h, sw=1.3, rx=5)
+        f.text(x0 + 12, y + 21, name, 14, "start", "bold", mono=name != "the slot map"
+               and name != "your code")
+        f.text(x0 + 12, y + 40, sub, 12, "start", fill=MUTED)
+        if side:
+            f.rect(x0 + bw + 10, y, 110, h, sw=1.3, rx=5)
+            f.text(x0 + bw + 65, y + 21, side[0], 14, weight="bold")
+            f.text(x0 + bw + 65, y + 40, side[1], 12, fill=MUTED)
+        if i < len(rows) - 1:
+            f.line(x0 + 60, y + h, x0 + 60, y + h + gap - 2, INK, 1.3, arrow=True)
+        f.text(420, y + 21, doc, 13, "start", "bold" if "this file" in doc else "normal")
+        f.text(420, y + 40, src, 12, "start", fill=MUTED, mono="/" in src)
+        y += h + gap
+    f.text(x0 + 72, 56 + h + gap / 2 + 4, "uses", 11, "start", fill=MUTED)
+    f.text(20, y + 14, "Testing and the layout of the source, at the end of this file, cover "
+           "every layer.", 12, "start", fill=MUTED)
+    return f.svg("The parts of FlatStore",
+                 "Five layers: your code, the store slot_schema makes, the slot map with codecs "
+                 "beside it, the memory Mem, and Lean's Array Nat; beside each, the document "
+                 "and the source that explain it")
+
+
+def _cells(f, x0, y, cells, cw=44, ch=34):
+    """A row of array cells. Each cell is (kind, text): "old" is a stored word, "new" a word
+    this step writes (thick outline), "zero" a stored zero padding, "past" past the end (dashed,
+    reads 0), "bad" a word that differs."""
+    for i, (kind, s) in enumerate(cells):
+        x = x0 + i * cw
+        if kind == "old":
+            f.rect(x, y, cw, ch, sw=1.2, rx=0)
+            f.text(x + cw / 2, y + 22, s, 14, mono=True)
+        elif kind == "new":
+            f.rect(x, y, cw, ch, sw=3, rx=0)
+            f.text(x + cw / 2, y + 22, s, 13, weight="bold", mono=True)
+        elif kind == "zero":
+            f.rect(x, y, cw, ch, col=GREY, sw=1.2, rx=0)
+            f.text(x + cw / 2, y + 22, s, 14, mono=True, fill=MUTED)
+        elif kind == "past":
+            f.rect(x, y, cw, ch, col=GREY, sw=1.2, rx=0, dash="3,3", fill=PAPER)
+            f.text(x + cw / 2, y + 22, s, 14, mono=True, fill=GREY[0])
+        elif kind == "bad":
+            f.rect(x, y, cw, ch, col=BAD, sw=2.5, rx=0)
+            f.text(x + cw / 2, y + 22, s, 14, mono=True, weight="bold", fill=BAD[0])
+
+
+def mem_same():
+    f = Fig(700, 330)
+    f.text(20, 30, "Three arrays, one memory: what counts is what each address reads", 16,
+           "start", "bold")
+    X0, cw = 160, 44
+    for i in range(8):
+        f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
+    f.text(X0 + 8 * cw + 14, 62, "address", 12, "start", fill=MUTED)
+
+    def row(y, lit, size, stored):
+        f.text(20, y + 16, lit, 14, "start", "bold", mono=True)
+        f.text(20, y + 31, f"size {size}", 12, "start", fill=MUTED)
+        cells = stored + [("past", "0")] * (8 - len(stored))
+        _cells(f, X0, y, cells, cw)
+        f.text(X0 + 8 * cw + 14, y + 22, "…", 15, "start", fill=GREY[0])
+
+    S = [("old", "5"), ("old", "7")]
+    row(74, "#[5, 7]", 2, S)
+    row(118, "#[5, 7, 0]", 3, S + [("old", "0")])
+    row(162, "#[5, 7, 0, 0]", 4, S + [("old", "0")] * 2)
+    bx = X0 + 8 * cw + 40
+    f.path(f"M {bx} 76 L {bx + 8} 76 L {bx + 8} 194 L {bx} 194", OK, 2, arrow=False)
+    f.text(bx + 16, 120, "every address", 13, "start", fill=OK, weight="bold")
+    f.text(bx + 16, 138, "reads the same:", 13, "start", fill=OK, weight="bold")
+    f.text(bx + 16, 156, "one memory", 13, "start", fill=OK, weight="bold")
+    f.line(20, 212, 680, 212, GREY[0], 1, dash="4,4")
+    row(226, "#[5, 7, 1]", 3, S + [("bad", "1")])
+    f.text(bx + 16, 242, "address 2 reads 1:", 13, "start", fill=BAD[0], weight="bold")
+    f.text(bx + 16, 260, "another memory", 13, "start", fill=BAD[0], weight="bold")
+    _cells(f, 20, 286, [("old", "5")], 30, 26)
+    f.text(58, 304, "stored in the array", 12, "start", fill=MUTED)
+    _cells(f, 220, 286, [("past", "")], 30, 26)
+    f.text(258, 304, "past the end: a read answers 0", 12, "start", fill=MUTED)
+    return f.svg("Three arrays, one memory",
+                 "#[5, 7], #[5, 7, 0] and #[5, 7, 0, 0] read 5, 7 and then 0 at every address, so "
+                 "they are one memory; #[5, 7, 1] reads 1 at address 2 and is another")
+
+
+def mem_values():
+    f = Fig(700, 306)
+    f.text(20, 30, "A value below 2^63 sits in the array; a larger one is a big number", 16,
+           "start", "bold")
+    X0, cw, y, ch = 150, 160, 74, 46
+    f.text(20, y + 20, "the array", 14, "start", "bold")
+    f.text(20, y + 38, "one word per cell", 12, "start", fill=MUTED)
+    for i in range(3):
+        f.text(X0 + i * cw + cw / 2, y - 10, f"word {i}", 12, fill=MUTED, mono=True)
+        f.rect(X0 + i * cw, y, cw, ch, sw=1.3, rx=0)
+    f.text(X0 + cw / 2, y + 29, "7", 15, mono=True, weight="bold")
+    f.text(X0 + cw + cw / 2, y + 29, "2^63 − 1", 15, mono=True, weight="bold")
+    f.dot(X0 + 2 * cw + cw / 2, y + ch / 2, 5, PTR[0])
+    for i in range(2):
+        f.text(X0 + i * cw + cw / 2, y + ch + 20, "tagged scalar", 12, fill=OK, weight="bold")
+        f.text(X0 + i * cw + cw / 2, y + ch + 36, "no allocation", 12, fill=OK)
+    f.text(X0 + 2 * cw + cw / 2 + 10, y + ch + 20, "a pointer", 12, "start", fill=PTR[0],
+           weight="bold")
+    hy = 200
+    f.text(20, hy + 20, "the heap", 14, "start", "bold")
+    hx = X0 + 2 * cw + 10
+    f.line(X0 + 2 * cw + cw / 2, y + ch / 2 + 5, X0 + 2 * cw + cw / 2, hy - 2, PTR[0], 2,
+           arrow=True)
+    f.rect(hx, hy, cw - 20, 46, col=PTR, sw=1.5, rx=4)
+    f.text(hx + (cw - 20) / 2, hy + 20, "2^63", 15, mono=True, weight="bold")
+    f.text(hx + (cw - 20) / 2, hy + 38, "a big number", 12)
+    f.text(hx - 12, hy + 20, "writing it allocates;", 13, "end", fill=PTR[0])
+    f.text(hx - 12, hy + 38, "reading it as a word unpacks it", 13, "end", fill=PTR[0])
+    f.text(20, 290, "Both are correct. The big number is slower: the bignum path.", 13, "start")
+    return f.svg("Small values and big numbers",
+                 "Words 0 and 1 hold 7 and 2^63 - 1 as tagged scalars, in the array itself, with "
+                 "no allocation; word 2 holds a pointer to a big number 2^63 on the heap, which "
+                 "writing allocates: the bignum path")
+
+
+def write_batch():
+    f = Fig(700, 450)
+    f.text(20, 30, "Mem.writeBatch: an edge's three fields, at base 6", 16, "start", "bold")
+    X0, cw = 160, 40
+    for i in range(10):
+        f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
+    old = [("old", "·")] * 6
+    new = [("new", "src"), ("new", "dst"), ("new", "next")]
+    y = 74
+    f.text(20, y + 15, "6 = size", 13, "start", "bold", mono=True)
+    f.text(20, y + 31, "one test, 3 pushes", 12, "start", fill=MUTED)
+    _cells(f, X0, y, old + new, cw)
+    for j, s in enumerate(["size 7", "size 8", "size 9"]):
+        f.text(X0 + (6 + j) * cw + cw / 2, y + 50, s, 11, fill=MUTED)
+    y = 146
+    f.text(20, y + 15, "6 ≠ size", 13, "start", "bold", mono=True)
+    f.text(20, y + 31, "wr: 3 writes,", 12, "start", fill=MUTED)
+    f.text(20, y + 45, "a test each", 12, "start", fill=MUTED)
+    _cells(f, X0, y, old + new + [("old", "·")], cw)
+    f.text(X0 + 10 * cw + 10, y + 15, "e.g. slot 2,", 12, "start", fill=MUTED)
+    f.text(X0 + 10 * cw + 10, y + 31, "reused", 12, "start", fill=MUTED)
+
+    # the proof: two arrays of one memory take different branches
+    f.line(20, 214, 680, 214, GREY[0], 1, dash="4,4")
+    f.text(20, 240, "Two arrays of one memory take different branches:", 14, "start", "bold")
+    X1, cw1 = 160, 34
+    ya, yb = 258, 312
+    f.text(20, ya + 20, "size 6", 13, "start", "bold")
+    _cells(f, X1, ya, old, cw1, 30)
+    f.text(20, yb + 20, "size 7", 13, "start", "bold")
+    _cells(f, X1, yb, old + [("old", "0")], cw1, 30)
+    bx = X1 + 7 * cw1 + 14
+    f.line(X1 + 6 * cw1 + 4, ya + 15, bx + 2, ya + 15, INK, 1.3, arrow=True)
+    f.line(X1 + 7 * cw1 + 4, yb + 15, bx + 2, yb + 15, INK, 1.3, arrow=True)
+    f.text(bx + 6, ya + 20, "push branch", 13, "start")
+    f.text(bx + 6, yb + 20, "wr branch", 13, "start")
+    rx_ = 560
+    f.line(bx + 96, ya + 15, rx_ - 2, ya + 34, OK, 1.8, arrow=True)
+    f.line(bx + 96, yb + 15, rx_ - 2, yb - 4, OK, 1.8, arrow=True)
+    f.rect(rx_, ya + 6, 120, 58, col=(OK, PAPER), sw=2, rx=5)
+    f.text(rx_ + 60, ya + 28, "one memory", 13, weight="bold", fill=OK)
+    f.text(rx_ + 60, ya + 48, "wr m 6", 13, mono=True, weight="bold")
+    f.text(20, 384, "writeBatch takes a proof h: pushing agrees with wr at the end of every", 13,
+           "start")
+    f.text(20, 404, "array. With h, both branches give the same memory, and writeBatch_eq says", 13,
+           "start")
+    f.rich(20, 424, [("writeBatch m base push wr h = wr m base", {"mono": True, "weight": "bold"}),
+                     (" for every memory.", {})], 13)
+    return f.svg("Mem.writeBatch",
+                 "When the base 6 equals the array's size, the three fields of an edge are pushed "
+                 "after one test; otherwise the ordinary writer wr writes them, testing each "
+                 "address. Arrays of size 6 and 7 can be one memory and take different branches; "
+                 "the proof h makes both give wr m 6")
+
+
 def mem_write():
-    f = Fig(700, 350)
-    f.text(20, 30, "A memory is an array; reads past its end answer 0", 16, "start", "bold")
+    f = Fig(700, 370)
+    f.text(20, 30, "Three kinds of write on an array of size 6", 16, "start", "bold")
     X0, cw, ch = 190, 44, 34
     for i in range(10):
         f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
@@ -521,12 +769,17 @@ def mem_write():
     row(76, "size 6", "", ["old"] * 6 + ["past"] * 4)
     f.text(X0 + 8 * cw, 128, "not stored: read answers 0", 12, fill=MUTED)
     f.line(20, 144, 680, 144, GREY[0], 1, dash="4,4")
-    row(160, "write word 5", "overwritten in place", ["old"] * 5 + ["new"])
-    row(220, "write word 6", "pushed: size 7", ["old"] * 6 + ["new"])
-    row(280, "write word 8", "zeros, then v: size 9", ["old"] * 6 + ["zero", "zero", "new"])
+    row(160, "write word 5", "set: in place", ["old"] * 5 + ["new"])
+    row(220, "write word 6", "push: size 7", ["old"] * 6 + ["new"])
+    row(280, "write word 8", "putGap: size 9", ["old"] * 6 + ["zero", "zero", "new"])
+    f.text(X0 + 6 * cw + 8, 214, "growth path", 12, "start", fill=MUTED)
+    f.line(X0 + 6 * cw - 6, 206, X0 + 6 * cw - 6, 318, GREY[0], 1, dash="2,3")
     f.text(20, 340, "Mem.put tests in this order: word = size (push), word < size (set), "
            "else grow with zeros.", 12, "start", fill=MUTED)
-    return f.svg("A memory of size 6: a write to word 5 overwrites in place, a write to word 6 "
+    f.text(20, 358, "Each one is in place only while the array has one reference; "
+           "otherwise it copies first.", 12, "start", fill=MUTED)
+    return f.svg("Three kinds of write",
+                 "A memory of size 6: a write to word 5 overwrites in place, a write to word 6 "
                  "pushes, a write to word 8 grows the array with zeros first; a read past the "
                  "end answers 0")
 
@@ -542,6 +795,11 @@ FIGS = {
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
     "free-owned": (free_owned, "slotmap/img/free-owned.svg"),
     "mem-write": (mem_write, "img/mem-write.svg"),
+    "store-flow": (store_flow, "img/store-flow.svg"),
+    "design-map": (design_map, "img/design-map.svg"),
+    "mem-same": (mem_same, "img/mem-same.svg"),
+    "mem-values": (mem_values, "img/mem-values.svg"),
+    "write-batch": (write_batch, "img/write-batch.svg"),
 }
 
 if __name__ == "__main__":

@@ -1,104 +1,143 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="700" height="450" viewBox="0 0 700 450" role="img">
-<title>Two pushFirstEdge calls write a.firstEdge twice, first with e1 and then with e2; push2FirstEdge writes it once, with e2, and e1 never sits in the field. The list at the end is the same</title>
-<defs><marker id="ac2410c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c2410c"/></marker></defs>
-<rect x="0" y="0" width="700" height="450" rx="8" fill="#ffffff"/>
-<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" fill="#111827">Two edges pushed onto a's list: e1 first, then e2</text>
-<text x="20" y="128" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">two pushFirstEdge calls</text>
-<text x="20" y="322" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="start" font-weight="bold" fill="#111827">one push2FirstEdge</text>
-<text x="20" y="81" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">before</text>
-<rect x="150" y="56" width="36" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="168.0" y="81.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">a</text>
-<rect x="186" y="56" width="80" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="226.0" y="71" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">firstEdge</text>
-<circle cx="226.0" cy="85" r="3.5" fill="#c2410c"/>
-<line x1="226.0" y1="85" x2="290" y2="85" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="292" y="56" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="312.0" y="81.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">old</text>
-<rect x="332" y="56" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="354.0" y="71" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="354.0" cy="85" r="3.5" fill="#c2410c"/>
-<line x1="354.0" y1="85" x2="400" y2="85" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<text x="406" y="90" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" fill="#111827">…</text>
-<text x="20" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">after 1st push</text>
-<rect x="150" y="140" width="36" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="168.0" y="165.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">a</text>
-<rect x="186" y="140" width="80" height="40" rx="0" fill="#dcfce7" stroke="#111827" stroke-width="3"/>
-<text x="226.0" y="155" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">firstEdge</text>
-<circle cx="226.0" cy="169" r="3.5" fill="#c2410c"/>
-<line x1="226.0" y1="169" x2="290" y2="169" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="292" y="140" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="312.0" y="165.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">e1</text>
-<rect x="332" y="140" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="354.0" y="155" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="354.0" cy="169" r="3.5" fill="#c2410c"/>
-<line x1="354.0" y1="169" x2="400" y2="169" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="402" y="140" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="422.0" y="165.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">old</text>
-<rect x="442" y="140" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="464.0" y="155" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="464.0" cy="169" r="3.5" fill="#c2410c"/>
-<line x1="464.0" y1="169" x2="510" y2="169" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<text x="516" y="174" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" fill="#111827">…</text>
-<rect x="196.8" y="184" width="58.4" height="22" rx="11" fill="#ffffff" stroke="#111827" stroke-width="1.5"/>
-<text x="226.0" y="199" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#111827">write 1</text>
-<text x="20" y="239" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">after 2nd push</text>
-<rect x="150" y="214" width="36" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="168.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">a</text>
-<rect x="186" y="214" width="80" height="40" rx="0" fill="#dcfce7" stroke="#111827" stroke-width="3"/>
-<text x="226.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">firstEdge</text>
-<circle cx="226.0" cy="243" r="3.5" fill="#c2410c"/>
-<line x1="226.0" y1="243" x2="290" y2="243" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="292" y="214" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="312.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">e2</text>
-<rect x="332" y="214" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="354.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="354.0" cy="243" r="3.5" fill="#c2410c"/>
-<line x1="354.0" y1="243" x2="400" y2="243" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="402" y="214" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="422.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">e1</text>
-<rect x="442" y="214" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="464.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="464.0" cy="243" r="3.5" fill="#c2410c"/>
-<line x1="464.0" y1="243" x2="510" y2="243" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="512" y="214" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="532.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">old</text>
-<rect x="552" y="214" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="574.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="574.0" cy="243" r="3.5" fill="#c2410c"/>
-<line x1="574.0" y1="243" x2="620" y2="243" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<text x="626" y="248" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" fill="#111827">…</text>
-<rect x="196.8" y="258" width="58.4" height="22" rx="11" fill="#ffffff" stroke="#111827" stroke-width="1.5"/>
-<text x="226.0" y="273" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#111827">write 2</text>
-<text x="20" y="359" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#4b5563">after push2</text>
-<rect x="150" y="334" width="36" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="168.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">a</text>
-<rect x="186" y="334" width="80" height="40" rx="0" fill="#dcfce7" stroke="#111827" stroke-width="3"/>
-<text x="226.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">firstEdge</text>
-<circle cx="226.0" cy="363" r="3.5" fill="#c2410c"/>
-<line x1="226.0" y1="363" x2="290" y2="363" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="292" y="334" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="312.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">e2</text>
-<rect x="332" y="334" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="354.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="354.0" cy="363" r="3.5" fill="#c2410c"/>
-<line x1="354.0" y1="363" x2="400" y2="363" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="402" y="334" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="422.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">e1</text>
-<rect x="442" y="334" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="464.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="464.0" cy="363" r="3.5" fill="#c2410c"/>
-<line x1="464.0" y1="363" x2="510" y2="363" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<rect x="512" y="334" width="40" height="40" rx="0" fill="#ffffff" stroke="#111827" stroke-width="1.3"/>
-<text x="532.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#111827">old</text>
-<rect x="552" y="334" width="44" height="40" rx="0" fill="#dcfce7" stroke="#15803d" stroke-width="1.3"/>
-<text x="574.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" fill="#4b5563">next</text>
-<circle cx="574.0" cy="363" r="3.5" fill="#c2410c"/>
-<line x1="574.0" y1="363" x2="620" y2="363" stroke="#c2410c" stroke-width="2" marker-end="url(#ac2410c)"/>
-<text x="626" y="368" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" fill="#111827">…</text>
-<rect x="171.6" y="378" width="108.8" height="22" rx="11" fill="#ffffff" stroke="#111827" stroke-width="1.5"/>
-<text x="226.0" y="393" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" fill="#111827">the only write</text>
-<line x1="20" y1="108" x2="680" y2="108" stroke="#9ca3af" stroke-width="1" stroke-dasharray="4,4"/>
-<line x1="20" y1="300" x2="680" y2="300" stroke="#9ca3af" stroke-width="1" stroke-dasharray="4,4"/>
-<text x="20" y="418" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">The list at the end is the same. Two pushes write a.firstEdge twice;</text>
-<text x="20" y="438" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" fill="#111827">push2 writes it once, with e2, and e1 never sits in a.firstEdge.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="450" viewBox="0 0 700 450" role="img" aria-labelledby="t d">
+<!-- Generated by docs/figures/figures.py; edit that, not this file. -->
+<title id="t">push2FirstEdge against two pushes</title>
+<desc id="d">Two pushFirstEdge calls write a.firstEdge twice, first with e1 and then with e2; push2FirstEdge writes it once, with e2, and e1 never sits in the field. The list at the end is the same</desc>
+<style>
+  .f-ink { fill: #111827; } .s-ink { stroke: #111827; }
+  .f-muted { fill: #4b5563; } .s-muted { stroke: #4b5563; }
+  .f-paper { fill: #ffffff; } .s-paper { stroke: #ffffff; }
+  .f-hdr { fill: #1d4ed8; } .s-hdr { stroke: #1d4ed8; }
+  .f-hdr-bg { fill: #dbeafe; } .s-hdr-bg { stroke: #dbeafe; }
+  .f-fld { fill: #15803d; } .s-fld { stroke: #15803d; }
+  .f-fld-bg { fill: #dcfce7; } .s-fld-bg { stroke: #dcfce7; }
+  .f-par { fill: #7e22ce; } .s-par { stroke: #7e22ce; }
+  .f-par-bg { fill: #f3e8ff; } .s-par-bg { stroke: #f3e8ff; }
+  .f-ptr { fill: #c2410c; } .s-ptr { stroke: #c2410c; }
+  .f-ptr-bg { fill: #ffedd5; } .s-ptr-bg { stroke: #ffedd5; }
+  .f-gen { fill: #a16207; } .s-gen { stroke: #a16207; }
+  .f-gen-bg { fill: #fef08a; } .s-gen-bg { stroke: #fef08a; }
+  .f-bad { fill: #b91c1c; } .s-bad { stroke: #b91c1c; }
+  .f-bad-bg { fill: #fee2e2; } .s-bad-bg { stroke: #fee2e2; }
+  .f-grey { fill: #9ca3af; } .s-grey { stroke: #9ca3af; }
+  .f-grey-bg { fill: #f3f4f6; } .s-grey-bg { stroke: #f3f4f6; }
+  @media (prefers-color-scheme: dark) {
+    .f-ink { fill: #e6edf3; } .s-ink { stroke: #e6edf3; }
+    .f-muted { fill: #9198a1; } .s-muted { stroke: #9198a1; }
+    .f-paper { fill: #161b22; } .s-paper { stroke: #161b22; }
+    .f-hdr { fill: #4493f8; } .s-hdr { stroke: #4493f8; }
+    .f-hdr-bg { fill: #0c2d6b; } .s-hdr-bg { stroke: #0c2d6b; }
+    .f-fld { fill: #3fb950; } .s-fld { stroke: #3fb950; }
+    .f-fld-bg { fill: #04260f; } .s-fld-bg { stroke: #04260f; }
+    .f-par { fill: #ab7df8; } .s-par { stroke: #ab7df8; }
+    .f-par-bg { fill: #2b1a4a; } .s-par-bg { stroke: #2b1a4a; }
+    .f-ptr { fill: #f0883e; } .s-ptr { stroke: #f0883e; }
+    .f-ptr-bg { fill: #3d1d00; } .s-ptr-bg { stroke: #3d1d00; }
+    .f-gen { fill: #d29922; } .s-gen { stroke: #d29922; }
+    .f-gen-bg { fill: #4b3a00; } .s-gen-bg { stroke: #4b3a00; }
+    .f-bad { fill: #f85149; } .s-bad { stroke: #f85149; }
+    .f-bad-bg { fill: #3c0d10; } .s-bad-bg { stroke: #3c0d10; }
+    .f-grey { fill: #6e7681; } .s-grey { stroke: #6e7681; }
+    .f-grey-bg { fill: #21262d; } .s-grey-bg { stroke: #21262d; }
+  }
+</style>
+<defs><marker id="a-ptr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-ptr"/></marker></defs>
+<text x="20" y="30" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="16" text-anchor="start" font-weight="bold" class="f-ink">Two edges pushed onto a's list: e1 first, then e2</text>
+<text x="20" y="128" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="start" font-weight="bold" class="f-ink">two pushFirstEdge calls</text>
+<text x="20" y="322" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" text-anchor="start" font-weight="bold" class="f-ink">one push2FirstEdge</text>
+<text x="20" y="81" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-muted">before</text>
+<rect x="150" y="56" width="36" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="168.0" y="81.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">a</text>
+<rect x="186" y="56" width="80" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="226.0" y="71" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">firstEdge</text>
+<circle cx="226.0" cy="85" r="3.5" class="f-ptr"/>
+<line x1="226.0" y1="85" x2="290" y2="85" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="292" y="56" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="312.0" y="81.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">old</text>
+<rect x="332" y="56" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="354.0" y="71" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="354.0" cy="85" r="3.5" class="f-ptr"/>
+<line x1="354.0" y1="85" x2="400" y2="85" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<text x="406" y="90" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" class="f-ink">…</text>
+<text x="20" y="165" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-muted">after 1st push</text>
+<rect x="150" y="140" width="36" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="168.0" y="165.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">a</text>
+<rect x="186" y="140" width="80" height="40" rx="0" class="f-fld-bg s-ink" stroke-width="3"/>
+<text x="226.0" y="155" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">firstEdge</text>
+<circle cx="226.0" cy="169" r="3.5" class="f-ptr"/>
+<line x1="226.0" y1="169" x2="290" y2="169" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="292" y="140" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="312.0" y="165.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">e1</text>
+<rect x="332" y="140" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="354.0" y="155" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="354.0" cy="169" r="3.5" class="f-ptr"/>
+<line x1="354.0" y1="169" x2="400" y2="169" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="402" y="140" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="422.0" y="165.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">old</text>
+<rect x="442" y="140" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="464.0" y="155" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="464.0" cy="169" r="3.5" class="f-ptr"/>
+<line x1="464.0" y1="169" x2="510" y2="169" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<text x="516" y="174" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" class="f-ink">…</text>
+<rect x="196.8" y="184" width="58.4" height="22" rx="11" class="f-paper s-ink" stroke-width="1.5"/>
+<text x="226.0" y="199" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" class="f-ink">write 1</text>
+<text x="20" y="239" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-muted">after 2nd push</text>
+<rect x="150" y="214" width="36" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="168.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">a</text>
+<rect x="186" y="214" width="80" height="40" rx="0" class="f-fld-bg s-ink" stroke-width="3"/>
+<text x="226.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">firstEdge</text>
+<circle cx="226.0" cy="243" r="3.5" class="f-ptr"/>
+<line x1="226.0" y1="243" x2="290" y2="243" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="292" y="214" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="312.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">e2</text>
+<rect x="332" y="214" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="354.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="354.0" cy="243" r="3.5" class="f-ptr"/>
+<line x1="354.0" y1="243" x2="400" y2="243" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="402" y="214" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="422.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">e1</text>
+<rect x="442" y="214" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="464.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="464.0" cy="243" r="3.5" class="f-ptr"/>
+<line x1="464.0" y1="243" x2="510" y2="243" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="512" y="214" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="532.0" y="239.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">old</text>
+<rect x="552" y="214" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="574.0" y="229" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="574.0" cy="243" r="3.5" class="f-ptr"/>
+<line x1="574.0" y1="243" x2="620" y2="243" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<text x="626" y="248" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" class="f-ink">…</text>
+<rect x="196.8" y="258" width="58.4" height="22" rx="11" class="f-paper s-ink" stroke-width="1.5"/>
+<text x="226.0" y="273" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" class="f-ink">write 2</text>
+<text x="20" y="359" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-muted">after push2</text>
+<rect x="150" y="334" width="36" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="168.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">a</text>
+<rect x="186" y="334" width="80" height="40" rx="0" class="f-fld-bg s-ink" stroke-width="3"/>
+<text x="226.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">firstEdge</text>
+<circle cx="226.0" cy="363" r="3.5" class="f-ptr"/>
+<line x1="226.0" y1="363" x2="290" y2="363" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="292" y="334" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="312.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">e2</text>
+<rect x="332" y="334" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="354.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="354.0" cy="363" r="3.5" class="f-ptr"/>
+<line x1="354.0" y1="363" x2="400" y2="363" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="402" y="334" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="422.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">e1</text>
+<rect x="442" y="334" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="464.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="464.0" cy="363" r="3.5" class="f-ptr"/>
+<line x1="464.0" y1="363" x2="510" y2="363" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<rect x="512" y="334" width="40" height="40" rx="0" class="f-paper s-ink" stroke-width="1.3"/>
+<text x="532.0" y="359.0" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14" text-anchor="middle" font-weight="bold" class="f-ink">old</text>
+<rect x="552" y="334" width="44" height="40" rx="0" class="f-fld-bg s-fld" stroke-width="1.3"/>
+<text x="574.0" y="349" font-family="Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11" text-anchor="middle" font-weight="normal" class="f-muted">next</text>
+<circle cx="574.0" cy="363" r="3.5" class="f-ptr"/>
+<line x1="574.0" y1="363" x2="620" y2="363" class="s-ptr" stroke-width="2" marker-end="url(#a-ptr)"/>
+<text x="626" y="368" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15" text-anchor="start" font-weight="normal" class="f-ink">…</text>
+<rect x="171.6" y="378" width="108.8" height="22" rx="11" class="f-paper s-ink" stroke-width="1.5"/>
+<text x="226.0" y="393" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" text-anchor="middle" font-weight="bold" class="f-ink">the only write</text>
+<line x1="20" y1="108" x2="680" y2="108" class="s-grey" stroke-width="1" stroke-dasharray="4,4"/>
+<line x1="20" y1="300" x2="680" y2="300" class="s-grey" stroke-width="1" stroke-dasharray="4,4"/>
+<text x="20" y="418" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-ink">The list at the end is the same. Two pushes write a.firstEdge twice;</text>
+<text x="20" y="438" font-family="Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" text-anchor="start" font-weight="normal" class="f-ink">push2 writes it once, with e2, and e1 never sits in a.firstEdge.</text>
 </svg>
