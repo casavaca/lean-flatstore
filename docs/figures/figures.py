@@ -1,0 +1,553 @@
+"""The SVG figures of the docs. `python3 docs/figures/figures.py [name ...]` rewrites the named
+figures (all of them when none is named) under docs/ and prints each path it wrote. To look at
+one as an image: `magick -density 150 docs/slotmap/img/store-map.svg /tmp/store-map.png`."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from svglib import *
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def store_map():
+    f = Fig(700, 340)
+    f.text(20, 30, "A store: one table per size class", 16, "start", "bold")
+    # left: the 32 tables
+    rows = [("class 0", "1 word", ""), ("class 1", "2 words", "node"), ("class 2", "3 words", "edge"),
+            ("class 3", "4 words", ""), ("class 4", "6 words", ""), ("⋮", "", ""),
+            ("class 31", "", "")]
+    x0, y0, rw, rh = 20, 50, 230, 32
+    f.text(x0, y0 - 4 + 0, "", 12)
+    for i, (c, w, k) in enumerate(rows):
+        y = y0 + i * rh
+        if c == "⋮":
+            f.text(x0 + 40, y + 21, "⋮", 16)
+            continue
+        hi = c == "class 2"
+        f.rect(x0, y, rw, rh - 4, col=(INK, "#ffffff"), sw=2.5 if hi else 1)
+        f.text(x0 + 10, y + 19, c, 13, "start", "bold" if hi else "normal")
+        f.text(x0 + 78, y + 19, w, 13, "start", fill=MUTED)
+        if k:
+            f.text(x0 + rw - 10, y + 19, k, 13, "end", "bold", mono=True)
+    f.text(x0, y0 + 7 * rh + 18, "A kind's width picks its class;", 13, "start", fill=MUTED)
+    f.text(x0, y0 + 7 * rh + 36, "kinds of one class share a table.", 13, "start", fill=MUTED)
+
+    # right: the table of class 2
+    tx, ty, tw, th = 300, 50, 380, 272
+    f.rect(tx, ty, tw, th, col=(INK, "#ffffff"), sw=1.5, rx=6)
+    f.text(tx + 12, ty + 22, "Table of class 2: slots 3 words wide", 14, "start", "bold")
+    f.line(x0 + rw, y0 + 2 * rh + 14, tx, ty + 22 + 0, INK, 1.5, arrow=True)
+
+    cw = 20
+    # hdr: one word per slot, contiguous
+    hx, hy = tx + 70, ty + 50
+    f.text(tx + 14, hy + 17, "hdr", 14, "start", "bold", fill=HDR[0], mono=True)
+    for s in range(5):
+        col = GREY if s == 0 else HDR
+        f.rect(hx + s * cw, hy, cw, 24, col=col, sw=1.2, rx=0)
+        f.text(hx + s * cw + cw / 2, hy + 17, str(s), 12, fill=MUTED if s == 0 else INK)
+    f.text(hx + 5 * cw + 12, hy + 17, "one word per slot", 13, "start", fill=MUTED)
+
+    # fld: three words per slot
+    fx, fy = tx + 70, ty + 140
+    f.text(tx + 14, fy + 17, "fld", 14, "start", "bold", fill=FLD[0], mono=True)
+    for s in range(5):
+        for j in range(3):
+            col = GREY if s == 0 else FLD
+            f.rect(fx + (3 * s + j) * cw, fy, cw, 24, col=col, sw=1.2, rx=0)
+        f.text(fx + 3 * s * cw + 1.5 * cw, fy + 42, f"slot {s}", 12, fill=MUTED)
+        # slot s's header word leads to slot s's field words
+        f.line(hx + s * cw + cw / 2, hy + 24, fx + 3 * s * cw + 1.5 * cw, fy, GREY[0], 1,
+               dash="3,3")
+    # brackets: slot boundaries
+    for s in range(6):
+        f.line(fx + 3 * s * cw, fy - 4, fx + 3 * s * cw, fy + 28, INK, 1.6)
+    f.rich(tx + 14, fy + 72, [("a field of slot ", {}), ("s", {"mono": True}),
+                              (" is at ", {}), ("fld[s × 3 + field index]", {"mono": True})], 13)
+    f.rich(tx + 14, fy + 94, [("next = 5", {"mono": True}), ("   first slot never used", {"fill": MUTED})], 13)
+    f.text(tx + 14, fy + 114, "slot 0 is retired when the table is made (grey)", 13, "start",
+           fill=MUTED)
+    return f.svg("A store holds one table per size class; a table is a header memory with one "
+                 "word per slot and a field memory with a slot's width of words per slot")
+
+
+def two_memories():
+    f = Fig(700, 320)
+    f.text(20, 30, "Chain: b made first (value 7, next .nil), then a (value 5, next b)", 15,
+           "start", "bold")
+    cw = 64
+    # hdr: one word per slot, drawn in the middle of the slot's column
+    hx, hy = 110, 72
+    f.text(20, hy + 24, "hdr", 15, "start", "bold", fill=HDR[0], mono=True)
+    hlab = ["retired", "b's hdr", "a's hdr"]
+    for s in range(3):
+        col = GREY if s == 0 else HDR
+        cx = hx + s * 2 * cw + cw / 2
+        f.rect(cx, hy, cw, 36, col=col, sw=1.3, rx=0)
+        f.text(cx + cw / 2, hy + 23, hlab[s], 12, fill=MUTED if s == 0 else INK)
+        f.text(cx + cw / 2, hy - 8, f"hdr[{s}]", 12, fill=MUTED, mono=True)
+    # fld: two words per slot
+    fx, fy = 110, 160
+    f.text(20, fy + 32, "fld", 15, "start", "bold", fill=FLD[0], mono=True)
+    vals = ["0", "0", "7", ".nil", "5", "b"]
+    labs = ["", "", "b.value", "b.next", "a.value", "a.next"]
+    for i in range(6):
+        col = GREY if i < 2 else FLD
+        if i == 5:
+            col = PTR
+        f.rect(fx + i * cw, fy, cw, 52, col=col, sw=1.3, rx=0)
+        f.text(fx + i * cw + cw / 2, fy + 40, vals[i], 15, mono=True,
+               fill=MUTED if i < 2 else INK, weight="bold" if i == 5 else "normal")
+        f.text(fx + i * cw + cw / 2, fy + 17, labs[i], 11, mono=True, fill=MUTED)
+        f.text(fx + i * cw + cw / 2, fy - 8, f"fld[{i}]", 12, fill=MUTED, mono=True)
+    for s in range(4):
+        f.line(fx + 2 * s * cw, hy - 24, fx + 2 * s * cw, fy + 56, INK, 2)
+    for s, name in enumerate(["slot 0", "slot 1: b", "slot 2: a"]):
+        f.text(fx + 2 * s * cw + cw, fy + 80, name, 14, weight="bold",
+               fill=MUTED if s == 0 else INK)
+    # a.next holds b's handle: it leads to slot 1
+    x5 = fx + 5 * cw + cw / 2
+    f.path(f"M {x5} {fy + 52} L {x5} {fy + 118} L {fx + 3 * cw} {fy + 118} L {fx + 3 * cw} {fy + 88}",
+           PTR[0], 2)
+    f.text(fx + 4 * cw, fy + 140, "b's handle: slot 1, generation 1", 13, fill=PTR[0])
+    # address formulas
+    f.text(fx + 6 * cw + 14, hy + 23, "hdr[slot]", 13, "start", mono=True)
+    f.text(fx + 6 * cw + 14, fy + 22, "fld[slot × 2", 13, "start", mono=True)
+    f.text(fx + 6 * cw + 14, fy + 40, "    + index]", 13, "start", mono=True)
+    return f.svg("Two memories: hdr holds one header word per slot, fld holds two field words per "
+                 "slot; a.next in fld[5] holds a handle to slot 1, where b is")
+
+
+def word_bits():
+    f = Fig(700, 306)
+    f.text(20, 30, "One word, three readings: the generation is in the same bits", 16, "start",
+           "bold")
+    x1, x2, x3, x4 = 200, 420, 480, 680          # bits 20+ | bit 19 | bits 0-18
+    f.text((x1 + x2) / 2, 62, "bits 20 and up", 13, fill=MUTED)
+    f.text((x2 + x3) / 2, 62, "bit 19", 13, fill=MUTED)
+    f.text((x3 + x4) / 2, 62, "bits 0 – 18", 13, fill=MUTED)
+    rows = [
+        ("hdr[1]", "b is alive", "= 2^19 + 1", [(x1, x2, HDR, "kind = 0"), (x2, x3, HDR, "1"),
+                                                (x3, x4, GEN, "generation = 1")]),
+        ("hdr[1]", "after b is freed", "= 1", [(x1, x2, HDR, "next free slot = 0"),
+                                               (x2, x3, HDR, "0"),
+                                               (x3, x4, GEN, "generation = 1")]),
+        ("fld[5]", "a.next: b's handle", "= 2^19 + 1", [(x1, x3, PTR, "slot = 1"),
+                                                        (x3, x4, GEN, "generation = 1")]),
+    ]
+    y = 74
+    for name, what, val, cells in rows:
+        f.rich(20, y + 20, [(name, {"mono": True, "weight": "bold",
+                                    "fill": HDR[0] if name.startswith("hdr") else FLD[0]}),
+                            (" " + val, {"mono": True})], 14)
+        f.text(20, y + 38, what, 12, "start", fill=MUTED)
+        for a, b_, col, lab in cells:
+            f.rect(a, y, b_ - a, 44, col=col, sw=1.5, rx=0)
+            f.text((a + b_) / 2, y + 27, lab, 14, weight="bold" if col is GEN else "normal")
+        f.text(x1 - 10, y + 27, "", 12)
+        y += 64
+        if name == "hdr[1]" and what.startswith("after"):
+            y += 12
+    # labels for bit 19 in the header rows
+    f.text((x2 + x3) / 2, 74 + 44 + 14, "live bit", 12, fill=HDR[0])
+    f.text((x2 + x3) / 2, 138 + 44 + 14, "live bit", 12, fill=HDR[0])
+    # the generation column is the point
+    f.rect(x3 - 4, 68, x4 - x3 + 8, 196, col=None, sw=2.5, rx=4, fill="none",
+           stroke=GEN[0], dash="6,4")
+    f.rich(x3 - 4, 290, [("h % 2^19", {"mono": True, "weight": "bold"}),
+                         (" reads it out of all three", {})], 13)
+    return f.svg("The same bits read as a header and as a handle: bits 0 to 18 are the "
+                 "generation in both; bit 19 is the live bit of a header and the lowest bit of a "
+                 "handle's slot number")
+
+
+def back_pointer():
+    f = Fig(700, 370)
+    f.text(20, 30, "next owning: a holds b, and par[1] says which field holds it", 15, "start",
+           "bold")
+    cw = 64
+    x0 = 110
+    # par: one word per slot
+    py = 78
+    f.text(20, py + 25, "par", 15, "start", "bold", fill=PAR[0], mono=True)
+    pv = ["0", "161", "0"]
+    for sl in range(3):
+        col = GREY if sl == 0 else PAR
+        cx = x0 + sl * 2 * cw + cw / 2
+        f.rect(cx, py, cw, 40, col=col, sw=2.5 if sl == 1 else 1.3, rx=0)
+        f.text(cx + cw / 2, py + 26, pv[sl], 15, mono=True, weight="bold" if sl == 1 else "normal",
+               fill=MUTED if sl == 0 else INK)
+        f.text(cx + cw / 2, py - 8, f"par[{sl}]", 12, fill=MUTED, mono=True)
+    f.text(x0 + 4 * cw + cw, py + 60, "0: nothing owns a", 12, fill=MUTED)
+    # fld
+    fy = 200
+    f.text(20, fy + 32, "fld", 15, "start", "bold", fill=FLD[0], mono=True)
+    vals = ["0", "0", "7", ".nil", "5", "b"]
+    labs = ["", "", "b.value", "b.next", "a.value", "a.next"]
+    for i in range(6):
+        col = GREY if i < 2 else FLD
+        if i == 5:
+            col = PTR
+        f.rect(x0 + i * cw, fy, cw, 52, col=col, sw=2.5 if i == 5 else 1.3, rx=0)
+        f.text(x0 + i * cw + cw / 2, fy + 40, vals[i], 15, mono=True,
+               fill=MUTED if i < 2 else INK, weight="bold" if i == 5 else "normal")
+        f.text(x0 + i * cw + cw / 2, fy + 17, labs[i], 11, mono=True, fill=MUTED)
+        f.text(x0 + i * cw + cw / 2, fy - 8, f"fld[{i}]", 12, fill=MUTED, mono=True)
+    for sl in range(4):
+        f.line(x0 + 2 * sl * cw, py - 24, x0 + 2 * sl * cw, fy + 56, INK, 2)
+    for sl, name in enumerate(["slot 0", "slot 1: b", "slot 2: a"]):
+        f.text(x0 + 2 * sl * cw + cw, fy + 80, name, 14, weight="bold",
+               fill=MUTED if sl == 0 else INK)
+    # a.next holds b
+    x5 = x0 + 5 * cw + cw / 2
+    f.path(f"M {x5} {fy + 52} L {x5} {fy + 118} L {x0 + 3 * cw} {fy + 118} L {x0 + 3 * cw} {fy + 88}",
+           PTR[0], 2)
+    f.text(x0 + 4 * cw, fy + 140, "a.next holds b", 13, fill=PTR[0])
+    # par[1] names the field fld[5]
+    f.path(f"M {x0 + 3 * cw} {py + 40} C {x0 + 3 * cw} {py + 100}, {x5} {fy - 70}, {x5} {fy - 22}",
+           PAR[0], 2.5)
+    f.text(x0 + 6 * cw + 14, py + 14, "par[slot]", 13, "start", mono=True)
+    f.text(x0 + 6 * cw + 14, py + 40, "161 = 5 × 32 + 1", 13, "start", mono=True, fill=PAR[0],
+           weight="bold")
+    f.text(x0 + 6 * cw + 14, py + 60, "field address 5,", 13, "start", fill=PAR[0])
+    f.text(x0 + 6 * cw + 14, py + 78, "class 1", 13, "start", fill=PAR[0])
+    f.text(x0 + 6 * cw + 14, fy + 22, "names the field", 13, "start", "bold", fill=PAR[0])
+    f.text(x0 + 6 * cw + 14, fy + 40, "a.next, not a", 13, "start", "bold", fill=PAR[0])
+    return f.svg("A third memory par, one word per slot: par[1] = 161 = 5 * 32 + 1 names the "
+                 "field fld[5] (a.next) of class 1, which holds b")
+
+
+def _hword(f, x, y, top, live, gen, gen_hi=None, h=36):
+    """A header word drawn as its three fields: bits 20 and up, bit 19, bits 0-18."""
+    f.rect(x, y, 84, h, col=HDR, sw=1.3, rx=0)
+    f.rect(x + 84, y, 34, h, col=HDR, sw=1.3, rx=0)
+    f.rect(x + 118, y, 62, h, col=GEN, sw=3 if gen_hi else 1.3, rx=0, stroke=gen_hi)
+    f.text(x + 42, y + h / 2 + 5, top, 13)
+    f.text(x + 101, y + h / 2 + 5, live, 13)
+    f.text(x + 149, y + h / 2 + 5, gen, 13, weight="bold")
+
+
+def slot_life():
+    f = Fig(700, 410)
+    f.text(20, 30, "Slot 3, freed and handed out again", 16, "start", "bold")
+    px = [20, 255, 490]
+    heads = ["1. alloc", "2. free h", "3. alloc"]
+    words = [("kind k", "1", "gen 1"), ("link 0", "0", "gen 1"), ("kind k", "1", "gen 2")]
+    fh = ["0", "3", "0"]
+    notes = [[("h", " = slot 3, gen 1")], [("", "slot 3 is on the free list")],
+             [("h'", " = slot 3, gen 2")]]
+    for i in range(3):
+        x = px[i]
+        f.text(x, 64, heads[i], 14, "start", "bold")
+        f.text(x, 88, "hdr[3]", 12, "start", mono=True, fill=HDR[0])
+        _hword(f, x, 96, *words[i], gen_hi=INK if i == 2 else None)
+        if i == 0:
+            for lx, lab in [(42, "kind / link"), (101, "live"), (149, "generation")]:
+                f.text(x + lx, 147, lab, 11, fill=MUTED)
+        f.rich(x, 172, [("freeHead = ", {"mono": True}), (fh[i], {"mono": True, "weight": "bold"})],
+               13)
+        n = notes[i][0]
+        if n[0]:
+            f.rich(x, 196, [(n[0], {"mono": True, "weight": "bold", "fill": PTR[0]}),
+                            (n[1], {"fill": PTR[0]})], 13)
+        else:
+            f.text(x, 196, n[1], 13, "start", fill=MUTED)
+        if i < 2:
+            f.line(x + 186, 114, px[i + 1] - 8, 114, INK, 1.5, arrow=True)
+    f.text(px[2] + 149, 150, "counted up", 12, fill=INK, weight="bold")
+
+    # the check: alive compares the whole header word
+    y = 236
+    f.line(20, y - 10, 680, y - 10, GREY[0], 1, dash="4,4")
+    f.text(20, y + 14, "After step 3, alive compares hdr[3] with the header the handle expects:",
+           13, "start", fill=MUTED)
+    rows = [("h", "gen 1", False, "differs: h reads as dead"),
+            ("h'", "gen 2", True, "equal: h' is alive")]
+    yy = y + 34
+    for name, g, ok, verdict in rows:
+        f.rich(20, yy + 23, [("alive ", {"mono": True}),
+                             (name, {"mono": True, "weight": "bold", "fill": PTR[0]})], 14)
+        f.text(110, yy + 23, "expects", 13, "start", fill=MUTED)
+        _hword(f, 170, yy, "kind k", "1", g, h=34, gen_hi=None if ok else BAD[0])
+        f.text(362, yy + 23, "vs", 13, fill=MUTED)
+        _hword(f, 382, yy, "kind k", "1", "gen 2", h=34, gen_hi=None if ok else BAD[0])
+        if ok:
+            f.text(576, yy + 23, verdict, 13, "start", "bold", fill=OK)
+        else:
+            f.rect(570, yy + 2, 118, 30, col=BAD, sw=1.5, rx=4)
+            f.text(629, yy + 22, "differs: dead", 13, weight="bold", fill=BAD[0])
+        yy += 54
+    f.text(170 + 90, yy + 6, "from the handle", 12, fill=MUTED)
+    f.text(382 + 90, yy + 6, "hdr[3]", 12, fill=MUTED, mono=True)
+    return f.svg("Slot 3 is allocated with generation 1, freed, and allocated again with "
+                 "generation 2; the old handle at generation 1 no longer matches the header and "
+                 "reads as dead")
+
+
+def _chain(f, x, y, objs, tail, written=False, gap=30, h=40):
+    """Objects in a row, each [name | own field], the field's arrow to the next object.
+
+    objs: list of (name, field, name_width, field_width). tail: what the last field holds,
+    "empty" or "rest" (the rest of the list). written: outline the first object's field.
+    Returns the x of each object's left edge."""
+    xs = []
+    for i, (name, fld, nw, fw) in enumerate(objs):
+        xs.append(x)
+        f.rect(x, y, nw, h, col=(INK, "#ffffff"), sw=1.3, rx=0)
+        f.text(x + nw / 2, y + h / 2 + 5, name, 14, weight="bold")
+        hi = written and i == 0
+        f.rect(x + nw, y, fw, h, col=FLD, sw=3 if hi else 1.3, rx=0,
+               stroke=INK if hi else None)
+        f.text(x + nw + fw / 2, y + 15, fld, 11, mono=True, fill=MUTED)
+        last = i == len(objs) - 1
+        cx, cy = x + nw + fw / 2, y + h - 11
+        if last and tail == "empty":
+            f.text(cx, cy + 5, "empty", 12, fill=MUTED)
+        else:
+            f.raw(f'<circle cx="{cx}" cy="{cy}" r="3.5" fill="{PTR[0]}"/>')
+            nx = x + nw + fw + gap
+            if last:
+                f.line(cx, cy, nx - 2, cy, PTR[0], 2, arrow=True)
+                f.text(nx + 4, cy + 5, "…", 15, "start")
+            else:
+                f.line(cx, cy, nx - 2, cy, PTR[0], 2, arrow=True)
+        x = x + nw + fw + gap
+    return xs
+
+
+def _badge(f, x, y, text, col=INK):
+    f.rect(x, y, 8 + 7.2 * len(text), 22, col=(col, "#ffffff"), sw=1.5, rx=11)
+    f.text(x + 4 + 3.6 * len(text), y + 15, text, 12, weight="bold", fill=col)
+
+
+def push2_graph():
+    f = Fig(700, 450)
+    f.text(20, 30, "Two edges pushed onto a's list: e1 first, then e2", 16, "start", "bold")
+    A = ("a", "firstEdge", 36, 80)
+    E = lambda n: (n, "next", 40, 44)
+    X0, G = 150, 26
+    rows = [
+        (56, "before", [A, E("old")], None),
+        (140, "after 1st push", [A, E("e1"), E("old")], "write 1"),
+        (214, "after 2nd push", [A, E("e2"), E("e1"), E("old")], "write 2"),
+        (334, "after push2", [A, E("e2"), E("e1"), E("old")], "the only write"),
+    ]
+    f.text(20, 128, "two pushFirstEdge calls", 13, "start", "bold", mono=True)
+    f.text(20, 322, "one push2FirstEdge", 13, "start", "bold", mono=True)
+    for y, lab, objs, badge in rows:
+        f.text(20, y + 25, lab, 13, "start", fill=MUTED)
+        _chain(f, X0, y, objs, "rest", written=badge is not None, gap=G)
+        if badge:
+            _badge(f, X0 + 36 + 40 - 4 - 3.6 * len(badge), y + 44, badge)
+    f.line(20, 108, 680, 108, GREY[0], 1, dash="4,4")
+    f.line(20, 300, 680, 300, GREY[0], 1, dash="4,4")
+    f.text(20, 418, "The list at the end is the same. Two pushes write a.firstEdge twice;", 13,
+           "start")
+    f.text(20, 438, "push2 writes it once, with e2, and e1 never sits in a.firstEdge.", 13,
+           "start")
+    return f.svg("Two pushFirstEdge calls write a.firstEdge twice, first with e1 and then with "
+                 "e2; push2FirstEdge writes it once, with e2, and e1 never sits in the field. "
+                 "The list at the end is the same")
+
+
+def push2_stack():
+    f = Fig(700, 450)
+    f.text(20, 30, "pushTwo: cells holding 1 and 2 pushed onto a's list", 16, "start", "bold")
+    C = lambda n: (n, "next", 40, 48)
+    X0, G = 200, 30
+    rows = [
+        (56, "before", [C("a: 0")], None),
+        (140, "after pushNext 1", [C("a: 0"), C("1")], "write 1"),
+        (214, "after pushNext 2", [C("a: 0"), C("2"), C("1")], "write 2"),
+        (334, "after push2Next 1 2", [C("a: 0"), C("2"), C("1")], "the only write"),
+    ]
+    rows = [(y, l, [("a: 0", "next", 52, 48)] + o[1:], bd) for y, l, o, bd in rows]
+    f.text(20, 128, "two pushNext calls", 13, "start", "bold", mono=True)
+    f.text(20, 322, "one push2Next", 13, "start", "bold", mono=True)
+    for y, lab, objs, badge in rows:
+        f.text(20, y + 25, lab, 13, "start", fill=MUTED)
+        xs = _chain(f, X0, y, objs, "empty", written=badge is not None, gap=G)
+        if badge:
+            _badge(f, X0 + 52 + 24 - 4 - 3.6 * len(badge), y + 44, badge)
+        if lab.startswith("after push2"):
+            # r.ptr is the cell holding 2, the list's new head
+            x2 = xs[1] + 20
+            f.line(x2 + 100 + 60, y + 64, x2 + 4, y + 44, PTR[0], 2, arrow=True)
+            f.text(x2 + 166, y + 70, "r.ptr", 14, "start", "bold", mono=True, fill=PTR[0])
+    f.line(20, 108, 680, 108, GREY[0], 1, dash="4,4")
+    f.line(20, 300, 680, 300, GREY[0], 1, dash="4,4")
+    f.text(20, 418, "The list at the end is the same. Two pushNext calls write a's next twice;",
+           13, "start")
+    f.text(20, 438, "push2Next writes it once, with the cell holding 2.", 13, "start")
+    return f.svg("pushTwo: two pushNext calls write a.next twice, first with the cell holding 1 "
+                 "and then with the cell holding 2; push2Next writes it once, with the cell "
+                 "holding 2, which is r.ptr")
+
+
+def ctor_law():
+    f = Fig(700, 418)
+    f.text(20, 30, "A macro bug that swaps two arguments, and what catches it", 16, "start", "bold")
+    f.rich(20, 60, [("new s a b", {"mono": True, "weight": "bold"}),
+                    ("  for a kind declared with fields ", {}), ("src, dst", {"mono": True}),
+                    ("  should store ", {}), ("src := a, dst := b", {"mono": True})], 13)
+
+    # left: the writer and its witness come from one list
+    lx = 20
+    f.text(lx, 96, "What the buggy macro builds", 14, "start", "bold")
+    f.rect(lx + 60, 110, 140, 34, col=BAD, sw=1.5, rx=4)
+    f.rich(lx + 130, 132, [("values: [", {"mono": True}), ("b", {"mono": True, "weight": "bold"}),
+                           (", ", {"mono": True}), ("a", {"mono": True, "weight": "bold"}),
+                           ("]", {"mono": True})], 13, anchor="middle")
+    f.text(lx + 210, 124, "one list,", 12, "start", fill=BAD[0])
+    f.text(lx + 210, 140, "swapped", 12, "start", fill=BAD[0])
+    bh = 58
+    f.rect(lx, 200, 140, bh, col=FLD, sw=1.5, rx=4)
+    f.text(lx + 70, 222, "writer wr", 13, weight="bold")
+    f.text(lx + 70, 244, "src := b, dst := a", 12, mono=True)
+    f.rect(lx + 164, 200, 166, bh, col=GREY, sw=1.5, rx=4)
+    f.text(lx + 164 + 83, 222, "WritesFields proof", 13, weight="bold")
+    f.text(lx + 164 + 83, 244, "init: src ↦ b, dst ↦ a", 12, mono=True)
+    f.line(lx + 100, 144, lx + 70, 198, INK, 1.5, arrow=True)
+    f.line(lx + 160, 144, lx + 164 + 83, 198, INK, 1.5, arrow=True)
+    f.text(lx + 152, 236, "=", 18, weight="bold", fill=MUTED)
+    f.text(lx + 175, 284, "they agree, so the proof typechecks:", 12, fill=MUTED)
+    f.text(lx + 175, 300, "WritesFields cannot see the swap", 12, fill=MUTED)
+
+    # right: new.eq_alloc builds its init from the declared fields alone
+    rx = 380
+    f.line(362, 84, 362, 320, GREY[0], 1, dash="4,4")
+    f.rich(rx, 96, [("new.eq_alloc", {"mono": True, "weight": "bold"})], 14)
+    f.rect(rx + 30, 110, 260, 34, col=(INK, "#ffffff"), sw=1.5, rx=4)
+    f.text(rx + 160, 132, "init: src ↦ a, dst ↦ b", 13, mono=True)
+    f.text(rx + 62, 176, "i-th declared field ↦ i-th argument", 12, "start", fill=MUTED)
+    f.line(rx + 50, 146, rx + 50, 198, INK, 1.5, arrow=True)
+    f.rect(rx + 30, 200, 260, bh, col=BAD, sw=2.5, rx=4)
+    f.text(rx + 160, 222, "wr = initFields … init ?", 13, mono=True, weight="bold")
+    f.text(rx + 160, 244, "src: wr writes b, init has a", 12, fill=BAD[0])
+    f.path(f"M {lx + 30} {200 + bh} L {lx + 30} 334 L {rx + 40} 334 L {rx + 40} {200 + bh + 2}",
+           INK, 1.5)
+    f.text(lx + 200, 350, "the same wr", 12, fill=MUTED)
+    f.text(rx + 165, 284, "the proof fails, and slot_schema", 12, fill=BAD[0], weight="bold")
+    f.text(rx + 165, 300, "reports an error on the schema", 12, fill=BAD[0], weight="bold")
+    f.text(20, 380, "The left proof only checks the writer against itself. The right one checks it",
+           13, "start")
+    f.text(20, 400, "against an init built independently, from the order the fields are declared in.",
+           13, "start")
+    return f.svg("A swapped argument list gives a writer and a WritesFields proof that agree with "
+                 "each other; new.eq_alloc builds its init from the declared fields and fails on "
+                 "the swapped writer")
+
+
+def _obj(f, x, y, name, field, nw=40, fw=48, h=40, dead=False, dot=True):
+    col = GREY if dead else (INK, "#ffffff")
+    f.rect(x, y, nw, h, col=col, sw=1.3, rx=0, dash="4,3" if dead else None)
+    f.text(x + nw / 2, y + h / 2 + 5, name, 14, weight="bold", fill=MUTED if dead else INK)
+    if field:
+        f.rect(x + nw, y, fw, h, col=GREY if dead else FLD, sw=1.3, rx=0,
+               dash="4,3" if dead else None)
+        f.text(x + nw + fw / 2, y + 15, field, 11, mono=True, fill=MUTED)
+        if dot:
+            f.raw(f'<circle cx="{x + nw + fw / 2}" cy="{y + h - 11}" r="3.5" fill="{PTR[0]}"/>')
+    return x + nw + fw / 2, y + h - 11
+
+
+def free_owned():
+    f = Fig(700, 340)
+    f.text(20, 30, "free and ownership: p.next owns c", 16, "start", "bold")
+    # before, shared
+    for px, title in [(20, "free c"), (370, "free p")]:
+        f.text(px, 64, title, 15, "start", "bold", mono=True)
+        f.text(px, 84, "before:", 12, "start", fill=MUTED)
+        cx, cy = _obj(f, px + 60, 70, "p", "next")
+        f.line(cx, cy, px + 60 + 88 + 40 - 2, cy, PTR[0], 2, arrow=True)
+        _obj(f, px + 60 + 88 + 40, 70, "c", "", dot=False)
+        f.text(px + 60 + 88 + 40 + 50, 95, "", 12)
+    f.line(355, 50, 355, 330, GREY[0], 1, dash="4,4")
+    # left: refused
+    px = 20
+    f.text(px, 150, "after:", 12, "start", fill=MUTED)
+    cx, cy = _obj(f, px + 60, 136, "p", "next")
+    f.line(cx, cy, px + 188 - 2, cy, PTR[0], 2, arrow=True)
+    _obj(f, px + 188, 136, "c", "", dot=False)
+    f.rect(px + 60, 192, 230, 30, col=BAD, sw=1.5, rx=4)
+    f.text(px + 175, 212, "refused: c has an owner", 13, weight="bold", fill=BAD[0])
+    f.text(px, 248, "If it ran, p.next would hold a dead", 12, "start")
+    f.text(px, 264, "object, and an unchecked read down", 12, "start")
+    f.text(px, 280, "the list would read a dead slot.", 12, "start")
+    f.text(px, 306, "Free c through its owner:", 12, "start")
+    f.text(px, 324, "s.freeAt p Stack.CellOwn.next", 12, "start", "bold", mono=True)
+    # right: leak, not dangle
+    px = 370
+    f.text(px, 150, "after:", 12, "start", fill=MUTED)
+    _obj(f, px + 60, 136, "p", "next", dead=True, dot=False)
+    _obj(f, px + 188, 136, "c", "", dot=False)
+    f.text(px + 60 + 44, 196, "dead", 12, fill=MUTED)
+    f.text(px + 208, 196, "alive, no owner", 12, "start", weight="bold")
+    f.text(px, 248, "c is leaked: nothing owns it, but it", 12, "start")
+    f.text(px, 264, "is alive, readable through a handle", 12, "start")
+    f.text(px, 280, "you kept, and can still be freed.", 12, "start")
+    f.text(px, 306, "No own field is left pointing at a dead object.", 12, "start")
+    return f.svg("free c is refused while p.next owns c; free p leaves c alive with no owner "
+                 "(leaked, not dangling)")
+
+
+def mem_write():
+    f = Fig(700, 350)
+    f.text(20, 30, "A memory is an array; reads past its end answer 0", 16, "start", "bold")
+    X0, cw, ch = 190, 44, 34
+    for i in range(10):
+        f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
+
+    def row(y, label, sub, cells):
+        f.text(20, y + 15, label, 13, "start", "bold")
+        if sub:
+            f.text(20, y + 31, sub, 12, "start", fill=MUTED)
+        for i, kind in enumerate(cells):
+            x = X0 + i * cw
+            if kind == "old":
+                f.rect(x, y, cw, ch, col=(INK, "#ffffff"), sw=1.2, rx=0)
+                f.text(x + cw / 2, y + 22, "·", 15)
+            elif kind == "new":
+                f.rect(x, y, cw, ch, col=(INK, "#ffffff"), sw=3, rx=0)
+                f.text(x + cw / 2, y + 22, "v", 15, weight="bold", mono=True)
+            elif kind == "zero":
+                f.rect(x, y, cw, ch, col=GREY, sw=1.2, rx=0)
+                f.text(x + cw / 2, y + 22, "0", 14, mono=True, fill=MUTED)
+            elif kind == "past":
+                f.rect(x, y, cw, ch, col=GREY, sw=1.2, rx=0, dash="3,3", fill="#ffffff")
+                f.text(x + cw / 2, y + 22, "0", 14, mono=True, fill=GREY[0])
+
+    row(76, "size 6", "", ["old"] * 6 + ["past"] * 4)
+    f.text(X0 + 8 * cw, 128, "not stored: read answers 0", 12, fill=MUTED)
+    f.line(20, 144, 680, 144, GREY[0], 1, dash="4,4")
+    row(160, "write word 5", "overwritten in place", ["old"] * 5 + ["new"])
+    row(220, "write word 6", "pushed: size 7", ["old"] * 6 + ["new"])
+    row(280, "write word 8", "zeros, then v: size 9", ["old"] * 6 + ["zero", "zero", "new"])
+    f.text(20, 340, "Mem.put tests in this order: word = size (push), word < size (set), "
+           "else grow with zeros.", 12, "start", fill=MUTED)
+    return f.svg("A memory of size 6: a write to word 5 overwrites in place, a write to word 6 "
+                 "pushes, a write to word 8 grows the array with zeros first; a read past the "
+                 "end answers 0")
+
+
+FIGS = {
+    "store-map": (store_map, "slotmap/img/store-map.svg"),
+    "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
+    "word-bits": (word_bits, "slotmap/img/word-bits.svg"),
+    "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
+    "slot-life": (slot_life, "slotmap/img/slot-life.svg"),
+    "push2-first-edge": (push2_graph, "slotmap/img/push2-first-edge.svg"),
+    "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
+    "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
+    "free-owned": (free_owned, "slotmap/img/free-owned.svg"),
+    "mem-write": (mem_write, "img/mem-write.svg"),
+}
+
+if __name__ == "__main__":
+    for name in sys.argv[1:] or FIGS:
+        fn, rel = FIGS[name]
+        p = os.path.join(REPO, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").write(fn())
+        print(p)
