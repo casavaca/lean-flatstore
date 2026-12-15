@@ -1,4 +1,4 @@
-# FlatStore design
+# The memory under FlatStore
 
 FlatStore is a Lean library of mutable data structures whose contents live in flat arrays of
 64-bit words. This file is about the layer every structure shares: `Mem`, the memory those arrays
@@ -309,7 +309,7 @@ needs care.*
 
 Each push still checks capacity. The slot map uses `writeBatch` in the constructor of a kind with
 at least two data fields, each one word wide, and so in each object `newBatch` makes
-([`slotmap/design.md`](slotmap/design.md#the-laws-of-the-generated-constructors)).
+([`slotmap/design.md`](slotmap/design.md#writing-a-schema) says which kinds).
 
 `Mem.writeBatch` takes the pushes, the ordinary writer `wr`, and a proof `h` that they agree:
 

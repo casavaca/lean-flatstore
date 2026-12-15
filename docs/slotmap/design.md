@@ -62,6 +62,19 @@ codec dictionary and no closure call. The macro also proves `Graph.edge.new.eq_a
 equals `alloc` with the `i`-th argument in the `i`-th field. [alloc](#alloc) below says why that
 equation is needed on top of `writesFields_of`.
 
+Which line of writes a kind gets depends on its data fields:
+
+| the kind's data fields | the writer `new` hands `allocW` |
+|---|---|
+| two or more, each one word wide | `Mem.writeBatch` with a push per field, and the straight line |
+| one field, or any field of two or more words | the straight line alone |
+
+`Mem.writeBatch` tests once whether the slot starts at the end of the array; if it does, the
+fields are pushed, and otherwise the straight line runs
+([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)). Own fields are in neither
+line: in an owning store they are emptied by a line of their own, described under
+[ownership](#ownership).
+
 A kind of a plain store also gets `newBatch`, which makes `m` objects of the kind in one call:
 
 ```lean
