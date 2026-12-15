@@ -468,42 +468,106 @@ equation fixes their order.
 
 ## Laws
 
-The laws of the slot map and of ownership, no `sorry`, depending only on `propext`,
-`Classical.choice` and `Quot.sound`. **None of them has a capacity hypothesis**: the store's
-arithmetic is `Nat`, so the laws hold of every store, and a run-time limit is only memory,
-not a side condition.
+A **law** is a theorem about the operations. It holds for every store and every handle that meet
+its own hypotheses, such as `alive s p`. That includes a handle built by hand out of any `Nat`:
+`alive` reads the header of the slot the handle names, and a slot past the ones in use is dead.
+**No law has a capacity hypothesis.** The store's arithmetic is `Nat`, so the only run-time limit
+is memory. Every law is proved with no `sorry`, and depends only on `propext`, `Classical.choice`
+and `Quot.sound`. The laws here are those of `MemMap` (`FlatStore/MemPrim/Spec.lean`); ownership
+adds its own ([Ownership](#ownership)).
+
+![four stores in a row: a set, a new and a free each change only the outlined words](img/laws.svg)
+
+*Section 1's table, four stores in a row. Each step writes only the outlined words. The line under
+each store names the laws that say what can be read from it.*
+
+The laws, grouped by what they say. "Every other handle" means a handle with another kind number
+or another raw number.
+
+**A write changes one place.**
+
+- `get_set_self`: after `set s p f v`, with `p` alive in `s`, `p`'s field `f` reads `v`.
+- `get_set_other`: every other location reads as before. A location, `loc p f`, is the kind
+  number, the handle and the field's index. `get_set_field` is the case of two fields of one
+  object.
+- `alive_set`: `set` changes no handle's liveness.
+
+**A dead handle reads the default, and `alloc` and `free` leave the others alone.**
+
+- `get_dead`: a dead handle reads `dflt f` in every field.
+- `alloc_fresh`: the new handle was dead before, and is alive after with the given fields. Every
+  other handle keeps its liveness and its fields.
+- `alive_alloc_kind_ne`, `alive_allocW_kind_ne`: an allocation of another kind number leaves
+  every handle's liveness alone, with no condition on the handle. They carry a liveness proof
+  across an allocation ([Operations](#operations)).
+- `free_dead`: after `free s p`, `p` is dead. Every other handle keeps its liveness and its
+  fields.
+- `raw_ne_zero`: a live handle's raw number is not `0`.
+
+**Freed stays freed.** `Freed s p` says that `p`'s slot has a later generation than `p`, or is
+dead at `p`'s generation. `freed_free_self`: freeing a live `p` makes it freed. `freed_set`,
+`freed_free` and `freed_alloc`: a `set`, a `free` or an `alloc` keeps it freed.
+`not_alive_of_freed`: a freed handle is dead. So a handle freed once is dead in every store reached
+from there, however many operations later. In the figure, that is `b`.
+
+**The shortcuts equal the checked forms.** `getA_eq_get`, `setA_eq_set`, `get2_eq` and `modify_eq`
+say that `getA`, `setA`, `get2` and `modify` give what `get` and `set` give. So the laws of `get`
+and `set` cover them, and they need none of their own.
+
+**A writer that writes the fields is `alloc`.** `allocW_eq` takes `allocW` to `alloc`.
+`allocBatchW_eq_allocSeq` takes `allocBatchW` to `allocSeq`, which is `m` `alloc`s in a row, and
+`allocSeq_zero` and `allocSeq_succ` unroll it. So the laws of `alloc` hold of what a generated
+`new` and `newBatch` make.
+
+`Test/Graph.lean` proves a client fact from the laws alone: `addEdge` puts the new edge at the
+head of the list (`firstEdge_addEdge`).
+
+<details><summary>The statements</summary>
+
+With `s : MemMap K`. The `MemMap.` prefix is left out.
 
 | law | statement |
 |---|---|
 | `get_set_self` | `alive s p → get (set s p f v) p f = v` |
-| `get_set_other`, `get_set_field` | writing one location leaves every other location unchanged |
+| `get_set_other` | `loc p f ≠ loc q g → get (set s p f v) q g = get s q g` |
+| `get_set_field` | `f ≠ g → get (set s p f v) p g = get s p g` |
+| `alive_set` | `alive (set s p f v) q = alive s q` |
 | `get_dead` | `alive s p = false → get s p f = dflt f` |
-| `getA_eq_get` | `getA s p f h = get s p f` |
-| `get2_eq` | `get2 s p f g = (get s p f, get s p g)` |
-| `modify_eq` | `modify s p f g = set s p f (g (get s p f))` |
-| `setA_eq_set` | `setA s p f v h = set s p f v` |
 | `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).store p = alive s p` |
 | `alive_allocW_kind_ne` | the same of `allocW`, the form a generated `new` allocates through |
-| `alive_set` | `set` does not change which handles are alive |
-| `raw_ne_zero` | a live handle is not the default handle |
-| `alloc_fresh` | the new handle was dead and is alive with the given fields; every other handle keeps its liveness and its fields |
-| `free_dead` | after `free s p`, `p` is dead; every other handle keeps its liveness and its fields |
-| `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` | a handle that has been freed reads as dead in every store reached from there, however many operations later |
-| `allocW_eq` | `allocW` with a writer that writes exactly `init`'s fields is `alloc` of `init` |
-| `allocBatchW_eq_allocSeq` | a batch whose `i`-th writer writes `init i` is `allocSeq` of `init` |
-| `allocSeq_zero`, `allocSeq_succ` | `allocSeq` unrolled: none, or one `alloc` and then the rest |
+| `raw_ne_zero` | `alive s p → p.raw ≠ 0` |
+| `getA_eq_get` | `getA s p f h = get s p f` |
+| `setA_eq_set` | `setA s p f v h = set s p f v` |
+| `get2_eq` | `get2 s p f g = (get s p f, get s p g)` |
+| `modify_eq` | `modify s p f g = set s p f (g (get s p f))` |
+| `freed_free_self` | `alive s p → Freed (free s p) p` |
+| `freed_set`, `freed_free` | `Freed s p → Freed (set s q f v) p`, and the same of `free s q` |
+| `freed_alloc` | `Freed s p → Freed (alloc s k' init).store p` |
+| `not_alive_of_freed` | `Freed s p → alive s p = false` |
 
-They hold for every handle, live or dead, including one built by hand out of a `Nat` too large for
-a word: `alive` reads the header of the slot the handle names, and a slot past the ones in use is
-dead. They carry no invariant for the client to thread through, and `getA` is covered by the same
-laws as `get`. `Test/Graph.lean` proves a client fact (`addEdge` puts the new edge at the head of
-the list) from the laws alone.
+`alloc_fresh` and `free_dead`, as in `Spec.lean`, with `u : MemMap K`:
+
+```lean
+alloc_fresh (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).store.alive (u.alloc k init).ptr ∧
+    u.alive (u.alloc k init).ptr = false ∧
+    (∀ f, (u.alloc k init).store.get (u.alloc k init).ptr f = init f) ∧
+    ∀ {k' : K} (q : Ptr k'),
+      (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (u.alloc k init).ptr.raw) →
+      (u.alloc k init).store.alive q = u.alive q ∧
+        ∀ g : Field k', (u.alloc k init).store.get q g = u.get q g
+
+free_dead (u : MemMap K) {k : K} (p : Ptr k) :
+    (u.free p).alive p = false ∧
+    ∀ {k' : K} (q : Ptr k'), (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) →
+      (u.free p).alive q = u.alive q ∧ ∀ g : Field k', (u.free p).get q g = u.get q g
+```
 
 `MemMap.allocSeq s k init m i out` is `m` calls of `alloc` in a row, the first with the fields
 `init i`, the next with `init (i + 1)`, and so on, each handle pushed onto `out` in turn. It is a
 specification and is not meant to run: it is what `allocBatchW` is proved equal to, so every law
-of `alloc` holds of each object of a batch. The last three rows in full, with `u : MemMap K` and
-`k`, `init`, `n`, `i`, `out` as in `allocSeq`:
+of `alloc` holds of each object of a batch. The last four laws, with `k`, `init`, `n`, `i`, `out`
+as in `allocSeq`:
 
 ```lean
 allocW_eq (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr)
@@ -523,11 +587,26 @@ allocSeq_succ : u.allocSeq k init (n + 1) i out =
     (u.alloc k (init i)).store.allocSeq k init n (i + 1) (out.push (u.alloc k (init i)).ptr)
 ```
 
+</details>
+
 ### The laws of the generated constructors
 
 `slot_schema` proves one equation per constructor it generates. Each says which argument lands in
-which field. [alloc](#alloc) above says why the other laws do not already say it. For the `Graph`
-schema at the top of this page, `#check @` shows (with two long lines broken):
+which field. [alloc](#alloc) says why the laws above do not already say it.
+
+| generated law | generated for | the constructor equals |
+|---|---|---|
+| `new.eq_alloc` | every kind | `alloc`, the `i`-th argument in the `i`-th data field |
+| `newBatch.eq_allocSeq` | every kind of a plain store | `allocSeq`: `m` `alloc`s in a row |
+| `push2<Field>.eq_push_twice` | every own field that heads a list | `push<Field>` twice |
+
+The first two compare a constructor with `alloc`, so they fix where each value goes. The third
+compares the fused push with two single pushes, not with `alloc`; it is ownership's, and
+[two pushes in one pass](#two-pushes-in-one-pass) has it. What is lost: `push<Field>`,
+`newInto<Field>` and `newOwning<Field>` have no equation yet, so their argument-to-field mapping
+rests on the macro's writer alone.
+
+For `Graph`'s edge, `#check @` shows (with one long line broken):
 
 ```lean
 Graph.edge.new.eq_alloc : ∀ (s : Graph.Store) (a1 a2 : Ptr Graph.Kind.node)
@@ -538,7 +617,14 @@ Graph.edge.new.eq_alloc : ∀ (s : Graph.Store) (a1 a2 : Ptr Graph.Kind.node)
       | Graph.EdgeField.src => a1
       | Graph.EdgeField.dst => a2
       | Graph.EdgeField.next => a3
+```
 
+<details><summary>The batch law of <code>Graph</code>'s edge, how each law is proved, and its
+name</summary>
+
+`Graph.edge.newBatch.eq_allocSeq`, as `#check @` shows it:
+
+```lean
 Graph.edge.newBatch.eq_allocSeq : ∀ (s : Graph.Store) (m : Nat)
   (srcAt dstAt : Nat → Ptr Graph.Kind.node) (nextAt : Nat → Ptr? Graph.Kind.edge),
   Graph.edge.newBatch s m srcAt dstAt nextAt =
@@ -551,29 +637,6 @@ Graph.edge.newBatch.eq_allocSeq : ∀ (s : Graph.Store) (m : Nat)
       m 0 (Array.emptyWithCapacity m)
 ```
 
-and for the owning `OwnGraph` schema above:
-
-```lean
-OwnGraph.edge.new.eq_alloc : ∀ (s : OwnGraph.Store) (a1 a2 : Ptr OwnGraph.Kind.node),
-  OwnGraph.edge.new s a1 a2 =
-    MemPrim.OwnMap.alloc s OwnGraph.Kind.edge fun f =>
-      match f with
-      | OwnGraph.EdgeField.src => a1
-      | OwnGraph.EdgeField.dst => a2
-
-OwnGraph.node.push2FirstEdge.eq_push_twice : ∀ (s : OwnGraph.Store) (p : OwnGraph.NodePtr)
-  (a1 a2 b1 b2 : Ptr OwnGraph.Kind.node) (h : OwnGraph.node.alive s p = true),
-  OwnGraph.node.push2FirstEdge s p a1 a2 b1 b2 h =
-    let r := OwnGraph.node.pushFirstEdge s p a1 a2 h;
-    OwnGraph.node.pushFirstEdge r.store p b1 b2 ⋯
-```
-
-| generated law | generated for | the left side equals |
-|---|---|---|
-| `new.eq_alloc` | every kind | `alloc`, `i`-th argument in `i`-th data field |
-| `newBatch.eq_allocSeq` | every kind of a plain store | `allocSeq`: `m` `alloc`s in a row |
-| `push2<Field>.eq_push_twice` | every own field that heads a list | `push<Field>` twice |
-
 Each law's proof unfolds the operation and applies one library theorem:
 
 - `new.eq_alloc`: `MemMap.allocW_eq`, or in an owning store `OwnMap.allocCW_eq_alloc`. What is
@@ -584,18 +647,14 @@ Each law's proof unfolds the operation and applies one library theorem:
   left to unification. If the fused push wrote a value to a different field than the two single
   pushes do, that unification would fail.
 
-The table's rows go from the plain constructor to the fused push. The first two compare a
-constructor with `alloc`, so they fix where each value goes. The third compares `push2<Field>`
-with `push<Field>`, not with `alloc`. It fixes that the fused push stores what two single pushes
-store, and no more. `push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation of
-this kind yet, so for them the argument-to-field mapping rests on the macro's writer alone.
-
 Each law's name is a child of the operation's name (`new.eq_alloc`), so no accessor the schema
 generates can have it. `push2<Field>.eq_push_twice` is also declared under a short name,
 `push2<Field>_eq`, where nothing else of the schema has that name. Such a name can be taken: a data
 field `push2Head_eq` has a getter of that name. Where it is taken, the short name is skipped with
 no message. What `slot_schema` reports when a law cannot be declared is in the
 [README](README.md#when-slot_schema-cannot-declare-a-law).
+
+</details>
 
 ## Ownership
 
@@ -816,6 +875,26 @@ ownership model's push run twice.
 
 *Look at the outlined field `a.firstEdge`: two pushes write it twice, the second time over `e1`.
 `push2FirstEdge` writes it once, with `e2`. The list at the end is the same.*
+
+<!-- Moved here unchanged from "The laws of the generated constructors" (block 5); placed
+     with Ownership. -->
+
+The generated laws of the owning `OwnGraph` schema, as `#check @` shows them:
+
+```lean
+OwnGraph.edge.new.eq_alloc : ∀ (s : OwnGraph.Store) (a1 a2 : Ptr OwnGraph.Kind.node),
+  OwnGraph.edge.new s a1 a2 =
+    MemPrim.OwnMap.alloc s OwnGraph.Kind.edge fun f =>
+      match f with
+      | OwnGraph.EdgeField.src => a1
+      | OwnGraph.EdgeField.dst => a2
+
+OwnGraph.node.push2FirstEdge.eq_push_twice : ∀ (s : OwnGraph.Store) (p : OwnGraph.NodePtr)
+  (a1 a2 b1 b2 : Ptr OwnGraph.Kind.node) (h : OwnGraph.node.alive s p = true),
+  OwnGraph.node.push2FirstEdge s p a1 a2 b1 b2 h =
+    let r := OwnGraph.node.pushFirstEdge s p a1 a2 h;
+    OwnGraph.node.pushFirstEdge r.store p b1 b2 ⋯
+```
 
 ### What the operations do
 

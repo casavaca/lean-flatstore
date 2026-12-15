@@ -449,6 +449,105 @@ def read_and_new():
                  "generation 2")
 
 
+def laws():
+    f = Fig(700, 618)
+    f.text(20, 30, "Four stores in a row, and the laws each step shows", 16, "start", "bold")
+    f.text(20, 52, "Section 1's table, slots 1 to 4. Slot 0 is retired and not drawn.", 12,
+           "start", fill=MUTED)
+    x0, sw = 150, 134
+    cw = (44, 38, 52)        # a header word: kind or link, live bit, generation
+    hh, oh = 24, 36
+    K = lambda k, g: ("kind " + str(k), "live 1", "gen " + str(g))
+    L = lambda l, g: ("link " + str(l), "live 0", "gen " + str(g))
+    # each slot: (header, object) with object (handle, shape, field) or None for a dead slot
+    E = lambda v: ("e", "square", f"side {v}")
+    C = ("c", "square", "side 3")
+    F = ("f", "circle", "radius 6")
+    G = ("g", "circle", "radius 7")
+    rows = [
+        ("s0", "section 1's end", None,
+         [(K(1, 2), E(5)), (L(0, 1), None), (K(1, 1), C), (K(0, 2), F)], set(),
+         [[("get_dead", "b is dead (slot 2, gen 1, live 0), so b's radius reads 0")]]),
+        ("s1", "set e side 9", INK,
+         [(K(1, 2), E(9)), (L(0, 1), None), (K(1, 1), C), (K(0, 2), F)], {(0, "o")},
+         [[("get_set_self", "e's side reads 9")],
+          [("get_set_other", "c's side and f's radius read as in s0"),
+           ("alive_set", "no header changed")]]),
+        ("s2", "g := new circle 7", INK,
+         [(K(1, 2), E(9)), (K(0, 2), G), (K(1, 1), C), (K(0, 2), F)], {(1, "h"), (1, "o")},
+         [[("alloc_fresh", "g, slot 2 gen 2, was dead in s1; in s2 it is alive, radius 7")],
+          [("", "e, c and f keep their liveness and fields; b, gen 1, stays dead")]]),
+        ("s3", "free c", INK,
+         [(K(1, 2), E(9)), (K(0, 2), G), (L(0, 1), None), (K(0, 2), F)], {(2, "h")},
+         [[("free_dead", "c is dead, and reads 0; e, g and f keep their liveness and fields")]]),
+    ]
+    y = 92
+    for name, what, col, slots, changed, notes in rows:
+        f.text(20, y + 20, name, 15, "start", "bold", mono=True)
+        f.text(20, y + 40, what, 11, "start", mono=True, fill=col or MUTED,
+               weight="bold" if col else "normal")
+        for i, (hdr, obj) in enumerate(slots):
+            x = x0 + sw * i
+            if y == 92:
+                f.text(x + sw / 2, y - 4, f"slot {i + 1}", 12, weight="bold")
+            dead = obj is None
+            xx = x
+            for j, (w, s) in enumerate(zip(cw, hdr)):
+                c_ = GEN if j == 2 else (GREY if dead else HDR)
+                f.rect(xx, y + 4, w, hh, col=c_, sw=1.2, rx=0)
+                f.text(xx + w / 2, y + 21, s, 11, weight="bold" if j == 2 else "normal")
+                xx += w
+            oy = y + 4 + hh
+            if dead:
+                f.rect(x, oy, sw, oh, col=GREY, sw=1.2, rx=0)
+                f.text(x + sw / 2, oy + 23, "free: reads 0", 12, fill=MUTED)
+            else:
+                f.rect(x, oy, sw, oh, col=FLD, sw=1.3, rx=0)
+                hn, shape, field = obj
+                f.text(x + 14, oy + 24, hn, 14, weight="bold", mono=True, fill=PTR[0])
+                cx, cy = x + 40, oy + oh / 2
+                if shape == "circle":
+                    r = 11
+                    f.path(f"M {cx - r} {cy} a {r} {r} 0 1 0 {2 * r} 0 a {r} {r} 0 1 0 "
+                           f"{-2 * r} 0", INK, 1.4, arrow=False, fill=PAPER)
+                else:
+                    f.rect(cx - 10, cy - 10, 20, 20, sw=1.4, rx=0, fill=PAPER, stroke=INK)
+                f.text(x + 60, oy + 23, field, 12, "start")
+            if (i, "h") in changed:
+                f.rect(x, y + 4, sw, hh, sw=2.8, rx=0, fill="none", stroke=INK)
+            if (i, "o") in changed:
+                f.rect(x, oy, sw, oh, sw=2.8, rx=0, fill="none", stroke=INK)
+        ly = y + 4 + hh + oh + 18
+        for k, line in enumerate(notes):
+            runs = []
+            for law, text in line:
+                if runs:
+                    runs.append(("   ", {}))
+                if law:
+                    runs.append((law + "  ", {"mono": True, "weight": "bold"}))
+                runs.append((text, {"fill": MUTED}))
+            f.rich(x0, ly + 16 * k, runs, 12)
+        y += 4 + hh + oh + 18 + 16 * len(notes) + 14
+    f.line(20, y - 4, 680, y - 4, GREY[0], 1, dash="4,4")
+    f.rich(20, y + 16, [("freed_*  ", {"mono": True, "weight": "bold"}),
+                        ("b was freed before s0. It is dead in all four stores, and in every "
+                         "store after.", {"fill": MUTED})], 12)
+    f.text(20, y + 38, "Thick outline: the words a step wrote. Every other word is as it was.",
+           12, "start", fill=MUTED)
+    return f.svg("Four stores in a row, and the laws each step shows",
+                 "Section 1's table, slots 1 to 4, in four stores. s0: slot 1 holds square e of "
+                 "side 5 at generation 2, slot 2 is free at generation 1, slot 3 holds square c "
+                 "of side 3, slot 4 holds circle f of radius 6; b, a circle handle to slot 2 at "
+                 "generation 1, is dead and its radius reads 0 (get_dead). s1, set e side 9: "
+                 "only e's field word changes; e's side reads 9 (get_set_self), c and f read as "
+                 "before (get_set_other), no header changes (alive_set). s2, g := new circle 7, "
+                 "makes g, slot 2 at generation 2: dead in s1, alive in s2 with radius 7, and "
+                 "every other handle keeps its liveness and fields (alloc_fresh). s3, free c: "
+                 "slot 3's header becomes link 0, live 0, generation 1; c is dead and reads 0, "
+                 "and the others keep their liveness and fields (free_dead). b stays dead in "
+                 "all four (freed_*)")
+
+
 def back_pointer():
     f = Fig(700, 370)
     f.text(20, 30, "next owning: a holds b, and par[1] says which field holds it", 15, "start",
@@ -1089,6 +1188,7 @@ FIGS = {
     "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
     "header-words": (header_words, "slotmap/img/header-words.svg"),
     "read-and-new": (read_and_new, "slotmap/img/read-and-new.svg"),
+    "laws": (laws, "slotmap/img/laws.svg"),
     "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
     "push2-first-edge": (push2_graph, "slotmap/img/push2-first-edge.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
