@@ -1585,6 +1585,62 @@ appended to `out`. The size class's table is taken out of the store once for all
       rw [← e] at this
       exact this⟩⟩
 
+/-- `m` allocations of kind `k` one after another, the `i`-th with the fields `init i`, their
+handles in order appended to `out`.
+
+This is the specification of `allocBatchW` with a per-index initializer: it is `alloc` repeated,
+so every law about `alloc` holds of each of the objects, and nothing about the one table the batch
+runs on is left in the statement. `allocBatchW_eq_allocSeq` says a batch whose `i`-th writer
+writes the fields `init i` is this. It is not meant to run. -/
+def allocSeq (u : MemMap K) (k : K) (init : Nat → (f : Field k) → Ty f) :
+    Nat → Nat → Array (Ptr k) → Array (Ptr k) × MemMap K
+  | 0, _, out => (out, u)
+  | n + 1, i, out =>
+    match u.alloc k (init i) with
+    | ⟨p, u'⟩ => u'.allocSeq k init n (i + 1) (out.push p)
+
+/-- No allocations leave the map and the handles as they were. -/
+@[simp] theorem allocSeq_zero (u : MemMap K) (k : K) (init : Nat → (f : Field k) → Ty f)
+    (i : Nat) (out : Array (Ptr k)) : u.allocSeq k init 0 i out = (out, u) := rfl
+
+/-- One allocation more is `alloc` of `init i`, and the rest from the map it left with its handle
+pushed. -/
+theorem allocSeq_succ (u : MemMap K) (k : K) (init : Nat → (f : Field k) → Ty f)
+    (n i : Nat) (out : Array (Ptr k)) :
+    u.allocSeq k init (n + 1) i out =
+      (u.alloc k (init i)).store.allocSeq k init n (i + 1)
+        (out.push (u.alloc k (init i)).ptr) := rfl
+
+/-- `allocSeq` is `Store.allocSeqW` of the writers that write those fields, on the store the map
+holds: the handles are those handles and the store is that store. The two are proved as one pair,
+because the induction has to carry the map the first `n` allocations left. -/
+private theorem allocSeq_eq_allocSeqW (k : K) (init : Nat → (f : Field k) → Ty f) :
+    ∀ (n i : Nat) (u : MemMap K) (out : Array (Ptr k)),
+      ((u.allocSeq k init n i out).1, (u.allocSeq k init n i out).2.store) =
+        u.store.allocSeqW k (fun j m base => initFields (K := K) m base (init j) (fields k))
+          n i out
+  | 0, _, _, _ => rfl
+  | n + 1, i, _, _ => allocSeq_eq_allocSeqW k init n (i + 1) _ _
+
+/-- A batch of allocations whose `i`-th writer writes the fields `init i` is `m` calls of `alloc`,
+the `i`-th with `init i`: `allocBatchW_eq` for a per-index initializer, lifted to the slot map.
+
+`slot_schema` generates a `newBatch` whose writers are straight lines of `writeField`s over values
+let-bound per index; this is what takes such a batch to the generic `alloc`, so that `alloc`'s
+laws apply to the objects it made. -/
+theorem allocBatchW_eq_allocSeq (u : MemMap K) (k : K) (wr : Nat → Mem → Nat → Mem)
+    (h : ∀ i, WritesFields k (wr i)) (init : Nat → (f : Field k) → Ty f) (m : Nat)
+    (out : Array (Ptr k))
+    (hi : ∀ (i : Nat) (mem : Mem) (base : Nat),
+      wr i mem base = initFields (K := K) mem base (init i) (fields k)) :
+    u.allocBatchW k wr h m out = u.allocSeq k init m 0 out := by
+  have hwr : wr = fun j mem base => initFields (K := K) mem base (init j) (fields k) := by
+    funext j mem base; exact hi j mem base
+  subst hwr
+  have hs := allocSeq_eq_allocSeqW k init m 0 u out
+  rw [← allocBatchW_eq u.store k _ m out] at hs
+  refine Prod.ext (congrArg Prod.fst hs).symm (eq_of_store_eq (congrArg Prod.snd hs).symm)
+
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
 @[inline] def free (u : MemMap K) {k : K} (p : Ptr k) : MemMap K :=
   match u with
