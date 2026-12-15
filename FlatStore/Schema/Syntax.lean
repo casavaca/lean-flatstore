@@ -708,6 +708,11 @@ private def elabSchemaInstance (schemaId kindTypeId : Ident) (fieldTypeIds : Arr
   let tgtId := mkIdent (schema ++ `target)
   let oidxId := mkIdent (schema ++ `oindex)
   let ownsId := mkIdent (schema ++ `ownsOf)
+  -- `slotWidth_cls`, case by case: two kinds of one class have one width numeral, which `rfl`
+  -- sees; two kinds of different classes have `h` between two distinct `Fin numCls` numerals,
+  -- which `decide` refutes. `simp` is not used on `h`: it rewrites `(0 : Fin numCls) = 1` by
+  -- `Fin.zero_eq_one_iff` to `numCls = 1`, which it then leaves standing, so a schema with a kind
+  -- of class 0 and one of class 1 would fail.
   if hasOwn then
     elabCommand (← `(command|
       instance : OwnSchema $kindTypeId where
@@ -719,7 +724,8 @@ private def elabSchemaInstance (schemaId kindTypeId : Ident) (fieldTypeIds : Arr
         cls := fun k => match k with $clsArms:matchAlt*
         slotWidth := fun k => match k with $widthArms:matchAlt*
         slotWidth_lt k := by cases k <;> decide
-        slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
+        slotWidth_cls {k k'} h := by
+          cases k <;> cases k' <;> first | rfl | exact absurd h (by decide)
         codec {k} f := by cases k <;> cases f <;> exact inferInstance
         index := $idxId
         index_fit {k} f := by cases k <;> cases f <;> decide
@@ -747,7 +753,8 @@ private def elabSchemaInstance (schemaId kindTypeId : Ident) (fieldTypeIds : Arr
       cls := fun k => match k with $clsArms:matchAlt*
       slotWidth := fun k => match k with $widthArms:matchAlt*
       slotWidth_lt k := by cases k <;> decide
-      slotWidth_cls {k k'} h := by cases k <;> cases k' <;> simp_all <;> decide
+      slotWidth_cls {k k'} h := by
+        cases k <;> cases k' <;> first | rfl | exact absurd h (by decide)
       codec {k} f := by cases k <;> cases f <;> exact inferInstance
       index := $idxId
       index_fit {k} f := by cases k <;> cases f <;> decide
