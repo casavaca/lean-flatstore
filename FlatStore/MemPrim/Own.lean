@@ -3603,6 +3603,24 @@ per node against the plain store's 393.
   obtain ⟨st, hs⟩ := u
   exact mk_eq _ _ (congrArg Prod.snd (OwnStore.allocCW_eq st k wr cl hc))
 
+/-- `allocCW` is `alloc` with the initializer that `wr` writes, as a whole `Alloced`: pointer and
+store. `hi` names that initializer field by field, independently of `wr` and its witness `hw`, so a
+writer that swapped two arguments of one type fails `hi` even though `hw` still holds. `cl` drops
+out by `ClearsOwns`, through `allocCW_ptr` and `allocCW_store`, and `wr` by `allocW_eq`. This is
+the law of a kind's `new` in an owning store. -/
+theorem allocCW_eq_alloc (u : OwnMap K) (k : K) (wr cl : Mem → Nat → Mem)
+    (hw : WritesFields k wr) (hc : ClearsOwns k cl) (init : (f : Field k) → Ty f)
+    (hi : ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)) :
+    u.allocCW k wr cl hw hc = u.alloc k init := by
+  rw [← allocW_eq u k wr hw init hi]
+  have hp := allocCW_ptr u k wr cl hw hc
+  have hs := allocCW_store u k wr cl hw hc
+  revert hp hs
+  cases u.allocCW k wr cl hw hc
+  cases u.allocW k wr hw
+  intro hp hs
+  cases hp; cases hs; rfl
+
 /-- `allocIntoW` with the own fields emptied by `cl`'s straight line. -/
 @[inline] def allocIntoCW (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (wr cl : Mem → Nat → Mem) (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl)
