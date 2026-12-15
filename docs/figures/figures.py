@@ -371,6 +371,84 @@ def header_words():
                  "(genOf e), and both are 1572866")
 
 
+def read_and_new():
+    f = Fig(700, 500)
+    f.text(20, 30, "A generated read and a generated new, on section 1's table", 16, "start",
+           "bold")
+    f.text(72, 56, "size class 0, slot width 1: slot s is hdr[s] and fld[s * 1]", 13, "start",
+           fill=MUTED)
+    hy, hh, fy, fh = 90, 28, 118, 32
+    f.text(14, hy + 19, "hdr", 12, "start", mono=True, fill=HDR[0])
+    f.text(14, fy + 21, "fld", 12, "start", mono=True, fill=FLD[0])
+    x0, sw = 72, 116
+    cw = (36, 32, 48)        # a header word: kind or link, live bit, generation
+    mid = lambda i: x0 + sw * i + sw / 2
+    # the table after step 2: (header, field word, field label); slot 2 is what `new` wrote
+    slots = [(("link 0", "live 0", "gen max"), "0", None),
+             (("kind 1", "live 1", "gen 2"), "5", "e.side"),
+             (("kind 0", "live 1", "gen 2"), "7", "g.radius"),
+             (("kind 1", "live 1", "gen 1"), "3", "c.side"),
+             (("kind 0", "live 1", "gen 2"), "6", "f.radius")]
+    for i, (hdr, val, lab) in enumerate(slots):
+        x = x0 + sw * i
+        f.text(mid(i), hy - 8, f"slot {i}", 12, weight="normal" if i == 0 else "bold",
+               fill=MUTED if i == 0 else INK)
+        xx = x
+        for j, (w, s) in enumerate(zip(cw, hdr)):
+            col = GREY if i == 0 else (GEN if j == 2 else HDR)
+            f.rect(xx, hy, w, hh, col=col, sw=1.2, rx=0)
+            f.text(xx + w / 2, hy + 18, s, 11, fill=MUTED if i == 0 else INK,
+                   weight="bold" if j == 2 and i else "normal")
+            xx += w
+        f.rect(x, fy, sw, fh, col=GREY if i == 0 else FLD, sw=1.2, rx=0)
+        if lab:
+            f.text(x + 10, fy + 21, lab, 11, "start", fill=MUTED)
+        f.text(x + sw - 14, fy + 22, val, 15, "end", "bold", fill=MUTED if i == 0 else INK)
+        if i == 2:      # the two words `new` wrote
+            f.rect(x, hy, sw, hh, sw=2.8, rx=0, fill="none", stroke=INK)
+            f.rect(x, fy, sw, fh, sw=2.8, rx=0, fill="none", stroke=INK)
+    # ---- the two steps, one panel each
+    py = 210
+    f.line(350, py - 8, 350, 440, GREY[0], 1, dash="4,4")
+    panels = [
+        (20, "1. read", "Shapes.square.side s e", PTR[0],
+         "e: slot 1, gen 2.  The macro fixes the square's", "class 0, width 1, index 0, kind 1:",
+         [("tabs[0]", "the table of class 0"),
+          ("hdr[1] == mkHdr 1 2", "1572866 = 1572866: alive"),
+          ("fld[1 * 1 + 0]", "reads 5")]),
+        (366, "2. new", "Shapes.circle.new s 7", INK,
+         "The macro fixes the circle's class 0, width 1,", "index 0, kind 0. freeHead is 2:",
+         [("tabs[0]", "the table of class 0, taken out"),
+          ("hdr[2]", "link 0, gen 1: the claim; freeHead := 0"),
+          ("hdr[2] := mkHdr 0 2", "kind 0, live 1, gen 1 + 1 = 2"),
+          ("fld[2 * 1 + 0] := 7", "the circle's radius")])]
+    for x, head, call, col, n1, n2, steps in panels:
+        f.rich(x, py + 12, [(head + "  ", {"weight": "bold"}),
+                            (call, {"mono": True, "weight": "bold", "fill": col})], 13)
+        f.text(x, py + 36, n1, 12, "start", fill=MUTED)
+        f.text(x, py + 53, n2, 12, "start", fill=MUTED)
+        for j, (code, what) in enumerate(steps):
+            y = py + 84 + 40 * j
+            f.text(x, y, code, 13, "start", mono=True, weight="bold")
+            f.text(x + 14, y + 17, what, 12, "start", fill=MUTED)
+    # the read follows e to slot 1; new's two writes are the outlined words of slot 2
+    f.line(170, py - 4, mid(1) - 10, fy + fh + 4, PTR[0], 2, arrow=True)
+    f.line(470, py - 4, mid(2) + 20, fy + fh + 4, INK, 1.6, arrow=True)
+    f.text(20, 458, "No field list, no codec lookup, no closure: each line is one array access.",
+           13, "start")
+    f.text(20, 478, "Thick outline: a word new wrote. The handle it returns, g, is slot 2, gen 2.",
+           13, "start", fill=MUTED)
+    return f.svg("A generated read and a generated new, on section 1's table",
+                 "Section 1's table: one table of size class 0, slot width 1. Step 1 reads "
+                 "Shapes.square.side s e, with e at slot 1, generation 2; the macro has fixed "
+                 "class 0, width 1, index 0, kind 1, so the read is tabs[0], then hdr[1] == "
+                 "mkHdr 1 2 (1572866 on both sides, alive), then fld[1 * 1 + 0], which holds 5. "
+                 "Step 2 runs Shapes.circle.new s 7: the claim takes slot 2 off the free list at "
+                 "generation 2 and sets freeHead to 0, reading hdr[2] (link 0, generation 1), then writes hdr[2] := mkHdr 0 2 and "
+                 "fld[2 * 1 + 0] := 7. Those two words are outlined. The new handle g is slot 2, "
+                 "generation 2")
+
+
 def back_pointer():
     f = Fig(700, 370)
     f.text(20, 30, "next owning: a holds b, and par[1] says which field holds it", 15, "start",
@@ -1010,6 +1088,7 @@ FIGS = {
     "store-map": (store_map, "slotmap/img/store-map.svg"),
     "two-memories": (two_memories, "slotmap/img/two-memories.svg"),
     "header-words": (header_words, "slotmap/img/header-words.svg"),
+    "read-and-new": (read_and_new, "slotmap/img/read-and-new.svg"),
     "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
     "push2-first-edge": (push2_graph, "slotmap/img/push2-first-edge.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),

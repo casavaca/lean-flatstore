@@ -284,233 +284,187 @@ without. What `Nat` words cost is a field value at or above `2^63`: it takes the
 
 </details>
 
-## What `slot_schema` generates
+## Operations
 
-<!-- Moved here unchanged from the old "Writing a schema"; rewritten with Operations. -->
-
-An operation that makes an object returns the object and the changed store together, as the
-`ptr` and `store` fields of an `Alloced`; `take` returns a `Taken`, whose fields are `taken` and
-`store`. Each is a two-field structure, so at run time it is the pair it replaced. The result is
-bound whole, and `.pair` turns it into an actual pair where one is wanted (`StateM.modifyGet`).
-
-**The generated store is the generic store.** `Graph.Store` is an `abbrev` for
-`MemMap Graph.Kind`, and each accessor is the generic operation at a concrete kind and field:
+An operation takes a store and returns a value or a changed store. The store of a schema `K` is
+`MemMap K` (`FlatStore/MemPrim/Spec.lean`):
 
 ```lean
-@[inline] def Graph.node.label (s : Graph.Store) (p : Graph.NodePtr) : UInt32 :=
-  s.get p Graph.NodeField.label
+empty  : MemMap K
+alloc  : MemMap K → (k : K) → ((f : Field k) → Ty f) → Alloced (Ptr k) (MemMap K)
+free   : MemMap K → Ptr k → MemMap K
+alive  : MemMap K → Ptr k → Bool
+get    : MemMap K → Ptr k → (f : Field k) → Ty f
+set    : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K
+get2   : MemMap K → Ptr k → (f g : Field k) → Ty f × Ty g
+modify : MemMap K → Ptr k → (f : Field k) → (Ty f → Ty f) → MemMap K
+getA   : (s : MemMap K) → (p : Ptr k) → (f : Field k) → alive s p → Ty f
+setA   : (s : MemMap K) → (p : Ptr k) → (f : Field k) → Ty f → alive s p → MemMap K
 ```
 
-So every law of an accessor is the law from `Spec.lean` — `Graph.node.label_set_self` *is*
-`MemMap.get_set_self s p NodeField.label v h` — and the macro emits no `@[implemented_by]` and no
-`unsafeCast` at all. A literal kind and field reduce the class, the slot width, the field index and
-the codec at compile time, so an access compiles to one borrowed array get, a bounds compare, two
-projections and a load, with no match, no dictionary call and no reference counting on the table.
-`MemMap K` is the same store for a schema written by hand.
+- **`alloc`** makes an object of kind `k` with the value `init f` in each field `f`. It always
+  succeeds. It returns an `Alloced`: the new handle as `.ptr`, the changed store as `.store`. At
+  run time an `Alloced` is a pair. [alloc](#alloc) says how it writes the object.
+- **`free`** frees the object. **`alive`** is the alive test of [the header
+  word](#the-header-word).
+- **`get`** reads the field `f`, and **`set`** writes it. Each runs the alive test first. A dead
+  handle reads `dflt f`: what the field's codec reads out of all-zero words, which is `0`, `false`
+  or `.nil` for the library's codecs. `set` and `free` through a dead handle change nothing.
+- **`get2`** reads two fields under one test. **`modify`** reads a field and writes it back under
+  one test.
+- **`getA`** and **`setA`** take a proof that the handle is alive, and skip the test. This is
+  `m[a]` with a proof of `a ∈ m`, for `Std.HashMap`.
 
-A kind's `new` goes one step further than the accessors. `alloc` initializes the fields by walking
-the schema's field list at run time, where a field is a list element rather than a constructor, so
-each step reads the field's codec out of the schema and reaches its encoder through a closure. The
-macro hands `allocW` a straight line of one `writeField` per field instead, each at a literal
-offset and naming the field as a constructor, and `writesFields_of` proves that line writes what
-`alloc`'s run writes. So `new` compiles to the claim plus one store per field, with no list, no
-codec dictionary and no closure call. The macro also proves `Graph.edge.new.eq_alloc`: `new`
-equals `alloc` with the `i`-th argument in the `i`-th field. [alloc](#alloc) below says why that
-equation is needed on top of `writesFields_of`.
+A test is one read of `hdr`, so these forms save header reads. `get2` and `modify` equal what they
+replace, on a dead handle too (`get2_eq`, `modify_eq`), so they need no laws of their own. `setA`
+is for a read and a write with something else in between: a caller that holds `alive s p` from the
+read spends it on the write. `alive_alloc_kind_ne` and `alive_allocW_kind_ne` carry that proof
+across an allocation of another kind, since two kinds with different kind numbers never share a
+slot.
 
-Which line of writes a kind gets depends on its data fields:
+A `MemMap K` is a `Store K` together with its invariant `Wf`. Every operation returns a `MemMap`,
+with the proof, so a user threads no invariant through anything.
+
+<details><summary>What the saved tests measure, what <code>Wf</code> says, and what a
+<code>Store</code> is</summary>
+
+`get2`, `modify`, `setA` and `alive_alloc_kind_ne` together take the ring benchmark's header
+reads from 3.6 to 2.7 million per hundred thousand nodes.
+
+`Wf` says of each table that its free list threads dead slots with none on it twice, that a slot
+never used holds a zero header, that a live slot's generation is at least one, and that slot 0 is
+retired.
+
+A `Store K` is a `Vector Table 32`, one table per size class, and a `Table` is two memories (the
+headers and the fields), the next never-used slot, and the free list's head. The length is in the
+type and a schema's `cls k` is a `Fin 32`, so a class's table is reached through `cls k` as it
+stands and the access is `lean_array_fget`: no bounds compare and no panic branch, and no law has
+a hypothesis about how many tables there are. A class number carrying its own bound is also what
+lets one statement of "`k` and `k'` are in one class" serve both the table index and the address
+arithmetic, with no conversion between a bounded and an unbounded form. A write takes the table
+out of the vector first: it reads the table, puts `Table.empty` in its place (`clearTab`) and
+writes the changed table back. So the memories inside it are not shared, and the write is in
+place.
+
+</details>
+
+## What `slot_schema` generates
+
+`slot_schema` writes no store of its own. `Shapes.Store` is an `abbrev` for `MemMap Shapes.Kind`,
+and each accessor is an operation above at a literal kind and field. `#print` shows:
+
+```lean
+def Shapes.square.side : Shapes.Store → Shapes.SquarePtr → UInt64 :=
+fun s p => MemMap.get s p Shapes.SquareField.side
+```
+
+So each law of an accessor is a law of `MemMap`: `Shapes.square.side_set_self` is
+`MemMap.get_set_self` at the field `side`. The macro emits no `@[implemented_by]` and no
+`unsafeCast`. A schema written by hand gets the same store, `MemMap K`.
+
+The kind and the field are literals, so the class, the slot width, the field index and the codec
+reduce at compile time. What is left is a few array accesses:
+
+![a read is tabs[0], hdr[1], fld[1]; new writes hdr[2] and fld[2]](img/read-and-new.svg)
+
+*Section 1's table. Step 1 reads `e.side`. Step 2 makes `g`, the circle of [the header
+word](#the-header-word)'s step 2. A thick outline marks a word `new` wrote.*
+
+An access compiles to one borrowed array get, a bounds compare, two projections and a load, with no
+match, no dictionary call and no reference counting on the table. `get2` takes its two fields as
+arguments, so a kind gets one `get2` and not one per pair of fields. At a call site the two fields
+are constructors, so they reduce too.
+
+**`new` is a straight line of writes.** `alloc` writes the fields by walking the schema's field
+list at run time. Each step reads the field's codec out of the schema and reaches its encoder
+through a closure. A kind's `new` hands [`allocW`](#alloc) one `writeField` per field instead, each
+at a literal offset (`#print`, the long line broken):
+
+```lean
+def Shapes.circle.new : Shapes.Store → UInt64 → Alloced Shapes.CirclePtr Shapes.Store :=
+fun s radius =>
+  MemMap.allocW s Shapes.Kind.circle
+    (fun m base => writeField m (base + 0) Shapes.CircleField.radius radius) ⋯
+```
+
+So `new` compiles to the claim and one store per field. Which line a kind gets depends on its data
+fields:
 
 | the kind's data fields | the writer `new` hands `allocW` |
 |---|---|
 | two or more, each one word wide | `Mem.writeBatch` with a push per field, and the straight line |
 | one field, or any field of two or more words | the straight line alone |
 
-`Mem.writeBatch` tests once whether the slot starts at the end of the array; if it does, the
-fields are pushed, and otherwise the straight line runs
+`Mem.writeBatch` tests once whether the slot starts at the end of the array. If it does, the fields
+are pushed; otherwise the straight line runs
 ([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)). Own fields are in neither
-line: in an owning store they are emptied by a line of their own, described under
-[ownership](#ownership).
+line: an owning store empties them with a line of its own ([ownership](#ownership)).
 
-A kind of a plain store also gets `newBatch`, which makes `m` objects of the kind in one call:
+**`newBatch` takes the table out once.** A kind's `newBatch` is `MemMap.allocBatchW` handed the
+same line. It takes the class's table out of the store once for all `m` objects, where `m` calls
+of `new` take it out `m` times. What is lost: an owning store has no `newBatch` yet. The
+[README](README.md#many-objects-in-one-call) shows the call.
 
-```lean
-Graph.edge.newBatch :
-  Graph.Store →
-    Nat →
-      (srcAt dstAt : Nat → Ptr Graph.Kind.node) →
-        (nextAt : Nat → Ptr? Graph.Kind.edge) → Array Graph.EdgePtr × Graph.Store
-```
+The rest of what the macro emits per kind and field is the operations and laws above at a literal
+kind and field. `Graph.edge.get2` is `get2`, `Graph.node.modifyLabel` is `modify`, and the `U`
+forms `Graph.node.labelU` and `Graph.node.setLabelU` are `getA` and `setA`. `Graph.edge.get2_eq`
+is `MemMap.get2_eq`. Three laws move a liveness proof: `Graph.node.alive_alloc_edge` and
+`Graph.node.alive_allocW_edge` across an allocation of an edge, and
+`Graph.node.alive_set_node_label` across a write. The
+[README](README.md#one-liveness-test-for-several-accesses) shows them in use. A field that holds a
+handle to its own kind gets three walks along the list it threads
+([README](README.md#walking-a-list)). No law is generated for the walks yet.
 
-Each field becomes a function from the index, named after the field with `At` after it. The
-`i`-th object, counting from 0, gets `srcAt i`, `dstAt i` and `nextAt i`. The result is a pair:
-the handles in allocation order, and the store. `newBatch` is `MemMap.allocBatchW`, which takes
-the size class's table out of the store once for all `m` objects, where `m` calls of `new` take
-it out `m` times. Each object is written by the same straight line of writes as `new`'s.
-`Graph.edge.newBatch.eq_allocSeq` says the batch is `m` calls of `alloc` in a row
-(`MemMap.allocSeq`). An owning store has no `newBatch` yet.
+An owning schema emits all of this for its data fields, under the same names. What its own fields
+add is in [Ownership](#ownership).
 
-Per kind the macro also emits `Graph.edge.get2`, which reads two of that kind's fields under one
-liveness check, per field `Graph.node.modifyLabel`, which reads one and writes it back under one,
-and `Graph.node.setFirstEdgeU`, which writes given a liveness proof the caller already holds. For
-each pair of kinds it emits `Graph.node.alive_alloc_edge` and `Graph.node.alive_allocW_edge`,
-which move such a proof across an allocation of the other kind — the second for the `allocW` form
-a generated `new` has — so a read, an allocation and a write back to the same object cost one
-check between them, and `Graph.node.alive_set_node_label` for each kind and field, which moves one
-across a write. The two fields of `get2` are arguments rather than part of the name, so a
-kind gets one definition and not one per pair; at a call site they are constructors, so the
-indices and the codecs are still literals:
+## alloc
 
-```lean
-let (d, q) := Graph.edge.get2 s e .dst .next
-let s := Graph.node.modifyLabel s d (· + 1)
-```
+`alloc` claims a slot of the kind's class, writes its header, and writes each field `f` at
+`fld[slot * slotWidth + index f]`. The claim (`claim` in `Store.lean`) takes the head of the free
+list, or `next` ([the free list](#the-free-list-and-retired-slots)). A write past the end of a
+memory grows it ([a write](../design.md#a-write-set-push-or-grow)), so `alloc` has no capacity
+condition, and no law has one.
 
-`Graph.edge.get2_eq` and `Graph.node.modifyLabel_eq` are `MemMap.get2_eq` and `MemMap.modify_eq`,
-so neither needs a law of its own.
-
-For a field that holds a handle to its own kind — `next : Ptr? edge` in an `edge` — the macro
-emits three walks along the list the field threads, named after the field:
-`Graph.edge.walkNext`, which a `for` ranges over to read and which hands the body each object
-with the proof that it is alive; `Graph.edge.foldNext`, which takes a body from the store, the
-object and that proof to the changed store; and `Graph.edge.walkNextM`, which a `for` ranges
-over in a monad whose state is the store. They are the loops of `FlatStore/Schema/Walk.lean`
-handed this field's getters, and how to use them is in
-[`README.md`](README.md#walking-a-list). No law is generated for them yet.
-
-Reading has two forms, as `Std.HashMap` has: the generated getter returns `dflt f` for a dead
-handle — what the field's codec reads out of all-zero words, which is `0`, `false` or `.nil` for
-the library's codecs — and the `U` form takes a proof that the handle is alive and skips the check:
+`allocW` is `alloc` with the field writes passed in: `wr m base` writes the fields into the memory
+`m`, from the slot's first word `base`. `alloc` is `allocW` of `initFields`, the walk over the
+field list. So there is one definition and not two, and a generated `new` is `allocW` of its
+straight line. `allocW` asks for a proof that `wr` writes what the walk writes for some field
+values (`Store.lean`):
 
 ```lean
-if h : Graph.node.alive s p then Graph.node.labelU s p h else 0
+def WritesFields (k : K) (wr : Mem → Nat → Mem) : Prop :=
+  ∃ init : (f : Field k) → Ty f,
+    ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)
 ```
 
-Own fields are declared in the same place, and the command then generates the `OwnSchema` instance
-and makes the schema's one store the owning one:
+**What `WritesFields` guarantees.** The object `allocW` makes is one `alloc` could have made. So
+the store's invariant holds after it, and every law that holds whatever the field values are holds
+of it too: the new handle is alive, and every other handle keeps its liveness and its fields. The
+`init` is inside a `Prop`, so it is erased at run time.
 
-```lean
-slot_schema OwnGraph where
-  node where
-    label : UInt32
-    firstEdge : edge?
-  edge where
-    src : Ptr node
-    dst : Ptr node
-    next : edge?
-```
+**What it does not guarantee: which `init`.** A generated `new` builds the writer and its proof
+from one list of its arguments. Suppose the macro put two arguments of one type in the wrong
+order. The writer would store them swapped, the proof would name the swapped `init`, and both
+would typecheck.
 
-An own field is the kind's bare name with a `?` after it: the word holds a child of that kind, or
-nothing, and owns what it holds. The `?` is not decoration — an own field has to be allowed to be
-empty, because the parent is allocated before the child exists. Owning a child that is always
-there is a different layout and is not supported yet; writing `next : edge` says so.
+**`new.eq_alloc` pins the order.** `allocW_eq` takes an `init` and a proof that `wr` writes
+exactly `initFields … init`, and concludes `allocW s k wr h = alloc s k init`. `slot_schema`
+builds that `init` from the declared fields alone, the `i`-th field taking the `i`-th argument,
+and proves the equation as `<kind>.new.eq_alloc`. A swapped writer fails the proof, and
+`slot_schema` reports an error on the schema:
 
-A schema generates one store, and for this one `OwnGraph.Store` is `OwnMap OwnGraph.Kind`.
-**Its data fields are the plain store's, to the name.** Every function and every theorem listed
-above comes out of an owning schema too, with the same name and the same statement, with two
-exceptions. `newBatch` and its law are not generated. `new.eq_alloc` is, with `OwnMap.alloc` in
-place of `MemMap.alloc`; that `alloc` also leaves the own fields empty, and an own field takes no
-argument of `new`. The rest —
-`OwnGraph.node.new`, `OwnGraph.node.label`, `OwnGraph.node.setLabel`, `OwnGraph.node.labelU`,
-`OwnGraph.node.setLabelU`, `OwnGraph.node.modifyLabel`, `OwnGraph.edge.get2`,
-`OwnGraph.node.alive`, `OwnGraph.node.free`, and the laws `OwnGraph.node.label_set_self`,
-`label_dead`, `labelU_eq`, `setLabelU_eq`, `modifyLabel_eq`, `get2_eq`,
-`OwnGraph.node.alive_alloc_edge`, `OwnGraph.node.alive_allocW_edge`,
-`OwnGraph.edge.alive_set_node_label` and the one-field-at-a-time
-`OwnGraph.edge.dst_setSrc`. So code written against the data fields of a store does not change
-when a field of that schema starts owning what it points at.
+![a swapped writer passes WritesFields and fails new.eq_alloc](img/constructor-law.svg)
 
-What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge` reads the field,
-`OwnGraph.node.putFirstEdge` fills it, `OwnGraph.node.takeFirstEdge` empties it and hands back
-what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it,
-`OwnGraph.node.newOwningFirstEdge` allocates the node that takes over an edge nothing owns,
-`OwnGraph.node.pushFirstEdge` allocates an edge into the field and hangs what the field held
-under it, and `OwnGraph.node.owned` says whether something owns an object. A `push` is generated
-for an own field when the kind the field holds has exactly one own field that holds that same
-kind, which is what makes the field the head of a list: here `OwnGraph.node.pushFirstEdge` and
-`OwnGraph.edge.pushNext`. Beside each `push` comes a `push2`, which pushes two objects in one
-pass: `OwnGraph.node.push2FirstEdge` and `OwnGraph.edge.push2Next`
-([below](#two-pushes-in-one-pass)). The own field itself is a constructor
-of `OwnGraph.NodeOwn`, which is what an operation named on the store takes:
-`s.freeAt a OwnGraph.NodeOwn.firstEdge` frees the head of `a`'s list through `a`.
+*Left: the writer and the `WritesFields` proof come from one swapped list, so they agree. Right:
+`new.eq_alloc` builds its `init` from the declared field order, and the swap fails.*
 
-Then the unchecked read the ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word
-given that the object is alive, and `OwnGraph.node.alive_firstEdge` says what it holds is alive.
-
-**An operation that cannot run takes the conditions as proofs**, and comes in three forms, as
-`a[i]`, `a[i]?` and `a[i]!` do for an array. `putFirstEdge s a e` asks that `a` and `e` be alive,
-that nothing own `e`, and that the field be empty; `putFirstEdge? s a e` tests the four and
-answers `none`; `putFirstEdge! s a e` tests them and panics, leaving the store as it was. The
-proofs are `autoParam`s filled by `own_tactic`, so ordinary code writes none of them:
-
-```lean
-let ra := OwnGraph.node.new OwnGraph.Store.empty 1
-let rb := OwnGraph.node.new ra.store 2
-let re := OwnGraph.edge.new rb.store ra.ptr rb.ptr
-let s := OwnGraph.node.putFirstEdge re.store ra.ptr re.ptr
-```
-
-`takeFirstEdge s a` asks that `a` be alive — an empty field is not a failure, it is the `nil` that
-comes back — and has the same three forms, as does `free`, which asks that nothing own what it
-frees. The two allocations ask for the facts about the object that is already there and prove the
-rest from the allocation: `newIntoFirstEdge` that the owner be alive and its field empty,
-`newOwningFirstEdge` that the child be alive and unowned.
-
-One law reads differently in the two stores, and it is the law ownership is about:
-`Graph.node.free_dead` says a freed object is dead, where `OwnGraph.node.free_dead` says so of an
-object nothing owns — which is `free`'s own argument here, since in an owning store `free` takes
-the proof. An owned object is freed through its owner, and that is what makes an own field of a
-live object always hold a live object.
-
-## Operations
-
-```lean
-empty : MemMap K
-alloc : MemMap K → (k : K) → ((f : Field k) → Ty f) → Alloced (Ptr k) (MemMap K)
-allocW : MemMap K → (k : K) → (wr : Mem → Nat → Mem) → WritesFields k wr →
-           Alloced (Ptr k) (MemMap K)
-allocBatchW : MemMap K → (k : K) → (wr : Nat → Mem → Nat → Mem) → (∀ i, WritesFields k (wr i)) →
-                (m : Nat) → Array (Ptr k) → Array (Ptr k) × MemMap K   -- `m` objects, one table
-free  : MemMap K → Ptr k → MemMap K
-alive : MemMap K → Ptr k → Bool
-get   : MemMap K → Ptr k → (f : Field k) → Ty f              -- a dead handle reads `dflt f`
-getA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → alive s p → Ty f
-get2  : MemMap K → Ptr k → (f g : Field k) → Ty f × Ty g     -- one liveness check for two fields
-set   : MemMap K → Ptr k → (f : Field k) → Ty f → MemMap K   -- a dead handle changes nothing
-setA  : (s : MemMap K) → (p : Ptr k) → (f : Field k) → Ty f → alive s p → MemMap K
-modify : MemMap K → Ptr k → (f : Field k) → (Ty f → Ty f) → MemMap K
-```
-
-`alloc` always succeeds. `getA` takes a proof that the handle is alive and skips the liveness
-check, the way `m[a]` with a proof of `a ∈ m` does for `Std.HashMap`. `allocBatchW` makes `m`
-objects of kind `k`, the `i`-th written by `wr i`, and appends their handles in order to the
-array it is given. It takes the class's table out of the store once for all `m`.
-
-A liveness check is a read of the header memory, so one per operation is one header read per
-field. `get2` and `modify` need no proof and no new law: they check liveness once and then reach
-the same table at the same slot address for both halves, and each is equal to what it replaces
-(`get2_eq`, `modify_eq`), including on a dead handle. `setA` is for the case the two cannot
-cover, a read and a write with something else in between: a caller that holds `alive s p` spends
-it on the write too. `alive_alloc_kind_ne`, and `alive_allocW_kind_ne` for the `allocW` a
-generated `new` goes through, are what carry such a proof across an allocation of another kind —
-two kinds with different kind numbers never share a slot, so there is nothing to assume about the
-handle. Together they take the ring benchmark's header reads from 3.6 to 2.7 million per hundred
-thousand nodes.
-
-A `MemMap K` is a `Store K` together with the invariant `Wf`, which says of each table that its free
-list threads dead slots with none on it twice, that a slot never used holds a zero header, that a
-live slot's generation is at least one, and that slot 0 is retired. Every operation returns one, carrying the proof, so a user threads no invariant
-through anything.
-
-Underneath, a `Store K` is a `Vector Table 32`, one table per size class, and a `Table` is two
-memories — the headers and the fields — the next never-used slot, and the free list's head. The
-length is in the type and a schema's `cls k` is a `Fin 32`, so a class's table is reached through
-`cls k` as it stands and the access is `lean_array_fget`: no bounds compare and no panic branch, and
-no law has a hypothesis about how many tables there are. A class number carrying its own bound is
-also what lets one statement of "`k` and `k'` are in one class" serve both the table index and the
-address arithmetic, with no conversion between a bounded and an unbounded form. A write takes the
-table out of the vector first — it reads the table, puts `Table.empty` in its place (`clearTab`)
-and writes the changed table back — so the memories inside it are not shared and the write is in
-place.
+`newBatch.eq_allocSeq` does the same for a batch, and `push2<Field>.eq_push_twice` ties a fused
+push to two single pushes ([the laws](#the-laws-of-the-generated-constructors)). With the macro's
+mapping reversed on purpose, each of the three failed to prove, with the "could not prove" error
+[the README](README.md#when-slot_schema-cannot-declare-a-law) describes. What is still lost:
+`push<Field>`, `newInto<Field>` and `newOwning<Field>` have only their `WritesFields` proof, and no
+equation fixes their order.
 
 ## Laws
 
@@ -572,7 +526,7 @@ allocSeq_succ : u.allocSeq k init (n + 1) i out =
 ### The laws of the generated constructors
 
 `slot_schema` proves one equation per constructor it generates. Each says which argument lands in
-which field. [alloc](#alloc) below says why the other laws do not already say it. For the `Graph`
+which field. [alloc](#alloc) above says why the other laws do not already say it. For the `Graph`
 schema at the top of this page, `#check @` shows (with two long lines broken):
 
 ```lean
@@ -643,57 +597,87 @@ field `push2Head_eq` has a getter of that name. Where it is taken, the short nam
 no message. What `slot_schema` reports when a law cannot be declared is in the
 [README](README.md#when-slot_schema-cannot-declare-a-law).
 
-## alloc
+## Ownership
 
-`alloc` takes the first slot on the class's free list, or the next never-used one, writes the
-header, and then writes each field at its own address. The list's head is the slot itself, with
-nothing to subtract, because `0` is already not a slot. A write makes room for the address it
-writes, so nothing above the memory carries a capacity condition: that is what keeps the laws
-free of one.
+<!-- Moved here unchanged from "What `slot_schema` generates" (block 4); rewritten with
+     Ownership. -->
 
-`allocW` is `alloc` with the run of field writes supplied as a function on the memory, and `alloc`
-is `allocW` of `initFields`, so there is one definition and not two. That is how a generated `new`
-replaces the run with a straight line of writes without a second definition to relate.
-
-`allocW` asks for a proof of `WritesFields k wr`, defined in `Store.lean` as
+Own fields are declared in the same place, and the command then generates the `OwnSchema` instance
+and makes the schema's one store the owning one:
 
 ```lean
-def WritesFields (k : K) (wr : Mem → Nat → Mem) : Prop :=
-  ∃ init : (f : Field k) → Ty f,
-    ∀ (m : Mem) (base : Nat), wr m base = initFields (K := K) m base init (fields k)
+slot_schema OwnGraph where
+  node where
+    label : UInt32
+    firstEdge : edge?
+  edge where
+    src : Ptr node
+    dst : Ptr node
+    next : edge?
 ```
 
-**What `WritesFields` guarantees.** `wr` writes what `alloc`'s run writes for *some* initializer
-`init`, a value for each field. So the object `allocW` makes is an object `alloc` could have made.
-The store's invariant holds after it. Every law that holds whatever the field values are holds of
-it too: the new handle is alive, and every other handle keeps its liveness and its fields. The
-`init` lives inside a `Prop`, so it is erased at run time.
+An own field is the kind's bare name with a `?` after it: the word holds a child of that kind, or
+nothing, and owns what it holds. The `?` is not decoration — an own field has to be allowed to be
+empty, because the parent is allocated before the child exists. Owning a child that is always
+there is a different layout and is not supported yet; writing `next : edge` says so.
 
-**What it does not guarantee.** It does not say which `init`. A generated `new` builds the writer
-and its `WritesFields` proof from one list of argument values, one per field. Suppose the macro
-put two arguments of the same type in that list in the wrong order, say `new s a b` storing `a`
-in `dst` and `b` in `src`. The writer would store the swapped values, the proof would name the
-swapped `init`, and both would still typecheck. Neither `WritesFields` nor a law above catches it.
+A schema generates one store, and for this one `OwnGraph.Store` is `OwnMap OwnGraph.Kind`.
+**Its data fields are the plain store's, to the name.** Every function and every theorem listed
+in [What `slot_schema` generates](#what-slot_schema-generates) comes out of an owning schema
+too, with the same name and the same statement, with two
+exceptions. `newBatch` and its law are not generated. `new.eq_alloc` is, with `OwnMap.alloc` in
+place of `MemMap.alloc`; that `alloc` also leaves the own fields empty, and an own field takes no
+argument of `new`. The rest —
+`OwnGraph.node.new`, `OwnGraph.node.label`, `OwnGraph.node.setLabel`, `OwnGraph.node.labelU`,
+`OwnGraph.node.setLabelU`, `OwnGraph.node.modifyLabel`, `OwnGraph.edge.get2`,
+`OwnGraph.node.alive`, `OwnGraph.node.free`, and the laws `OwnGraph.node.label_set_self`,
+`label_dead`, `labelU_eq`, `setLabelU_eq`, `modifyLabel_eq`, `get2_eq`,
+`OwnGraph.node.alive_alloc_edge`, `OwnGraph.node.alive_allocW_edge`,
+`OwnGraph.edge.alive_set_node_label` and the one-field-at-a-time
+`OwnGraph.edge.dst_setSrc`. So code written against the data fields of a store does not change
+when a field of that schema starts owning what it points at.
 
-**What pins the mapping.** `allocW_eq` takes an `init` from outside and a proof that `wr` writes
-exactly `initFields … init`, and concludes `allocW s k wr h = alloc s k init`. `slot_schema` builds
-that `init` from the kind's declared fields alone, the `i`-th field taking the `i`-th argument,
-and proves the equation as `<kind>.new.eq_alloc`. A swapped writer does not satisfy it, and
-`slot_schema` reports an error on the schema. `newBatch.eq_allocSeq` does the same for a batch,
-through `allocBatchW_eq_allocSeq`, and `push2<Field>.eq_push_twice` ties the fused push to two
-single pushes; [the laws](#the-laws-of-the-generated-constructors) list all three. When the
-mapping in the macro was reversed on purpose, each of the three failed to prove, with the
-"could not prove" error [the README](README.md#when-slot_schema-cannot-declare-a-law) describes.
+What ownership adds is the own fields' own operations: `OwnGraph.node.firstEdge` reads the field,
+`OwnGraph.node.putFirstEdge` fills it, `OwnGraph.node.takeFirstEdge` empties it and hands back
+what it held, `OwnGraph.node.newIntoFirstEdge` allocates an edge straight into it,
+`OwnGraph.node.newOwningFirstEdge` allocates the node that takes over an edge nothing owns,
+`OwnGraph.node.pushFirstEdge` allocates an edge into the field and hangs what the field held
+under it, and `OwnGraph.node.owned` says whether something owns an object. A `push` is generated
+for an own field when the kind the field holds has exactly one own field that holds that same
+kind, which is what makes the field the head of a list: here `OwnGraph.node.pushFirstEdge` and
+`OwnGraph.edge.pushNext`. Beside each `push` comes a `push2`, which pushes two objects in one
+pass: `OwnGraph.node.push2FirstEdge` and `OwnGraph.edge.push2Next`
+([below](#two-pushes-in-one-pass)). The own field itself is a constructor
+of `OwnGraph.NodeOwn`, which is what an operation named on the store takes:
+`s.freeAt a OwnGraph.NodeOwn.firstEdge` frees the head of `a`'s list through `a`.
 
-![a swapped writer passes WritesFields and fails new.eq_alloc](img/constructor-law.svg)
+Then the unchecked read the ownership layer is for: `OwnGraph.node.firstEdgeU` reads the own word
+given that the object is alive, and `OwnGraph.node.alive_firstEdge` says what it holds is alive.
 
-*On the left, the writer and the `WritesFields` proof come from one swapped list, so they agree.
-On the right, `new.eq_alloc` builds its `init` from the declared field order, and the swap fails.*
+**An operation that cannot run takes the conditions as proofs**, and comes in three forms, as
+`a[i]`, `a[i]?` and `a[i]!` do for an array. `putFirstEdge s a e` asks that `a` and `e` be alive,
+that nothing own `e`, and that the field be empty; `putFirstEdge? s a e` tests the four and
+answers `none`; `putFirstEdge! s a e` tests them and panics, leaving the store as it was. The
+proofs are `autoParam`s filled by `own_tactic`, so ordinary code writes none of them:
 
-What is still lost: `push<Field>`, `newInto<Field>` and `newOwning<Field>` are built from the same
-kind of writer and have only their `WritesFields` proof, with no equation that fixes the mapping.
+```lean
+let ra := OwnGraph.node.new OwnGraph.Store.empty 1
+let rb := OwnGraph.node.new ra.store 2
+let re := OwnGraph.edge.new rb.store ra.ptr rb.ptr
+let s := OwnGraph.node.putFirstEdge re.store ra.ptr re.ptr
+```
 
-## Ownership
+`takeFirstEdge s a` asks that `a` be alive — an empty field is not a failure, it is the `nil` that
+comes back — and has the same three forms, as does `free`, which asks that nothing own what it
+frees. The two allocations ask for the facts about the object that is already there and prove the
+rest from the allocation: `newIntoFirstEdge` that the owner be alive and its field empty,
+`newOwningFirstEdge` that the child be alive and unowned.
+
+One law reads differently in the two stores, and it is the law ownership is about:
+`Graph.node.free_dead` says a freed object is dead, where `OwnGraph.node.free_dead` says so of an
+object nothing owns — which is `free`'s own argument here, since in an owning store `free` takes
+the proof. An owned object is freed through its owner, and that is what makes an own field of a
+live object always hold a live object.
 
 `OwnMap K` is the slot map where the schema marks some handle fields as **own fields**. Every
 object has at most one owner, and an object is freed through its owner, so an own field of a live
