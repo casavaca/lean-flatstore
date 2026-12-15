@@ -548,6 +548,114 @@ def laws():
                  "all four (freed_*)")
 
 
+def own_ops():
+    f = Fig(700, 700)
+    f.text(20, 30, "Stack: a put, a take and a free, in three memories", 16, "start", "bold")
+    f.text(20, 52, "Class 1, slots 1 and 2. Slot 0 is retired and not drawn. s2 and s3 both "
+           "start from s1.", 12, "start", fill=MUTED)
+    x0, sw = 170, 160
+    hw = (52, 46, 62)        # a header word: kind or link, live bit, generation
+    hh, fh, ph = 24, 34, 28
+    K = lambda g: ("kind 0", "live 1", "gen " + str(g))
+    L = lambda l, g: ("link " + str(l), "live 0", "gen " + str(g))
+    NIL, B = ("next", ".nil"), ("next", "b")
+    # each slot: (header, (value, next), par, dead)
+    rows = [
+        ("s0", "b := new 7", "a := new 5", None,
+         [(K(1), ("7", NIL), ("0", ""), False), (K(1), ("5", NIL), ("0", ""), False)], set(),
+         [[("", "Both alive; nothing owns either, so both par words are 0.")]]),
+        ("s1", "put a.next b", None, INK,
+         [(K(1), ("7", NIL), ("161", "a.next"), False), (K(1), ("5", B), ("0", ""), False)],
+         {(1, "next"), (0, "par")},
+         [[("", "a.next holds b's handle; par[1] names the field that holds b:")],
+          [("161 = 5 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
+           ("   field address 5 in fld, class 1", {"fill": PAR[0]})],
+          [("free b  ", {"mono": True, "weight": "bold", "fill": BAD[0]}),
+           ("refused: par[1] ≠ 0, b has an owner", {"fill": BAD[0]})]]),
+        ("s2", "take a.next", "from s1", INK,
+         [(K(1), ("7", NIL), ("0", ""), False), (K(1), ("5", NIL), ("0", ""), False)],
+         {(1, "next"), (0, "par")},
+         [[("", "Hands back b: alive, with no owner, so put or free may take it.")]]),
+        ("s3", "free a", "from s1", INK,
+         [(K(1), ("7", NIL), ("0", ""), False), (L(0, 1), ("5", B), ("0", ""), True)],
+         {(1, "hdr"), (0, "par")},
+         [[("", "a is dead, and par[1] is cleared: b is alive with no owner, as after a take.")],
+          [("", "b is leaked unless a handle to it was kept. a's words stay; get reads 0.")]]),
+    ]
+    y = 92
+    for name, what, what2, col, slots, changed, notes in rows:
+        f.text(20, y + 22, name, 15, "start", "bold", mono=True)
+        f.text(20, y + 42, what, 11, "start", mono=True, fill=col or MUTED,
+               weight="bold" if col else "normal")
+        if what2:
+            f.text(20, y + 58, what2, 11, "start", mono=what2 != "from s1",
+                   fill=MUTED if what2 == "from s1" else MUTED)
+        for i, (hdr, (val, nxt), (pv, pl), dead) in enumerate(slots):
+            x = x0 + sw * i
+            if y == 92:
+                f.text(x + sw / 2, y - 4, f"slot {i + 1}: {'ba'[i]}", 12, weight="bold")
+            xx = x
+            for j, (w, s) in enumerate(zip(hw, hdr)):
+                c_ = GEN if j == 2 else (GREY if dead else HDR)
+                f.rect(xx, y + 4, w, hh, col=c_, sw=1.2, rx=0)
+                f.text(xx + w / 2, y + 21, s, 11, weight="bold" if j == 2 else "normal")
+                xx += w
+            fy = y + 4 + hh
+            fc = GREY if dead else FLD
+            f.rect(x, fy, sw / 2, fh, col=fc, sw=1.2, rx=0)
+            f.text(x + sw / 4, fy + 22, f"value {val}", 12, fill=MUTED if dead else INK)
+            ptr = nxt[1] == "b"
+            f.rect(x + sw / 2, fy, sw / 2, fh, col=GREY if dead else (PTR if ptr else FLD),
+                   sw=1.2, rx=0)
+            f.rich(x + sw * 3 / 4, fy + 22,
+                   [("next ", {"fill": MUTED if dead else INK}),
+                    (nxt[1], {"mono": True, "weight": "bold" if ptr else "normal",
+                              "fill": MUTED if dead else (PTR[0] if ptr else INK)})],
+                   12, anchor="middle")
+            py = fy + fh
+            f.rect(x, py, sw, ph, col=PAR if pv != "0" else GREY, sw=1.2, rx=0)
+            f.rich(x + sw / 2, py + 19,
+                   [(pv, {"mono": True, "weight": "bold" if pv != "0" else "normal",
+                          "fill": PAR[0] if pv != "0" else MUTED})] +
+                   ([("  (" + pl + ")", {"fill": PAR[0]})] if pl else []), 12, anchor="middle")
+            if (i, "hdr") in changed:
+                f.rect(x, y + 4, sw, hh, sw=2.8, rx=0, fill="none", stroke=INK)
+            if (i, "next") in changed:
+                f.rect(x + sw / 2, fy, sw / 2, fh, sw=2.8, rx=0, fill="none", stroke=INK)
+            if (i, "par") in changed:
+                f.rect(x, py, sw, ph, sw=2.8, rx=0, fill="none", stroke=INK)
+        # which memory each line is
+        lx = x0 + 2 * sw + 12
+        f.text(lx, y + 21, "hdr", 12, "start", "bold", fill=HDR[0], mono=True)
+        f.text(lx, y + 4 + hh + 22, "fld", 12, "start", "bold", fill=FLD[0], mono=True)
+        f.text(lx, y + 4 + hh + fh + 19, "par", 12, "start", "bold", fill=PAR[0], mono=True)
+        ly = y + 4 + hh + fh + ph + 20
+        for k, line in enumerate(notes):
+            runs = []
+            for a, b in line:
+                if isinstance(b, dict):
+                    runs.append((a, b))
+                else:
+                    runs.append((b, {"fill": MUTED}))
+            f.rich(x0, ly + 17 * k, runs, 12)
+        y += 4 + hh + fh + ph + 20 + 17 * len(notes) + 18
+    f.line(20, y - 6, 680, y - 6, GREY[0], 1, dash="4,4")
+    f.text(20, y + 14, "Thick outline: the words a step wrote. Every other word is as it was.",
+           12, "start", fill=MUTED)
+    f.text(20, y + 34, "par[slot]: 0 when nothing owns the object, else the owning field's "
+           "address × 32 + the owner's class.", 12, "start", fill=MUTED)
+    f.h = y + 50
+    return f.svg("Stack: a put, a take and a free, in three memories",
+                 "Two cells of Stack, b in slot 1 (value 7) and a in slot 2 (value 5), each "
+                 "drawn as its header word, its two field words and its par word. s0: both "
+                 "alive, both next fields .nil, both par words 0. s1, put a.next b: a.next holds "
+                 "b and par[1] becomes 161 = 5 * 32 + 1, the address of a.next with class 1; "
+                 "free b is refused. s2, take a.next from s1: a.next is .nil again and par[1] is "
+                 "0; b comes back alive with no owner. s3, free a from s1: a's header becomes "
+                 "link 0, live 0, generation 1, and par[1] becomes 0; b stays alive with no owner, "
+                 "leaked unless a handle to it was kept")
+
+
 def back_pointer():
     f = Fig(700, 370)
     f.text(20, 30, "next owning: a holds b, and par[1] says which field holds it", 15, "start",
@@ -1190,6 +1298,7 @@ FIGS = {
     "read-and-new": (read_and_new, "slotmap/img/read-and-new.svg"),
     "laws": (laws, "slotmap/img/laws.svg"),
     "back-pointer": (back_pointer, "slotmap/img/back-pointer.svg"),
+    "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
     "push2-first-edge": (push2_graph, "slotmap/img/push2-first-edge.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
