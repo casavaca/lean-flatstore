@@ -1,7 +1,7 @@
 import Test.Macro
 
 /-!
-# `new` in an owning store against `OwnMap.alloc`, by hand
+# `new` in an owning store against `OwnMap.alloc`: `OwnGraph.edge.new.eq_alloc`
 
 `OwnGraph.edge.new s a b` must store `a` in `src` and `b` in `dst`. Both fields are `NodePtr`, so a
 constructor that swapped them would still typecheck, and its `WritesFields` witness would still
@@ -10,10 +10,10 @@ The equations below rule that out: each equates a kind's `new` with the generic 
 applied to an initializer written out by hand, field by field. Own fields take no argument;
 `OwnMap.alloc` leaves them empty.
 
-Both proofs go through the library bridge `OwnMap.allocCW_eq_alloc` and only discharge its `hi`.
-`slot_schema` will generate these two equations as `OwnGraph.edge.new.eq_alloc` and
-`OwnGraph.node.new.eq_alloc`; the hand-written ones here keep their own names in `OwnNewEqFixture`
-so the two do not collide, and then become checks of the generated statements.
+`slot_schema` generates these equations as `OwnGraph.edge.new.eq_alloc` and
+`OwnGraph.node.new.eq_alloc`, proved through the library bridge `OwnMap.allocCW_eq_alloc`. Here
+their full statements are checked, across a module boundary, against initializers written out by
+hand.
 -/
 
 open FlatStore FlatStore.MemPrim FlatStore.Schema Macro
@@ -25,22 +25,15 @@ theorem edge_new_eq_alloc (s : OwnGraph.Store) (a b : OwnGraph.NodePtr) :
     OwnGraph.edge.new s a b =
       s.alloc OwnGraph.Kind.edge (fun f => match f with
         | OwnGraph.EdgeField.src => a
-        | OwnGraph.EdgeField.dst => b) := by
-  unfold OwnGraph.edge.new
-  apply OwnMap.allocCW_eq_alloc
-  intro m base
-  rw [Mem.writeBatch_eq]
-  <;> rfl
+        | OwnGraph.EdgeField.dst => b) :=
+  OwnGraph.edge.new.eq_alloc s a b
 
 /-- `new` on a node stores its argument in `label`; its own field starts empty. -/
 theorem node_new_eq_alloc (s : OwnGraph.Store) (x : UInt32) :
     OwnGraph.node.new s x =
       s.alloc OwnGraph.Kind.node (fun f => match f with
-        | OwnGraph.NodeField.label => x) := by
-  unfold OwnGraph.node.new
-  apply OwnMap.allocCW_eq_alloc
-  intro m base
-  rfl
+        | OwnGraph.NodeField.label => x) :=
+  OwnGraph.node.new.eq_alloc s x
 
 /--
 info: 'FlatStore.MemPrim.OwnMap.allocCW_eq_alloc' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -59,5 +52,17 @@ info: 'OwnNewEqFixture.node_new_eq_alloc' depends on axioms: [propext, Classical
 -/
 #guard_msgs in
 #print axioms node_new_eq_alloc
+
+/--
+info: 'Macro.OwnGraph.edge.new.eq_alloc' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms OwnGraph.edge.new.eq_alloc
+
+/--
+info: 'Macro.OwnGraph.node.new.eq_alloc' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms OwnGraph.node.new.eq_alloc
 
 end OwnNewEqFixture
