@@ -450,42 +450,47 @@ def read_and_new():
 
 
 def laws():
-    f = Fig(700, 618)
-    f.text(20, 30, "Four stores in a row, and the laws each step shows", 16, "start", "bold")
-    f.text(20, 52, "Section 1's table, slots 1 to 4. Slot 0 is retired and not drawn.", 12,
-           "start", fill=MUTED)
+    f = Fig(700, 640)
+    f.text(20, 30, "Four stores in a row: each law says what one step changes, and what it keeps",
+           15, "start", "bold")
+    f.text(20, 52, "Section 1's table, slots 1 to 4 (slot 0 is retired and not drawn). "
+           "Thick outline: the words a step wrote.", 12, "start", fill=MUTED)
     x0, sw = 150, 134
     cw = (44, 38, 52)        # a header word: kind or link, live bit, generation
     hh, oh = 24, 36
     K = lambda k, g: ("kind " + str(k), "live 1", "gen " + str(g))
     L = lambda l, g: ("link " + str(l), "live 0", "gen " + str(g))
-    # each slot: (header, object) with object (handle, shape, field) or None for a dead slot
     E = lambda v: ("e", "square", f"side {v}")
     C = ("c", "square", "side 3")
     F = ("f", "circle", "radius 6")
     G = ("g", "circle", "radius 7")
+    # each row: name, step, slots, written words, tags: (first slot, last slot, law, says, colour)
     rows = [
-        ("s0", "section 1's end", None,
+        ("s0", "start", None,
          [(K(1, 2), E(5)), (L(0, 1), None), (K(1, 1), C), (K(0, 2), F)], set(),
-         [[("get_dead", "b is dead (slot 2, gen 1, live 0), so b's radius reads 0")]]),
+         [(1, 1, "get_dead", "b.radius = 0", MUTED)], None),
         ("s1", "set e side 9", INK,
          [(K(1, 2), E(9)), (L(0, 1), None), (K(1, 1), C), (K(0, 2), F)], {(0, "o")},
-         [[("get_set_self", "e's side reads 9")],
-          [("get_set_other", "c's side and f's radius read as in s0"),
-           ("alive_set", "no header changed")]]),
+         [(0, 0, "get_set_self", "e.side = 9", INK)], "get_set_other"),
         ("s2", "g := new circle 7", INK,
          [(K(1, 2), E(9)), (K(0, 2), G), (K(1, 1), C), (K(0, 2), F)], {(1, "h"), (1, "o")},
-         [[("alloc_fresh", "g, slot 2 gen 2, was dead in s1; in s2 it is alive, radius 7")],
-          [("", "e, c and f keep their liveness and fields; b, gen 1, stays dead")]]),
+         [(1, 1, "alloc_fresh", "g alive, radius 7", INK)], "alloc_fresh"),
         ("s3", "free c", INK,
          [(K(1, 2), E(9)), (K(0, 2), G), (L(0, 1), None), (K(0, 2), F)], {(2, "h")},
-         [[("free_dead", "c is dead, and reads 0; e, g and f keep their liveness and fields")]]),
+         [(2, 2, "free_dead", "c dead, reads 0", INK)], "free_dead"),
     ]
     y = 92
-    for name, what, col, slots, changed, notes in rows:
-        f.text(20, y + 20, name, 15, "start", "bold", mono=True)
-        f.text(20, y + 40, what, 11, "start", mono=True, fill=col or MUTED,
+    for name, what, col, slots, changed, tags, keep in rows:
+        f.text(20, y + 22, name, 15, "start", "bold", mono=True)
+        f.text(20, y + 42, what, 11, "start", mono=True, fill=col or MUTED,
                weight="bold" if col else "normal")
+        if keep:
+            f.text(20, y + 84, "the rest, =:", 12, "start", fill=OK)
+            f.text(20, y + 100, keep, 12, "start", mono=True, weight="bold", fill=OK)
+            for i in range(len(slots)):
+                if not any(i == c[0] for c in changed):
+                    f.text(x0 + sw * i + sw / 2, y + 4 + hh + oh + 24, "=", 18, weight="bold",
+                           fill=OK)
         for i, (hdr, obj) in enumerate(slots):
             x = x0 + sw * i
             if y == 92:
@@ -500,7 +505,7 @@ def laws():
             oy = y + 4 + hh
             if dead:
                 f.rect(x, oy, sw, oh, col=GREY, sw=1.2, rx=0)
-                f.text(x + sw / 2, oy + 23, "free: reads 0", 12, fill=MUTED)
+                f.text(x + sw / 2, oy + 23, "free", 12, fill=MUTED)
             else:
                 f.rect(x, oy, sw, oh, col=FLD, sw=1.3, rx=0)
                 hn, shape, field = obj
@@ -517,36 +522,34 @@ def laws():
                 f.rect(x, y + 4, sw, hh, sw=2.8, rx=0, fill="none", stroke=INK)
             if (i, "o") in changed:
                 f.rect(x, oy, sw, oh, sw=2.8, rx=0, fill="none", stroke=INK)
-        ly = y + 4 + hh + oh + 18
-        for k, line in enumerate(notes):
-            runs = []
-            for law, text in line:
-                if runs:
-                    runs.append(("   ", {}))
-                if law:
-                    runs.append((law + "  ", {"mono": True, "weight": "bold"}))
-                runs.append((text, {"fill": MUTED}))
-            f.rich(x0, ly + 16 * k, runs, 12)
-        y += 4 + hh + oh + 18 + 16 * len(notes) + 14
-    f.line(20, y - 4, 680, y - 4, GREY[0], 1, dash="4,4")
-    f.rich(20, y + 16, [("freed_*  ", {"mono": True, "weight": "bold"}),
-                        ("b was freed before s0. It is dead in all four stores, and in every "
-                         "store after.", {"fill": MUTED})], 12)
-    f.text(20, y + 38, "Thick outline: the words a step wrote. Every other word is as it was.",
-           12, "start", fill=MUTED)
+        # tags: a bracket under the slots a law talks about, the law and what it says
+        by = y + 4 + hh + oh + 8
+        for a, b, law, says, c in tags:
+            xa, xb = x0 + sw * a + 8, x0 + sw * (b + 1) - 8
+            f.line(xa, by - 4, xa, by + 2, c, 1.5)
+            f.line(xb, by - 4, xb, by + 2, c, 1.5)
+            f.line(xa, by + 2, xb, by + 2, c, 1.5)
+            mid = (xa + xb) / 2
+            f.text(mid, by + 18, law, 12, weight="bold", mono=True, fill=c if c != MUTED else INK)
+            f.text(mid, by + 34, says, 12, fill=c if c != INK else INK)
+        y = by + 52
+    f.line(20, y - 6, 680, y - 6, GREY[0], 1, dash="4,4")
+    f.rich(20, y + 14, [("Every row: ", {"weight": "bold"}),
+                        ("no header changed by a set (", {"fill": MUTED}),
+                        ("alive_set", {"mono": True, "weight": "bold"}),
+                        ("); b, freed before s0, stays dead (", {"fill": MUTED}),
+                        ("freed_*", {"mono": True, "weight": "bold"}), (").", {"fill": MUTED})],
+           12)
+    f.rich(20, y + 34, [("Green =: ", {"fill": OK, "weight": "bold"}),
+                        ("the slot reads as in the row above, liveness and fields.",
+                         {"fill": MUTED})], 12)
     return f.svg("Four stores in a row, and the laws each step shows",
-                 "Section 1's table, slots 1 to 4, in four stores. s0: slot 1 holds square e of "
-                 "side 5 at generation 2, slot 2 is free at generation 1, slot 3 holds square c "
-                 "of side 3, slot 4 holds circle f of radius 6; b, a circle handle to slot 2 at "
-                 "generation 1, is dead and its radius reads 0 (get_dead). s1, set e side 9: "
-                 "only e's field word changes; e's side reads 9 (get_set_self), c and f read as "
-                 "before (get_set_other), no header changes (alive_set). s2, g := new circle 7, "
-                 "makes g, slot 2 at generation 2: dead in s1, alive in s2 with radius 7, and "
-                 "every other handle keeps its liveness and fields (alloc_fresh). s3, free c: "
-                 "slot 3's header becomes link 0, live 0, generation 1; c is dead and reads 0, "
-                 "and the others keep their liveness and fields (free_dead). b stays dead in "
-                 "all four (freed_*)")
-
+                 "Section 1's table, slots 1 to 4, in four stores. s0: slot 2 is free, so b's "
+                 "radius reads 0 (get_dead). s1, set e side 9: e's side reads 9 (get_set_self); "
+                 "c and f read as in s0 (get_set_other). s2, g := new circle 7: g takes slot 2 at "
+                 "generation 2, alive with radius 7; c and f read as in s1 (alloc_fresh). s3, "
+                 "free c: c is dead and reads 0; f reads as in s2 (free_dead). A set changes no "
+                 "header (alive_set), and b stays dead throughout (freed_*)")
 
 def own_ops():
     f = Fig(700, 700)

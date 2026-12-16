@@ -472,37 +472,33 @@ that the writer writes the same words as this `alloc`:
 
 ## Laws
 
-A **law** is a theorem about the operations. It holds for every store and every handle that meet
-its own hypotheses, such as `alive s p`. That includes a handle built by hand out of any `Nat`:
-`alive` reads the header of the slot it names, and a slot past the ones in use is dead. **No law
-has a capacity hypothesis**: the arithmetic is `Nat`, so the only run-time limit is memory. Every
-law is proved with no `sorry`, and depends only on `propext`, `Classical.choice` and
-`Quot.sound`. These are `MemMap`'s (`FlatStore/MemPrim/Spec.lean`); ownership adds its own.
+A **law** is a theorem about the operations (`FlatStore/MemPrim/Spec.lean`). It holds for every
+store and every handle, even one built by hand from any `Nat`, with no capacity hypothesis:
 
-![four stores in a row: a set, a new and a free each change only the outlined words](img/laws.svg)
+![four stores in a row: each step's law under the slot it wrote, = under the slots it kept](img/laws.svg)
 
-The laws in groups:
+All of them, by what they say:
 
-- **A write changes one place:** `get_set_self`, `get_set_other` (`get_set_field` for two fields
-  of one object), `alive_set`. A location, `loc p f`, is the kind number, the handle and the
-  field's index.
-- **A dead handle reads the default; `alloc` and `free` leave the others alone:** `get_dead`,
-  `alloc_fresh`, `free_dead`, `raw_ne_zero`. `alive_alloc_kind_ne` and `alive_allocW_kind_ne`:
-  an allocation of another kind number leaves every handle's liveness alone.
-- **Freed stays freed:** freeing `p` makes it `Freed` (`freed_free_self`); `freed_set`,
-  `freed_free` and `freed_alloc` keep it so; a `Freed` handle is dead (`not_alive_of_freed`).
-- **The shortcuts equal the checked forms**, on a dead handle too: `getA_eq_get`, `setA_eq_set`,
-  `get2_eq`, `modify_eq`. So they need no laws of their own.
-- **A writer that writes the fields is `alloc`:** `allocW_eq`, and `allocBatchW_eq_allocSeq`
-  with `allocSeq_zero` and `allocSeq_succ`. So the laws of `alloc` hold of what a generated `new`
-  and `newBatch` make.
+| says | laws |
+|---|---|
+| `set` changes one field, and nothing else | `get_set_self`, `get_set_other`, `get_set_field`, `alive_set` |
+| `new` makes a live object, and keeps the rest | `alloc_fresh`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne` |
+| `free` kills one handle, and keeps the rest | `free_dead` |
+| a dead handle reads the default; a live one is never `0` | `get_dead`, `raw_ne_zero` |
+| freed stays freed | `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` |
+| a shortcut is its checked form | `getA_eq_get`, `setA_eq_set`, `get2_eq`, `modify_eq` |
+| a writer that writes the fields is `alloc` | `allocW_eq`, `allocBatchW_eq_allocSeq`, `allocSeq_zero`, `allocSeq_succ` |
+
+Every law depends only on `propext`, `Classical.choice` and `Quot.sound`. Ownership adds laws of
+its own.
 
 `Test/Graph.lean` proves a client fact from the laws alone: `addEdge` puts the new edge at the
 head of the list (`firstEdge_addEdge`).
 
 <details><summary>The statements</summary>
 
-With `s : MemMap K`. The `MemMap.` prefix is left out. In `alloc_fresh` and `free_dead`, "every
+With `s : MemMap K`. The `MemMap.` prefix is left out. A location, `loc p f`, is the kind number, the handle and the
+field's index. In `alloc_fresh` and `free_dead`, "every
 other handle" means a handle with another kind number or another raw number. `Freed s p` says
 that `p`'s slot has a later generation than `p`, or is dead at `p`'s generation.
 
