@@ -287,8 +287,30 @@ place.
 
 ## What `slot_schema` generates
 
-`slot_schema` writes no store of its own. `Shapes.Store` is an `abbrev` for `MemMap Shapes.Kind`,
-and each accessor is an operation above at a literal kind and field. `#print` shows:
+**Why a macro.** The operations above work for any `K` with a `Schema K` instance ([what a schema
+proves](#what-a-schema-proves)). By hand, that instance is a field type per kind; the type, codec
+and index of every field; the class and width of every kind; and eight proofs. `Test/Shapes.lean`
+spends about 60 lines on it for three kinds and six fields, and its caller still writes
+`s.get p PairF.xy`. `slot_schema` writes the instance from the field list, and a named accessor
+per field.
+
+**Why it is not just a code generator.** Three demands pull against each other:
+
+1. **Fast.** A generic operation reaches the class, the width, the index and the codec through the
+   instance, and `alloc` walks the field list through closures. Generated code should be a few
+   array accesses.
+2. **Trusted without being read.** No one reads what a macro emits, so no law may rest on the
+   macro being right.
+3. **Cheap to elaborate.** The proofs split cases over kinds and fields, so they grow
+   quadratically ([limits](#limits)).
+
+A read meets the first two at once: it *is* the operation, at a literal kind and field. Its laws
+are the operation's, and the literals reduce away. `new` cannot do that: to be fast it skips
+`alloc`'s walk, so it is a shortcut, and it carries a proof that it writes what `alloc` writes
+([alloc](#alloc) says what that proof catches and what it does not).
+
+**A read is the operation.** `Shapes.Store` is an `abbrev` for `MemMap Shapes.Kind`, and each
+accessor is an operation above at a literal kind and field. `#print` shows:
 
 ```lean
 def Shapes.square.side : Shapes.Store → Shapes.SquarePtr → UInt64 :=
@@ -307,9 +329,9 @@ reduce at compile time, and what is left is a few array accesses:
 An access compiles to one borrowed array get, a bounds compare, two projections and a load, with
 no match, no dictionary call and no reference counting on the table.
 
-**`new` is a straight line of writes.** `alloc` walks the schema's field list at run time and
-reaches each encoder through a closure. A kind's `new` hands [`allocW`](#alloc) one `writeField`
-per field instead, each at a literal offset (`#print`, the long line broken):
+**`new` is a shortcut: a straight line of writes.** A kind's `new` hands [`allocW`](#alloc) one
+`writeField` per field, each at a literal offset, where `alloc` walks the field list (`#print`,
+the long line broken):
 
 ```lean
 def Shapes.circle.new : Shapes.Store → UInt64 → Alloced Shapes.CirclePtr Shapes.Store :=
