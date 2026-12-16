@@ -23,39 +23,25 @@ slot_schema Shapes where
     side : UInt64
 ```
 
-Each object sits in a **slot** of a table. Making an object returns a **handle**: the value that
-names that one object. A handle to an object of kind `k` has the type `Ptr k`, so a field of type
-`Ptr k` holds a handle. A handle is not an address. It can outlive its object, so the store checks
-it before each use, or asks for a proof that it is alive. To check it, each slot counts how often
-it has been taken, its **generation**, and a handle records the generation it was made at.
+Each object sits in a **slot** of a table. Making an object returns a **handle**, of type `Ptr k`
+for an object of kind `k`. A handle can outlive its object, so each slot counts its uses, its
+**generation**, and a handle keeps the generation it was made at:
 
 ![One table of five slots; handles e and f are alive, a, b and d are dead](img/slot-map.svg)
 
-*Circles `a`, `b`, `d` and square `c` were made in slots 1 to 4. Then `a` was freed and square
-`e` took slot 1; `d` was freed and circle `f` took slot 4; last, `b` was freed. Each reuse counted
-the slot's generation up to 2. Slot 0 is **retired**: it is never handed out. Circles and squares
-are one word each, so they share one table ([size classes](#how-objects-are-laid-out)).*
+*How the table got here: `a`, `b`, `c`, `d` took slots 1 to 4; then `a` was freed and `e` took
+its slot, `d` was freed and `f` took its slot, and `b` was freed.*
 
-A handle is **alive** while its slot's header has the live bit at 1, the handle's kind number and
-the handle's generation. Freeing an object sets the live bit to 0. Reusing the slot sets it back
-to 1 but counts the generation up, so the old handles stay dead. Follow the red arrows: `b` fails
-on the live bit, `d` on the generation, and `a` on the kind and the generation.
-
-A dead handle is not an error. Reading a field through it gives the field's default, `dflt f`:
-what the field's codec reads out of all-zero words, which is `0`, `false` or `.nil` for the
-library's codecs. `set` and `free` through a dead handle change nothing.
+A dead handle is not an error: a read gives the field's default `dflt f` (`0`, `false` or `.nil`),
+and `set` and `free` change nothing.
 
 ### What a handle is made of
 
-A handle is one `Nat`, `raw = slot * 2^19 + gen` (`mkRaw` in `FlatStore/MemPrim/Bits.lean`). The
-slot leads straight to the object, with no hashing and no search. The generation is 1 the first
-time the slot is taken, one more at each reuse. The kind is not in the number: it is the `k` of
-`Ptr k`, and it picks the table.
-
 ![a, e and f: slot above bit 19, generation below, kind in the type](img/handle-bits.svg)
 
-*`a` and `e` both name slot 1. Kinds of one size class share a table, so the header holds a kind
-number too, and the two types ask it for different ones: 0 for a circle, 1 for a square.*
+`raw = slot * 2^19 + gen` (`mkRaw` in `FlatStore/MemPrim/Bits.lean`): the slot leads straight to
+the object, with no hashing. The kind picks the table. Kinds of one size class share a table, so
+the header keeps a kind number as well.
 
 The store is a value: an operation returns the changed store, as `Std.HashMap` does, and at run
 time changes it in place ([a memory is a value](../design.md#a-memory-is-a-value)).
@@ -81,27 +67,13 @@ an `edge`, or `.nil`.
 
 ![one table per size class; a table has a header and a field memory](img/store-map.svg)
 
-*A kind gets a size class, a class gets a table, and a table keeps each object in two memories.
-Follow the dashed lines: header word `i` goes with the three field words of slot `i`.*
-
-- **A kind gets a size class**, the narrowest class at least as wide as its fields: 2 words for
-  `node`, 3 for `edge`. The widths are 1, 2, 3, 4, 6, 8, 12, 16, …, each from class 3 on at most
-  half again the one before. So a slot is less than half again as wide as its kind's fields, and
-  a kind pays for its own width, not for the widest kind's.
-- **A class gets a table.** Kinds of one class share its slots, slot numbers and free list. A
-  store has 32 tables, one per class.
-- **A table keeps an object in two memories.** `hdr` holds one **header word** per slot: whether
-  the slot is alive, the kind in it and its generation. `fld` holds `slotWidth` words per slot: the
-  object's fields. So every word of an object has a fixed address:
-
-```
-the header of slot s    hdr[s]
-field f of slot s       fld[s * slotWidth + index f]
-```
-
-`index f` is the field's first word in the slot. `slot_schema` lays the fields out in the order
-they are written, from word 0, and own fields after the data fields. So `edge`'s `src`, `dst` and
-`next` are at 0, 1 and 2.
+- **A kind gets a size class**, the narrowest at least as wide as its fields. The widths 1, 2, 3,
+  4, 6, 8, 12, 16, … grow by at most half from class 3 on, so a kind pays for its own width, not
+  the widest kind's.
+- **Kinds of one class share its table**: the slots, the slot numbers and the free list.
+- **`hdr` has one header word per slot; `fld` has `slotWidth` words per slot.** The fields are
+  laid out in the order written, own fields after data fields: `index f` of `edge`'s `src`,
+  `dst`, `next` is 0, 1, 2.
 
 ### One table, two memories, with real numbers
 
@@ -112,13 +84,9 @@ slot_schema Chain where
     next  : Ptr? cell   -- index 1: a handle to another cell, or `.nil`
 ```
 
-Make `b` with the value 7, then `a` with the value 5 and `a.next` holding `b`'s handle. Each takes
-the first slot never used, so `b` is slot 1 and `a` is slot 2:
-
 ![hdr: one word per slot; fld: two words per slot](img/two-memories.svg)
 
-*`fld` holds the values as they are. `.nil` is `0`, the handle that names no slot. `a.next` in
-`fld[5]` holds `b`'s handle, the number `2^19 + 1`. All the data is in `fld`, none in `hdr`.*
+*`.nil` is `0`, the handle that names no slot; `b` is the number `2^19 + 1`.*
 
 <details><summary>Why two memories, and not a header in front of each slot</summary>
 
@@ -213,50 +181,30 @@ every memory (`readFU_eq`), so the laws are about `Nat` words while the compiled
 
 ## The header word
 
-The header is one `Nat`, and section 1's three fields are bit ranges of it
-(`FlatStore/MemPrim/Bits.lean`):
-
-```
-bits 0-18    the generation
-bit 19       the live bit: 1 while the slot holds an object
-bits 20 up   in a live slot, the kind number; in a dead slot, the free list's link
-```
-
-A live header is `mkHdr kd g = g + 2^19 + kd * 2^20`. A dead header is
-`deadHdr l g = g + l * 2^20`, where `l` is the next free slot, and 0 ends the list.
+The header is one `Nat` (`FlatStore/MemPrim/Bits.lean`): live `mkHdr kd g = g + 2^19 + kd * 2^20`,
+dead `deadHdr l g = g + l * 2^20`, where the link `l` is the next free slot and 0 ends the list.
 
 ![section 1's table four steps on, then three words in bits](img/header-words.svg)
 
-*Top: section 1's table, four steps on; a thick outline marks a header the step wrote, and the
-blue arrow is a link. Bottom: the generation is bits 0-18 of a header and of a handle alike.*
+*Thick outline: a header the step wrote. Blue arrow: a link.*
 
-One formula, `h % 2^19`, reads the generation out of either (`genOf`, `genOfH`). The live bit sits
-just above it, so the two stay apart only while the generation is at most `maxGen = 2^19 - 1`.
-Every operation keeps it there.
-
-**The alive test is one comparison.** `alive` builds the header a live slot of the handle's kind
-and generation would hold, `mkHdr kd (genOf r)`, and compares the whole word with the slot's
-header (`aliveRaw` in `FlatStore/MemPrim/Store.lean`). That one equality checks the live bit, the
-kind and the generation together: for `e`, `1572866 = 1572866`, at the bottom of the figure.
+**The alive test is one comparison** (`aliveRaw` in `FlatStore/MemPrim/Store.lean`): the slot's
+header against `mkHdr kd (genOf r)`, the last line of the figure. The generation reads out of a
+header and a handle alike as `h % 2^19`, so it must stay at most `maxGen = 2^19 - 1`, below the
+live bit.
 
 ### The free list, and retired slots
 
-A table keeps two numbers besides its memories: `next`, the first slot never used, and
-`freeHead`, the first free slot or 0. The rest of the free list is the links in the dead headers.
-Freeing and reusing a slot allocates nothing.
+`next` is the first slot never used, `freeHead` the first free slot or 0; the dead headers' links
+are the rest of the list. Freeing and reusing a slot allocates nothing.
 
-- **`alloc`** takes the slot at `freeHead`, and `freeHead` becomes that slot's link (step 2). With
-  an empty list it takes `next` and counts `next` up (`claim` in `Store.lean`). The new generation
-  is the old one plus 1. A slot never used has the header 0, so its first generation is 1.
-- **`free`** writes a dead header that keeps the generation and links the old head (step 3,
-  `freeAt`).
-- **A slot at `maxGen` is retired.** Freeing it writes link 0 and leaves `freeHead` as it was
-  (step 4, after 524285 more uses of slot 2). Its handles stay dead for good. What is lost: a
-  retired slot keeps its memory, and a tight allocate-and-free loop retires one slot per
-  `2^19 - 1` uses of it.
-- **Slot 0 is retired from the start** (`Table.empty` writes `deadHdr 0 maxGen` into it), so `0`
-  means *no slot* in a link, in `freeHead` and in a [`par` word](#a-third-memory-par). Retired, not
-  unwritten: then a slot below `next` that is neither alive nor free is one case, not two.
+- **`alloc`** takes `freeHead` and moves it to the link (step 2), or with an empty list takes
+  `next` (`claim` in `Store.lean`). The generation goes up by 1; a header never used is 0.
+- **`free`** writes a dead header with the same generation, linked to the old head (step 3).
+- **A slot freed at `maxGen` is retired**: link 0, not on the list (step 4). Its handles stay dead
+  for good, and its words are never reused.
+- **Slot 0 is retired from the start** (`Table.empty`), so `0` means *no slot* in a link, in
+  `freeHead` and in a [`par` word](#a-third-memory-par).
 
 <details><summary>Why every word is a <code>Nat</code>, and what that costs</summary>
 
@@ -356,8 +304,6 @@ reduce at compile time, and what is left is a few array accesses:
 
 ![a read is tabs[0], hdr[1], fld[1]; new writes hdr[2] and fld[2]](img/read-and-new.svg)
 
-*Section 1's table. Step 2's `g` is the circle of [the header word](#the-header-word)'s step 2.*
-
 An access compiles to one borrowed array get, a bounds compare, two projections and a load, with
 no match, no dictionary call and no reference counting on the table.
 
@@ -452,7 +398,7 @@ law is proved with no `sorry`, and depends only on `propext`, `Classical.choice`
 
 ![four stores in a row: a set, a new and a free each change only the outlined words](img/laws.svg)
 
-*The line under each store names the laws it shows. The groups:*
+The laws in groups:
 
 - **A write changes one place:** `get_set_self`, `get_set_other` (`get_set_field` for two fields
   of one object), `alive_set`. A location, `loc p f`, is the kind number, the handle and the
@@ -461,8 +407,7 @@ law is proved with no `sorry`, and depends only on `propext`, `Classical.choice`
   `alloc_fresh`, `free_dead`, `raw_ne_zero`. `alive_alloc_kind_ne` and `alive_allocW_kind_ne`:
   an allocation of another kind number leaves every handle's liveness alone.
 - **Freed stays freed:** freeing `p` makes it `Freed` (`freed_free_self`); `freed_set`,
-  `freed_free` and `freed_alloc` keep it so; a `Freed` handle is dead (`not_alive_of_freed`). So
-  `b` is dead in every store reached from there, however many operations later.
+  `freed_free` and `freed_alloc` keep it so; a `Freed` handle is dead (`not_alive_of_freed`).
 - **The shortcuts equal the checked forms**, on a dead handle too: `getA_eq_get`, `setA_eq_set`,
   `get2_eq`, `modify_eq`. So they need no laws of their own.
 - **A writer that writes the fields is `alloc`:** `allocW_eq`, and `allocBatchW_eq_allocSeq`
@@ -662,9 +607,8 @@ structure OwnStore (K : Type) [OwnSchema K] where
   pars : Vector Mem numCls   -- par per class (numCls = 32), one word per slot
 ```
 
-`par[slot]` is `0` when nothing owns the object. Otherwise it is the **owner code** of the field
-that holds it: `oaddr * 32 + cls` (`ownerCode` in `Own.lean`), where `oaddr` is the own field's
-address in its `fld` and `cls` is the owner's class. `owned p` reads one word: `par[slot] ≠ 0`.
+`par[slot]` is `0`, or the **owner code** `oaddr * 32 + cls` of the field that holds the object
+(`ownerCode` in `Own.lean`). `owned p` reads that one word.
 
 ```lean
 let b := Stack.cell.new Stack.Store.empty 7
@@ -675,9 +619,6 @@ let s3 := Stack.cell.free s1 a.ptr                 -- s3
 ```
 
 ![put writes a.next and par[1] = 161; take and free a each write par[1] back to 0](img/own-ops.svg)
-
-*Follow `par[1]`: `put` writes 161 into it, and `take` and `free a` each write 0 back. What
-`take` hands back is what `put` asks of a child, so the two move a child between owners.*
 
 <details><summary>Why the owner code is built this way</summary>
 
@@ -846,13 +787,9 @@ The laws of a push are under [a push in one pass](#a-push-in-one-pass).
 
 ### A push in one pass
 
-To put a new cell on top of `a`'s list, a caller can write three steps: `takeNext` takes the old
-head out of `a.next`, `newIntoNext` makes the new cell there, and `putNext` puts the old head in
-the new cell's `next`. They write `a.next` twice, and the old head's `par` word twice.
-
-`slot_schema` fuses the three into `pushNext`, and two pushes into `push2Next`. It does so for a
-field that heads a list: the kind the field holds has exactly one own field, and that field holds
-the same kind. `Stack`'s `next` heads a list. Both calls start from s1 of the figure above:
+A new cell on top of `a`'s list takes three steps: `takeNext`, `newIntoNext`, `putNext`.
+`slot_schema` fuses them into `pushNext`, and two pushes into `push2Next`, for a field that heads
+a list: the kind it holds has exactly one own field, of the same kind. Both calls start from s1:
 
 ```lean
 let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
@@ -860,9 +797,6 @@ let r5 := Stack.cell.push2Next s1 a.ptr 8 9   -- s5, and r5.ptr is d
 ```
 
 ![pushNext and push2Next write a.next once each, and each par word once](img/own-push.svg)
-
-*From s1 to s4 the push writes `a.next` and `par[1]` once each. The three steps write `a.next`
-with `.nil` and then `c`, and `par[1]` with `0` and then `225`.*
 
 - **Its one condition is that `a` is alive.** The field need not be empty: an old head goes under
   the new cell.
@@ -912,12 +846,8 @@ The laws of a push are all in `own_facts`:
 
 `push2Next s p value value2` pushes a cell holding `value`, then one holding `value2` on top, and
 hands back the second, the new head, as `.ptr` (row s5). Its one condition is that `p` is alive.
-
-**It writes less than two pushes.** Those write `a.next` twice (`c`, then `d`) and `par[3]` twice
-(161, then 289). `push2Next` writes each once, so `c` is never in `a.next`, and makes one pass
-over the `par` memory instead of two.
-
-**It equals two pushes.** The generated law, as `#check @` shows it (one long line broken):
+It writes each word once, where two pushes write `a.next` and `par[3]` twice, and it equals two
+pushes. The generated law, as `#check @` shows it (one long line broken):
 
 ```lean
 Stack.cell.push2Next.eq_push_twice : ∀ (s : Stack.Store) (p : Stack.CellPtr)
