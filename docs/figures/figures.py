@@ -1295,6 +1295,77 @@ def field_codec():
                  "as UInt64 words, and a handle gives wide = true, an unbounded Nat word; a "
                  "FieldCodec written by a user is refused")
 
+def macro_flow():
+    f = Fig(780, 660)
+    f.text(20, 30, "How slot_schema works: text, a tree, then Lean code it writes", 16, "start",
+           "bold")
+    # 1. the text
+    f.text(20, 62, "1. you write", 14, "start", "bold")
+    f.rect(20, 72, 230, 112, sw=1.5, rx=4)
+    for i, s in enumerate(["slot_schema Shapes where", "  circle where", "    radius : UInt64",
+                           "  square where", "    side : UInt64"]):
+        f.rich(32, 94 + i * 19, [(s, {"mono": True})], 12)
+    f.line(254, 128, 316, 128, INK, 1.5, arrow=True)
+    f.text(285, 118, "parse", 12, fill=MUTED)
+    f.text(285, 146, "3 syntax", 11, fill=MUTED)
+    f.text(285, 160, "rules", 11, fill=MUTED)
+    # 2. the tree
+    f.text(330, 62, "2. the parser makes a tree of syntax", 14, "start", "bold")
+    f.rect(320, 72, 440, 150, col=GREY, sw=1, rx=6, dash="4,3", fill=PAPER)
+    root = (540, 96)
+    f.rect(root[0] - 80, root[1] - 16, 160, 26, sw=1.5, rx=4)
+    f.rich(root[0], root[1] + 2, [("slot_schema ", {"mono": True}),
+                                  ("Shapes", {"mono": True, "weight": "bold"})], 12, "middle")
+    for cx, kind, fld, ty in [(440, "circle", "radius", "UInt64"), (640, "square", "side", "UInt64")]:
+        f.line(root[0], root[1] + 10, cx, 128, INK, 1.2)
+        f.rect(cx - 50, 130, 100, 24, sw=1.5, rx=4)
+        f.rich(cx, 147, [("kind ", {"fill": MUTED}), (kind, {"mono": True, "weight": "bold"})],
+               12, "middle")
+        f.line(cx, 154, cx, 170, INK, 1.2)
+        f.rect(cx - 80, 172, 160, 24, sw=1.5, rx=4)
+        f.rich(cx, 189, [("field ", {"fill": MUTED}), (fld, {"mono": True, "weight": "bold"}),
+                         (" : ", {"mono": True}), (ty, {"mono": True, "fill": PTR[0]})], 12,
+               "middle")
+    f.rich(330, 214, [("UInt64", {"mono": True, "fill": PTR[0]}),
+                      (" is only a word here, not yet a type", {"fill": MUTED})], 11)
+    # arrow down
+    f.line(540, 224, 540, 262, INK, 1.5, arrow=True)
+    f.rich(552, 240, [("elab_rules", {"mono": True, "weight": "bold"}),
+                      (" reads the tree,", {"fill": MUTED})], 12)
+    f.text(552, 256, "and builds ordinary Lean commands", 12, "start", fill=MUTED)
+    # 3. the commands
+    f.text(20, 290, "3. the commands it builds, in order", 14, "start", "bold")
+    rows = [
+        ("inductive Shapes.Kind | circle | square", "the kinds", None),
+        ("inductive Shapes.CircleField | radius     (and SquareField)", "the fields", None),
+        ("ask Lean: what is UInt64's codec?  1 word, so radius is at index 0",
+         "a question mid-way", GEN),
+        ("instance : Schema Shapes.Kind := { index := …, index_disj := by …, … }",
+         "the layout, 8 proofs", None),
+        ("abbrev Shapes.Store := MemMap Shapes.Kind", "the store", None),
+        ("def Shapes.circle.radius s p := MemMap.get s p .radius", "accessors, new, free, …", None),
+        ("theorem Shapes.circle.new.eq_alloc : new s r = alloc …", "laws, last", None),
+    ]
+    y = 302
+    for code, note, col in rows:
+        f.rect(20, y, 560, 32, col=col, sw=1.5, rx=4)
+        f.rich(32, y + 21, [(code, {"mono": col is None,
+                                    "weight": "bold" if col else "normal"})], 12)
+        f.text(592, y + 21, note, 12, "start", fill=MUTED)
+        y += 40
+    # everything goes through Lean's checker
+    f.rect(20, y + 6, 740, 52, col=FLD, sw=1.5, rx=6)
+    f.rich(34, y + 28, [("elabCommand", {"mono": True, "weight": "bold"}),
+                        (" hands each command to Lean, which checks it as if you had typed it.",
+                         {})], 13)
+    f.text(34, y + 47, "A proof that does not go through is an error on the schema, at the line "
+           "you wrote.", 13, "start")
+    return f.svg("How slot_schema works",
+                 "The schema text is parsed into a tree of kinds and fields; elab_rules reads the "
+                 "tree and builds ordinary Lean commands in order (the kinds, the fields, a "
+                 "question to Lean about each field's codec, the Schema instance with its proofs, "
+                 "the store, the accessors, the laws); Lean checks each one as if it were typed")
+
 
 FIGS = {
     "codec-trip": (codec_trip, "img/codec-trip.svg"),
@@ -1309,6 +1380,7 @@ FIGS = {
     "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
     "own-push": (own_push, "slotmap/img/own-push.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
+    "macro-flow": (macro_flow, "slotmap/img/macro-flow.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
     "free-owned": (free_owned, "slotmap/img/free-owned.svg"),
     "mem-write": (mem_write, "img/mem-write.svg"),

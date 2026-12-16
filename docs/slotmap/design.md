@@ -7,7 +7,7 @@ keeps its words in `Mem`, the memory of [`../design.md`](../design.md). How to u
 
 This page, in order: [what a slot map is](#what-a-slot-map-is); [how objects are laid
 out](#how-objects-are-laid-out); [the header word](#the-header-word);
-[operations](#operations), [what `slot_schema` generates](#what-slot_schema-generates) and
+[operations](#operations), [how `slot_schema` works](#how-slot_schema-works) and
 [alloc](#alloc); [laws](#laws); [ownership](#ownership); [limits](#limits).
 
 ## What a slot map is
@@ -285,29 +285,35 @@ place.
 
 </details>
 
-## What `slot_schema` generates
+## How `slot_schema` works
 
-**Why a macro.** The operations above work for any `K` with a `Schema K` instance ([what a schema
-proves](#what-a-schema-proves)). By hand, that instance is a field type per kind; the type, codec
-and index of every field; the class and width of every kind; and eight proofs. `Test/Shapes.lean`
-spends about 60 lines on it for three kinds and six fields, and its caller still writes
-`s.get p PairF.xy`. `slot_schema` writes the instance from the field list, and a named accessor
-per field.
+`slot_schema` writes, from a list of fields, the code a store needs: the `Schema` instance with
+its eight proofs (about 60 lines by hand in `Test/Shapes.lean`), the store, and a named function
+and laws per field.
 
-**Why it is not just a code generator.** Three demands pull against each other:
+Lean reads a file in two steps. The **parser** turns the text into a **syntax tree**: which words
+go together, with no types yet. The **elaborator** turns each command's tree into definitions,
+checking types and proofs. `slot_schema` hooks into both (`FlatStore/Schema/Syntax.lean`):
 
-1. **Fast.** A generic operation reaches the class, the width, the index and the codec through the
-   instance, and `alloc` walks the field list through closures. Generated code should be a few
-   array accesses.
-2. **Trusted without being read.** No one reads what a macro emits, so no law may rest on the
-   macro being right.
-3. **Cheap to elaborate.** The proofs split cases over kinds and fields, so they grow
-   quadratically ([limits](#limits)).
+![the text parses to a tree; elab_rules builds commands from it; Lean checks each](img/macro-flow.svg)
 
-A read meets the first two at once: it *is* the operation, at a literal kind and field. Its laws
-are the operation's, and the literals reduce away. `new` cannot do that: to be fast it skips
-`alloc`'s walk, so it is a shortcut, and it carries a proof that it writes what `alloc` writes
-([alloc](#alloc) says what that proof catches and what it does not).
+- **Three `syntax` rules** teach the parser the new command: a schema is kinds, a kind is fields,
+  a field is `name : type`.
+- **`elab_rules : command`** reads the tree and builds ordinary commands. Each is Lean code with
+  holes, `` `(command| def $name … := …) ``, and `elabCommand` checks it as if you had typed it.
+  The macro writes no compiled code and no proof terms: it writes Lean, and Lean checks it.
+
+Two things make it more than text substitution:
+
+- **It asks Lean a question halfway.** In the tree, `UInt64` is only a word. How many words a
+  field takes comes from its codec, an instance Lean finds only once the word is elaborated as a
+  type. So the macro elaborates each field type between the commands it builds, and lays the
+  fields out from the answers.
+- **Lean checks the proofs it writes, not which statements it writes.** A `new` with two
+  arguments of one type swapped is well typed. So where it takes a shortcut, the macro also
+  writes a law that ties the shortcut to `alloc` ([alloc](#alloc)).
+
+### What it builds
 
 **A read is the operation.** `Shapes.Store` is an `abbrev` for `MemMap Shapes.Kind`, and each
 accessor is an operation above at a literal kind and field. `#print` shows:
@@ -1047,8 +1053,8 @@ practice only a field value gets there.
 - **A retired slot keeps its memory**, and its words are never reused.
 - **Objects are fixed size.** A variable-length part, such as an operand array or a string, needs
   a separate allocation, and the store does not provide one.
-- **An owning store has no `newBatch`** ([what `slot_schema`
-  generates](#what-slot_schema-generates)).
+- **An owning store has no `newBatch`** ([how `slot_schema`
+  works](#how-slot_schema-works)).
 - **`push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation** that fixes which
   argument goes to which field ([the laws](#the-laws-of-the-generated-constructors)). The walks
   along a list have no laws.

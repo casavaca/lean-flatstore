@@ -187,7 +187,7 @@ the speed. Each push still checks capacity.
 
 The slot map uses `writeBatch` in the constructor of a kind with at least two one-word data
 fields, and so in each object `newBatch` makes
-([`slotmap/design.md`](slotmap/design.md#what-slot_schema-generates) says which kinds). Its
+([`slotmap/design.md`](slotmap/design.md#how-slot_schema-works) says which kinds). Its
 proof of `h` uses `pushField_eq` and `size_pushField`.
 
 A memory holds `Nat`s. How a typed field, such as a `UInt32`, becomes words is the slot map's
