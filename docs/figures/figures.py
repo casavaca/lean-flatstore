@@ -824,6 +824,56 @@ def push2_stack():
                  "holding 2, which is r.ptr")
 
 
+def ctor_bug():
+    f = Fig(780, 430)
+    f.text(20, 30, "A macro bug that WritesFields cannot see", 16, "start", "bold")
+    f.rich(20, 56, [("Graph.edge.new s a1 a2 a3", {"mono": True, "weight": "bold"}),
+                    ("  should store  ", {}), ("src := a1, dst := a2, next := a3", {"mono": True})],
+           13)
+    # the one list
+    f.rect(235, 76, 310, 36, col=BAD, sw=2, rx=4)
+    f.rich(390, 99, [("the macro's list: [", {"mono": True}), ("a2, a1", {"mono": True,
+            "weight": "bold", "fill": BAD[0]}), (", a3]", {"mono": True})], 13, "middle")
+    f.text(555, 99, "bug: a1 and a2 swapped", 12, "start", fill=BAD[0])
+    f.line(330, 112, 150, 150, INK, 1.5, arrow=True)
+    f.line(450, 112, 630, 150, INK, 1.5, arrow=True)
+    f.text(205, 126, "builds", 12, fill=MUTED)
+    f.text(575, 126, "builds", 12, fill=MUTED)
+    # left: the writer
+    f.text(20, 170, "the writer: what new runs", 14, "start", "bold")
+    # right: the witness
+    f.text(420, 170, "the WritesFields proof: its init", 14, "start", "bold")
+    for i, (fld, v) in enumerate(zip(["src", "dst", "next"], ["a2", "a1", "a3"])):
+        y = 184 + i * 36
+        bad = v != ["a1", "a2", "a3"][i]
+        f.rich(20, y + 21, [(f"fld[base+{i}]", {"mono": True, "fill": MUTED})], 12)
+        f.rect(120, y, 120, 30, col=FLD, sw=1.5, rx=3)
+        f.rich(180, y + 20, [(f"{fld} := ", {"mono": True}),
+                             (v, {"mono": True, "weight": "bold", "fill": BAD[0] if bad else INK})],
+               12, "middle")
+        f.rect(420, y, 120, 30, sw=1.5, rx=3)
+        f.rich(480, y + 20, [(f"{fld} ↦ ", {"mono": True}),
+                             (v, {"mono": True, "weight": "bold", "fill": BAD[0] if bad else INK})],
+               12, "middle")
+        f.line(244, y + 15, 416, y + 15, OK, 1.5, dash="5,4")
+        f.text(330, y + 10, "=", 15, weight="bold", fill=OK)
+    f.text(560, 220, "WritesFields asks:", 12, "start", fill=MUTED)
+    f.text(560, 238, "writer = initFields init ?", 12, "start", mono=True)
+    f.text(560, 256, "yes, word for word ✓", 12, "start", fill=OK, weight="bold")
+    f.rect(20, 310, 740, 100, col=BAD, sw=2, rx=6)
+    f.rich(34, 334, [("Everything typechecks, and the proof holds. ", {"weight": "bold"}),
+                     ("Yet new stores a2 in src.", {"fill": BAD[0], "weight": "bold"})], 13)
+    f.text(34, 356, "Both sides come from the same list, so a swap in it swaps both, and they still "
+           "agree.", 13, "start")
+    f.text(34, 378, "To catch it, the check needs an order that does not come from this list:",
+           13, "start")
+    f.text(34, 398, "the order the fields are written in the schema.", 13, "start", weight="bold")
+    return f.svg("A macro bug that WritesFields cannot see",
+                 "The macro builds both the writer and the WritesFields init from one list of "
+                 "values; with a1 and a2 swapped in it, the writer stores a2 in src and the init "
+                 "says src is a2, so the two agree and the proof holds, though the object is wrong")
+
+
 def ctor_law():
     f = Fig(780, 520)
     f.text(20, 30, "new.eq_alloc: two independent ways to say which value goes in which field",
@@ -1362,6 +1412,7 @@ FIGS = {
     "own-push": (own_push, "slotmap/img/own-push.svg"),
     "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
     "macro-flow": (macro_flow, "slotmap/img/macro-flow.svg"),
+    "ctor-bug": (ctor_bug, "slotmap/img/constructor-bug.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
     "free-owned": (free_owned, "slotmap/img/free-owned.svg"),
     "mem-write": (mem_write, "img/mem-write.svg"),

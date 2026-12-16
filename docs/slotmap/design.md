@@ -453,11 +453,12 @@ inside a `Prop`, so it is erased at run time.
 
 **What it does not: which value goes in which field.** `WritesFields` asks only that *some*
 `init` matches the writer, and the macro builds the writer and that `init` from one list of
-values. If the list had `a1` and `a2` swapped, both would swap together, and the proof would
-still hold.
+values. A swap in that list swaps both:
 
-**`new.eq_alloc` checks the order from outside.** Its `init` pairs the declared fields with
-`new`'s parameters by position: the 1st field gets the 1st parameter, the 2nd the 2nd, and so on.
+![a swapped list gives a writer and a WritesFields init that agree, so the proof holds](img/constructor-bug.svg)
+
+**So `new.eq_alloc` takes the order from the schema.** Its `init` pairs the fields, in the order
+they are written, with `new`'s parameters: the 1st field gets the 1st parameter, the 2nd the 2nd.
 The code that builds it reads only the field list, never the writer. To prove the law, Lean has
 to show that the writer writes the same words as `alloc` with that `init`:
 
