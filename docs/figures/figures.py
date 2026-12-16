@@ -825,59 +825,61 @@ def push2_stack():
 
 
 def ctor_law():
-    f = Fig(700, 418)
-    f.text(20, 30, "A macro bug that swaps two arguments, and what catches it", 16, "start", "bold")
-    f.rich(20, 60, [("new s a b", {"mono": True, "weight": "bold"}),
-                    ("  for a kind declared with fields ", {}), ("src, dst", {"mono": True}),
-                    ("  should store ", {}), ("src := a, dst := b", {"mono": True})], 13)
+    f = Fig(780, 520)
+    f.text(20, 30, "new.eq_alloc: two independent ways to say which value goes in which field",
+           16, "start", "bold")
+    # the schema and the call
+    f.rect(250, 46, 280, 92, sw=1.5, rx=4)
+    for i, s in enumerate(["edge where", "  src  : Ptr node", "  dst  : Ptr node",
+                           "  next : Ptr? edge"]):
+        f.rich(262, 66 + i * 19, [(s, {"mono": True})], 12)
+    f.rich(390, 156, [("call: ", {"fill": MUTED}), ("Graph.edge.new s a1 a2 a3", {"mono": True,
+                                                                               "weight": "bold"})],
+           13, "middle")
+    f.line(330, 164, 200, 196, INK, 1.5, arrow=True)
+    f.line(450, 164, 580, 196, INK, 1.5, arrow=True)
 
-    # left: the writer and its witness come from one list
-    lx = 20
-    f.text(lx, 96, "What the buggy macro builds", 14, "start", "bold")
-    f.rect(lx + 60, 110, 140, 34, col=BAD, sw=1.5, rx=4)
-    f.rich(lx + 130, 132, [("values: [", {"mono": True}), ("b", {"mono": True, "weight": "bold"}),
-                           (", ", {"mono": True}), ("a", {"mono": True, "weight": "bold"}),
-                           ("]", {"mono": True})], 13, anchor="middle")
-    f.text(lx + 210, 124, "one list,", 12, "start", fill=BAD[0])
-    f.text(lx + 210, 140, "swapped", 12, "start", fill=BAD[0])
-    bh = 58
-    f.rect(lx, 200, 140, bh, col=FLD, sw=1.5, rx=4)
-    f.text(lx + 70, 222, "writer wr", 13, weight="bold")
-    f.text(lx + 70, 244, "src := b, dst := a", 12, mono=True)
-    f.rect(lx + 164, 200, 166, bh, col=GREY, sw=1.5, rx=4)
-    f.text(lx + 164 + 83, 222, "WritesFields proof", 13, weight="bold")
-    f.text(lx + 164 + 83, 244, "init: src ↦ b, dst ↦ a", 12, mono=True)
-    f.line(lx + 100, 144, lx + 70, 198, INK, 1.5, arrow=True)
-    f.line(lx + 160, 144, lx + 164 + 83, 198, INK, 1.5, arrow=True)
-    f.text(lx + 152, 236, "=", 18, weight="bold", fill=MUTED)
-    f.text(lx + 175, 284, "they agree, so the proof typechecks:", 12, fill=MUTED)
-    f.text(lx + 175, 300, "WritesFields cannot see the swap", 12, fill=MUTED)
+    def column(x, title, sub, vals, col, verdict, vcol, right=False):
+        f.text(x, 214, title, 14, "start", "bold")
+        f.text(x, 232, sub, 12, "start", fill=MUTED)
+        for i, (fld, v) in enumerate(zip(["src", "dst", "next"], vals)):
+            y = 246 + i * 36
+            bx = x if right else x + 100
+            f.rich(x + 130 if right else x, y + 21,
+                   [(f"fld[base+{i}]", {"mono": True, "fill": MUTED})], 12)
+            f.rect(bx, y, 120, 30, col=FLD, sw=1.5, rx=3)
+            f.rich(bx + 60, y + 20, [(f"{fld} := ", {"mono": True}),
+                                     (v, {"mono": True, "weight": "bold",
+                                          "fill": BAD[0] if v != ["a1", "a2", "a3"][i] else INK})],
+                   12, "middle")
+        f.text(x, 372, verdict, 12, "start", fill=vcol)
 
-    # right: new.eq_alloc builds its init from the declared fields alone
-    rx = 380
-    f.line(362, 84, 362, 320, GREY[0], 1, dash="4,4")
-    f.rich(rx, 96, [("new.eq_alloc", {"mono": True, "weight": "bold"})], 14)
-    f.rect(rx + 30, 110, 260, 34, col=(INK, "#ffffff"), sw=1.5, rx=4)
-    f.text(rx + 160, 132, "init: src ↦ a, dst ↦ b", 13, mono=True)
-    f.text(rx + 62, 176, "i-th declared field ↦ i-th argument", 12, "start", fill=MUTED)
-    f.line(rx + 50, 146, rx + 50, 198, INK, 1.5, arrow=True)
-    f.rect(rx + 30, 200, 260, bh, col=BAD, sw=2.5, rx=4)
-    f.text(rx + 160, 222, "wr = initFields … init ?", 13, mono=True, weight="bold")
-    f.text(rx + 160, 244, "src: wr writes b, init has a", 12, fill=BAD[0])
-    f.path(f"M {lx + 30} {200 + bh} L {lx + 30} 334 L {rx + 40} 334 L {rx + 40} {200 + bh + 2}",
-           INK, 1.5)
-    f.text(lx + 200, 350, "the same wr", 12, fill=MUTED)
-    f.text(rx + 165, 284, "the proof fails, and slot_schema", 12, fill=BAD[0], weight="bold")
-    f.text(rx + 165, 300, "reports an error on the schema", 12, fill=BAD[0], weight="bold")
-    f.text(20, 380, "The left proof only checks the writer against itself. The right one checks it",
-           13, "start")
-    f.text(20, 400, "against an init built independently, from the order the fields are declared in.",
-           13, "start")
+    column(20, "what new runs: the macro's writer", "built from the macro's list of values",
+           ["a2", "a1", "a3"], FLD, "", MUTED)
+    f.text(20, 372, "here with a bug: a1 and a2 swapped", 12, "start", fill=BAD[0])
+    f.text(20, 390, "WritesFields: some init matches it ✓", 12, "start", fill=MUTED)
+    f.text(20, 406, "(src ↦ a2, dst ↦ a1: it is true, so it passes)", 12, "start", fill=MUTED)
+    column(420, "what the law says: alloc with this init", "the i-th declared field ↦ the i-th "
+           "argument", ["a1", "a2", "a3"], FLD, "", MUTED, right=True)
+    f.text(420, 372, "built from the field list alone;", 12, "start", fill=MUTED)
+    f.text(420, 390, "it never sees the writer", 12, "start", fill=MUTED)
+    # the comparison
+    for i, ok in enumerate([False, False, True]):
+        y = 246 + i * 36 + 15
+        f.line(244, y, 416, y, BAD[0] if not ok else OK, 1.5, dash="5,4")
+        f.text(330, y - 5, "≠" if not ok else "=", 15, weight="bold", fill=BAD[0] if not ok else OK)
+    f.rect(20, 428, 740, 76, col=BAD, sw=2, rx=6)
+    f.rich(34, 452, [("Proving the law, Lean compares the two word by word. ", {"weight": "bold"}),
+                     ("Here src and dst differ,", {})], 13)
+    f.rich(34, 472, [("so slot_schema reports: ", {}), ("could not prove Graph.edge.new.eq_alloc",
+                                                       {"mono": True, "fill": BAD[0]})], 13)
+    f.text(34, 492, "With a correct writer the two columns are equal word for word, and the proof is "
+           "rfl.", 13, "start")
     return f.svg("What new.eq_alloc catches",
-                 "A swapped argument list gives a writer and a WritesFields proof that agree with "
-                 "each other; new.eq_alloc builds its init from the declared fields and fails on "
-                 "the swapped writer")
-
+                 "For Graph.edge.new s a1 a2 a3, a buggy writer stores a2 in src and a1 in dst; "
+                 "its WritesFields proof still holds. The law new.eq_alloc pairs the declared "
+                 "fields with the arguments by position, src with a1, dst with a2, next with a3. "
+                 "Lean compares the two word by word, finds src and dst differ, and the law fails")
 
 def _obj(f, x, y, name, field, nw=40, fw=48, h=40, dead=False, dot=True):
     col = GREY if dead else (INK, "#ffffff")

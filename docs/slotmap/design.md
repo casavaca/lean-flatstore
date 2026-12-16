@@ -451,10 +451,15 @@ the invariant holds after it, and every law that holds whatever the field values
 the new handle is alive, and every other handle keeps its liveness and its fields. The `init` is
 inside a `Prop`, so it is erased at run time.
 
-**What it does not: which `init`.** The macro builds the writer and the proof from one list of
-arguments. If it swapped two arguments of one type, both would typecheck. `new.eq_alloc` catches
-it: `slot_schema` builds `init` from the declared fields alone, the `i`-th field taking the `i`-th
-argument, and proves `allocW s k wr h = alloc s k init` with `allocW_eq`:
+**What it does not: which value goes in which field.** `WritesFields` asks only that *some*
+`init` matches the writer, and the macro builds the writer and that `init` from one list of
+values. If the list had `a1` and `a2` swapped, both would swap together, and the proof would
+still hold.
+
+**`new.eq_alloc` checks the order from outside.** Its `init` pairs the declared fields with
+`new`'s parameters by position: the 1st field gets the 1st parameter, the 2nd the 2nd, and so on.
+The code that builds it reads only the field list, never the writer. To prove the law, Lean has
+to show that the writer writes the same words as `alloc` with that `init`:
 
 ![a swapped writer passes WritesFields and fails new.eq_alloc](img/constructor-law.svg)
 
