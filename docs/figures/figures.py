@@ -574,7 +574,8 @@ def own_ops():
          {(1, "next"), (0, "par")},
          [[("", "a.next holds b's handle; par[1] names the field that holds b:")],
           [("161 = 5 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
-           ("   field address 5 in fld, class 1", {"fill": PAR[0]})],
+           ("   5: a.next is fld[5] (slot 2 × 2 words + index 1);  1: class 1",
+            {"fill": PAR[0]})],
           [("free b  ", {"mono": True, "weight": "bold", "fill": BAD[0]}),
            ("refused: par[1] ≠ 0, b has an owner", {"fill": BAD[0]})]]),
         ("s2", "take a.next", "from s1", INK,
@@ -608,15 +609,18 @@ def own_ops():
             fy = y + 4 + hh
             fc = GREY if dead else FLD
             f.rect(x, fy, sw / 2, fh, col=fc, sw=1.2, rx=0)
-            f.text(x + sw / 4, fy + 22, f"value {val}", 12, fill=MUTED if dead else INK)
+            f.text(x + sw / 4, fy + 25, f"value {val}", 12, fill=MUTED if dead else INK)
             ptr = nxt[1] == "b"
             f.rect(x + sw / 2, fy, sw / 2, fh, col=GREY if dead else (PTR if ptr else FLD),
                    sw=1.2, rx=0)
-            f.rich(x + sw * 3 / 4, fy + 22,
+            f.rich(x + sw * 3 / 4, fy + 25,
                    [("next ", {"fill": MUTED if dead else INK}),
                     (nxt[1], {"mono": True, "weight": "bold" if ptr else "normal",
                               "fill": MUTED if dead else (PTR[0] if ptr else INK)})],
                    12, anchor="middle")
+            for j in range(2):   # each field word's address in fld
+                f.text(x + 3 + j * sw / 2, fy + 10, f"fld[{2 * (i + 1) + j}]", 8, "start",
+                       fill=MUTED, mono=True)
             py = fy + fh
             f.rect(x, py, sw, ph, col=PAR if pv != "0" else GREY, sw=1.2, rx=0)
             f.rich(x + sw / 2, py + 19,
@@ -654,7 +658,7 @@ def own_ops():
                  "Two cells of Stack, b in slot 1 (value 7) and a in slot 2 (value 5), each "
                  "drawn as its header word, its two field words and its par word. s0: both "
                  "alive, both next fields .nil, both par words 0. s1, put a.next b: a.next holds "
-                 "b and par[1] becomes 161 = 5 * 32 + 1, the address of a.next with class 1; "
+                 "b and par[1] becomes 161 = 5 * 32 + 1: a.next is fld[5] and the class is 1; "
                  "free b is refused. s2, take a.next from s1: a.next is .nil again and par[1] is "
                  "0; b comes back alive with no owner. s3, free a from s1: a's header becomes "
                  "link 0, live 0, generation 1, and par[1] becomes 0; b stays alive with no owner, "
@@ -753,10 +757,10 @@ def own_push():
             f.rect(x, y + 4, sw, hh, col=HDR, sw=1.2, rx=0)
             f.text(x + sw / 2, y + 21, "live 1 · gen 1", 11)
             f.rect(x, fy, sw / 2, fh, col=FLD, sw=1.2, rx=0)
-            f.text(x + sw / 4, fy + 22, f"value {val}", 12)
+            f.text(x + sw / 4, fy + 25, f"value {val}", 12)
             ptr = nxt != NIL
             f.rect(x + sw / 2, fy, sw / 2, fh, col=PTR if ptr else FLD, sw=1.2, rx=0)
-            f.rich(x + sw * 3 / 4, fy + 22,
+            f.rich(x + sw * 3 / 4, fy + 25,
                    [("next ", {}), (nxt, {"mono": True, "weight": "bold" if ptr else "normal",
                                           "fill": PTR[0] if ptr else INK})], 12, anchor="middle")
             f.rect(x, py, sw, ph, col=PAR if pv != "0" else GREY, sw=1.2, rx=0)
