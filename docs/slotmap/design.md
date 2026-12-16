@@ -568,21 +568,37 @@ allocSeq_succ : u.allocSeq k init (n + 1) i out =
 
 ### The laws of the generated constructors
 
-`slot_schema` proves one equation per constructor it generates, saying which argument lands in
-which field ([alloc](#alloc) says why the laws above do not):
+The laws above are about `alloc`. Client code calls `G.point.new`, which the macro writes. A law
+of `alloc` says something about `new` only once the two are proved equal. So for each constructor
+it generates, `slot_schema` also proves an equation, and a proof rewrites with it and then uses a
+law of `alloc` (`Test/NewEqAlloc.lean`):
 
-| generated law | generated for | the constructor equals |
-|---|---|---|
-| `new.eq_alloc` | every kind | `alloc`, each argument in the data field it is named after |
-| `newBatch.eq_allocSeq` | every kind of a plain store | `allocSeq`: `m` `alloc`s in a row |
-| `push2<Field>.eq_push_twice` | every own field that heads a list | `push<Field>` twice |
+```lean
+slot_schema G where
+  point where
+    x : UInt32
+    y : UInt32
 
-The third compares the fused push with two single pushes, not with `alloc`
-([two pushes in one pass](#two-pushes-in-one-pass)). With the macro's mapping reversed on purpose,
-each of the three failed to prove, with the "could not prove" error [the
-README](README.md#when-slot_schema-cannot-declare-a-law) describes. What is lost: `push<Field>`,
-`newInto<Field>` and `newOwning<Field>` have only their `WritesFields` proof, so their
-argument-to-field mapping rests on the macro's writer alone.
+theorem G.point.new.get_x (s : G.Store) (a b : UInt32) :
+    let r := G.point.new s a b
+    G.point.x r.store r.ptr = a := by
+  rw [G.point.new.eq_alloc]                         -- new is alloc …
+  exact (s.alloc_fresh G.Kind.point (fun f => match f with
+    | G.PointField.x => a
+    | G.PointField.y => b)).2.2.1 G.PointField.x     -- … and alloc_fresh reads x back
+```
+
+The three equations:
+
+| the constructor | is proved equal to | by | generated for |
+|---|---|---|---|
+| `new` | `alloc`, each argument in the field of its name | `new.eq_alloc` | every kind |
+| `newBatch` | `allocSeq`: `m` `alloc`s in a row | `newBatch.eq_allocSeq` | every kind of a plain store |
+| `push2<Field>` | `push<Field>` twice ([two pushes](#two-pushes-in-one-pass)) | `push2<Field>.eq_push_twice` | every own field that heads a list |
+
+`push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation yet. The laws that hold
+whatever the field values are reach them through `WritesFields`; which value lands in which field
+rests on the macro's writer ([alloc](#alloc)).
 
 <details><summary>The two laws of <code>Graph</code>'s edge, how each law is proved, and its
 name</summary>
@@ -623,6 +639,10 @@ Each law's proof unfolds the operation and applies one library theorem:
 - `push2<Field>.eq_push_twice`: `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW`, with every argument
   left to unification. If the fused push wrote a value to a different field than the two single
   pushes do, that unification would fail.
+
+Each of the three was checked against a macro with its mapping reversed on purpose: the law then
+fails to prove, with the "could not prove" error the
+[README](README.md#when-slot_schema-cannot-declare-a-law) describes.
 
 Each law's name is a child of the operation's name (`new.eq_alloc`), so no accessor the schema
 generates can have it. `push2<Field>.eq_push_twice` is also declared under a short name,
