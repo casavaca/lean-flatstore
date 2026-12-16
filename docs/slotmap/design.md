@@ -364,7 +364,7 @@ theorem circle.alive_set_square_side (s : Store) (p : CirclePtr) (q : SquarePtr)
 theorem circle.alive_alloc_square (s : Store) (p : CirclePtr)
     (init : (f : SquareField) → Ty f) :
     circle.alive (alloc s .square init).store p = circle.alive s p := by …
--- and get2_eq, modifyRadius_eq, radiusU_eq, setRadiusU_eq, alive_set_circle_radius,
+-- and setRadius_dead, get2_eq, modifyRadius_eq, radiusU_eq, setRadiusU_eq, alive_set_circle_radius,
 -- alive_allocW_square
 
 -- 6. last: the laws of the shortcuts (the figure under alloc)
@@ -475,16 +475,16 @@ that the writer writes the same words as this `alloc`:
 A **law** is a theorem about the operations (`FlatStore/MemPrim/Spec.lean`). It holds for every
 store and every handle, even one built by hand from any `Nat`, with no capacity hypothesis:
 
-![four stores in a row: each step's law under the slot it wrote, = under the slots it kept](img/laws.svg)
+![a chain of stores; beside each step, the laws it shows](img/laws.svg)
 
-All of them, by what they say:
+All of them, by what they say (the statements are under the table):
 
 | says | laws |
 |---|---|
 | `set` changes one field, and nothing else | `get_set_self`, `get_set_other`, `get_set_field`, `alive_set` |
 | `new` makes a live object, and keeps the rest | `alloc_fresh`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne` |
 | `free` kills one handle, and keeps the rest | `free_dead` |
-| a dead handle reads the default; a live one is never `0` | `get_dead`, `raw_ne_zero` |
+| a dead handle reads the default, and a `set` through it changes nothing; a live one is never `0` | `get_dead`, `set_dead`, `raw_ne_zero` |
 | freed stays freed | `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` |
 | a shortcut is its checked form | `getA_eq_get`, `setA_eq_set`, `get2_eq`, `modify_eq` |
 | a writer that writes the fields is `alloc` | `allocW_eq`, `allocBatchW_eq_allocSeq`, `allocSeq_zero`, `allocSeq_succ` |
@@ -509,6 +509,7 @@ that `p`'s slot has a later generation than `p`, or is dead at `p`'s generation.
 | `get_set_field` | `f ≠ g → get (set s p f v) p g = get s p g` |
 | `alive_set` | `alive (set s p f v) q = alive s q` |
 | `get_dead` | `alive s p = false → get s p f = dflt f` |
+| `set_dead` | `alive s p = false → set s p f v = s` |
 | `alive_alloc_kind_ne` | `kindIdx k ≠ kindIdx k' → alive (alloc s k' init).store p = alive s p` |
 | `alive_allocW_kind_ne` | the same of `allocW`, the form a generated `new` allocates through |
 | `raw_ne_zero` | `alive s p → p.raw ≠ 0` |
@@ -850,7 +851,7 @@ The laws are on `OwnMap` (`FlatStore/MemPrim/Own.lean`), grouped by what they sa
   separate laws: `alive_free` says every other object keeps its liveness, and
   `child_free_other` and `owned_free_other` above say which own and `par` words stay.
 - **The data-field laws of the plain store hold word for word:** `get_set_self`,
-  `get_set_other`, `get_set_field`, `get_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`,
+  `get_set_other`, `get_set_field`, `get_dead`, `set_dead`, `getA_eq_get`, `get2_eq`, `setA_eq_set`,
   `modify_eq`, `alive_set`, `alive_alloc_kind_ne`, `alive_allocW_kind_ne`, `raw_ne_zero`.
   `childA_eq_child`: the unchecked own-field read reads what `child` reads.
 - **A tested form is the proved one when the conditions hold:** `put?_eq_some`, `put!_eq_put`,
