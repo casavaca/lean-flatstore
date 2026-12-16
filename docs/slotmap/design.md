@@ -303,29 +303,90 @@ checking types and proofs. `slot_schema` hooks into both (`FlatStore/Schema/Synt
   holes, `` `(command| def $name … := …) ``, and `elabCommand` checks it as if you had typed it.
   The macro writes no compiled code and no proof terms: it writes Lean, and Lean checks it.
 
-Two things make it more than text substitution:
-
-- **It asks Lean a question halfway.** In the tree, `UInt64` is only a word. How many words a
-  field takes comes from its codec, an instance Lean finds only once the word is elaborated as a
-  type. So the macro elaborates each field type between the commands it builds, and lays the
-  fields out from the answers.
-- **Lean checks the proofs it writes, not which statements it writes.** A `new` with two
-  arguments of one type swapped is well typed. So where it takes a shortcut, the macro also
-  writes a law that ties the shortcut to `alloc` ([alloc](#alloc)).
-
 ### What it builds
 
-**A read is the operation.** `Shapes.Store` is an `abbrev` for `MemMap Shapes.Kind`, and each
-accessor is an operation above at a literal kind and field. `#print` shows:
+For `Shapes`, as `#print` and `#check` show it, written as if inside `namespace Shapes`, with
+`MemMap.` and `Shapes.` left off and each proof as `by …`. A comment `laws, s1` points at the row
+of [the laws figure](#laws) that shows the law at work.
 
 ```lean
-def Shapes.square.side : Shapes.Store → Shapes.SquarePtr → UInt64 :=
-fun s p => MemMap.get s p Shapes.SquareField.side
+-- 1. the kinds and the fields
+inductive Kind | circle | square
+inductive CircleField | radius
+inductive SquareField | side
+
+-- 2. the layout: each field's type and first word
+abbrev Field : Kind → Type
+  | .circle => CircleField
+  | .square => SquareField
+abbrev Ty : {k : Kind} → Field k → Type
+  | .circle, .radius => UInt64
+  | .square, .side   => UInt64
+abbrev index : {k : Kind} → Field k → Nat
+  | .circle, .radius => 0        -- the macro asked Lean: UInt64's codec is 1 word
+  | .square, .side   => 0
+
+instance : Schema Kind where
+  Field := Field
+  Ty := Ty
+  index := index
+  kindIdx   | .circle => 0 | .square => 1
+  cls       | .circle => 0 | .square => 0    -- both 1 word wide: one table
+  slotWidth | .circle => 1 | .square => 1
+  codec {k} f := by cases k <;> cases f <;> exact inferInstance
+  fields    | .circle => [.radius] | .square => [.side]
+  kindIdx_lt := by …     kindIdx_inj := by …    slotWidth_lt := by …   slotWidth_cls := by …
+  index_fit := by …      index_inj := by …      index_disj := by …     mem_fields := by …
+
+-- 3. the store and its handles
+abbrev Store := MemMap Kind
+abbrev CirclePtr := Ptr Kind.circle
+abbrev CirclePtr? := Ptr? Kind.circle
+
+-- 4. per kind (circle shown): an operation of MemMap at a fixed kind and field
+def circle.radius (s : Store) (p : CirclePtr) : UInt64 := get s p .radius
+def circle.setRadius (s : Store) (p : CirclePtr) (v : UInt64) : Store := set s p .radius v
+def circle.alive (s : Store) (p : CirclePtr) : Bool := alive s p
+def circle.free (s : Store) (p : CirclePtr) : Store := free s p
+def circle.new (s : Store) (radius : UInt64) : Alloced CirclePtr Store :=
+  allocW s .circle (fun m base => writeField m (base + 0) .radius radius) (by …)
+-- and get2, modifyRadius, radiusU, setRadiusU, newBatch
+
+-- 5. per kind: MemMap's laws, restated for it
+theorem circle.radius_set_self (s : Store) (p : CirclePtr) (v : UInt64) :    -- laws, s1
+    circle.alive s p = true → circle.radius (circle.setRadius s p v) p = v := by …
+theorem circle.radius_dead (s : Store) (p : CirclePtr) :                     -- laws, s0
+    circle.alive s p = false → circle.radius s p = Schema.dflt CircleField.radius := by …
+theorem circle.free_dead (s : Store) (p : CirclePtr) :                       -- laws, s3
+    circle.alive (circle.free s p) p = false := by …
+theorem circle.alive_set_square_side (s : Store) (p : CirclePtr) (q : SquarePtr) (v : UInt64) :
+    circle.alive (square.setSide s q v) p = circle.alive s p := by …
+theorem circle.alive_alloc_square (s : Store) (p : CirclePtr)
+    (init : (f : SquareField) → Ty f) :
+    circle.alive (alloc s .square init).store p = circle.alive s p := by …
+-- and get2_eq, modifyRadius_eq, radiusU_eq, setRadiusU_eq, alive_set_circle_radius,
+-- alive_allocW_square
+
+-- 6. last: the laws of the shortcuts (the figure under alloc)
+theorem circle.new.eq_alloc (s : Store) (a1 : UInt64) :
+    circle.new s a1 = alloc s .circle (fun f => match f with | .radius => a1) := by …
+-- and newBatch.eq_allocSeq
 ```
 
-So each law of an accessor is a law of `MemMap`: `Shapes.square.side_set_self` is
-`MemMap.get_set_self` at the field `side`. The macro emits no `@[implemented_by]` and no
-`unsafeCast`. A schema written by hand gets the same store, `MemMap K`.
+Two steps here are more than filling in names:
+
+- **Part 2 needs an answer from Lean.** In the tree, `UInt64` is only a word. How many words a
+  field takes comes from its codec, an instance Lean finds only once the word is elaborated as a
+  type. So the macro elaborates each field type after part 1, and lays out `index`, `cls` and
+  `slotWidth` from the answers.
+- **Part 6 is there because Lean checks proofs, not statements.** `circle.new` writes the fields
+  itself instead of calling `alloc`. A macro that swapped two arguments of one type would still
+  produce well-typed code, so `new.eq_alloc` states what `new` must equal
+  ([alloc](#alloc)).
+
+**A read is the operation**, as part 4 shows. So each accessor law is a law of `MemMap` at one
+field: `circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. The macro emits no
+`@[implemented_by]` and no `unsafeCast`, and a schema written by hand gets the same store.
 
 The kind and the field are literals, so the class, the slot width, the field index and the codec
 reduce at compile time, and what is left is a few array accesses:
