@@ -270,6 +270,14 @@ theorem get_dead (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive 
   simp only [Store.get_eq]
   rw [ite_eq_right (by simpa using h)]
 
+/-- A write through a dead pointer changes nothing: not the field it names, and not any other
+word of the store either. Both paths of `set` answer the store itself when the liveness check
+fails, and this is that, as an equality of stores. -/
+theorem set_dead (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : st.alive p = false) : st.set p f v = st := by
+  simp only [Store.set_eq]
+  rw [ite_eq_right (by simpa using h)]
+
 /-- `getA` reads what `get` reads. -/
 theorem getA_eq_get (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
     st.getA p f h = st.get p f :=
@@ -350,11 +358,7 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
   have hreadeq : readF ((st.set p f v).tab (cls k')) (slotBase (slotWidth k') q.raw) g =
       readF (st.tab (cls k')) (slotBase (slotWidth k') q.raw) g := by
     by_cases hp : st.alive p = true
-    case neg =>
-      have hst : st.set p f v = st := by
-        simp only [Store.set_eq]
-        rw [ite_eq_right hp]
-      rw [hst]
+    case neg => rw [set_dead st p f v (by simpa using hp)]
     case pos =>
     by_cases hc : cls k' = cls k
     case neg =>
@@ -1667,6 +1671,13 @@ theorem get_set_field (u : MemMap K) {k : K} (p : Ptr k) {f g : Field k} (v : Ty
 theorem get_dead (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
     u.get p f = dflt f :=
   MemPrim.get_dead u.store p f h
+
+/-- A write through a dead pointer changes nothing. `get_dead`, `alive_set` and `get_set_other`
+say this much of what a reader can see; this says it of the map itself, so a write through a
+handle that has been freed can be rewritten away wherever the store appears. -/
+theorem set_dead (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p = false) : u.set p f v = u :=
+  eq_of_store_eq (MemPrim.set_dead u.store p f v h)
 
 theorem getA_eq_get (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
     u.getA p f h = u.get p f :=

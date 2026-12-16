@@ -1232,6 +1232,12 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let selfName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "_set_self"))
       let deadName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "_dead"))
       let uName := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U_eq"))
+      -- The write law of a dead handle is named after the setter, as `setLabelU_eq` is: a field
+      -- `label` gets `label_dead` for the read and `setLabel_dead` for the write. A field whose
+      -- own name is one of those takes it, and Lean reports that where the schema is written —
+      -- `A.box.setLabel_dead has already been declared` — which is how `label_dead` and
+      -- `label_set_self` have always answered a field named like one of them.
+      let setDeadName := mkIdent (ns ++ Name.mkSimple ((setterName f.name).getString! ++ "_dead"))
       elabCommand (← `(command|
         theorem $selfName (s : $storeId) (p : $ptrId) (v : $tyStx) (h : $aliveId s p) :
             $getId ($setId s p v) p = v :=
@@ -1241,6 +1247,12 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             $getId s p =
               (_root_.FlatStore.Schema.dflt (k := $kindId) $fieldPat : $tyStx) :=
           $(mkIdent (base ++ `get_dead)) s p $fieldPat h))
+      -- A write through a dead handle leaves the store itself alone, not only what reads back.
+      elabCommand (← `(command|
+        theorem $setDeadName (s : $storeId) (p : $ptrId) (v : $tyStx)
+            (h : $aliveId s p = false) : $setId s p v = s :=
+          $(mkIdent (base ++ `set_dead)) s p $fieldPat
+            (show Schema.Ty (k := $kindId) $fieldPat from v) h))
       elabCommand (← `(command|
         theorem $uName (s : $storeId) (p : $ptrId) (h : $aliveId s p) :
             $uId s p h = $getId s p :=

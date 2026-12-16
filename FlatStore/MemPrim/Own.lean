@@ -850,6 +850,13 @@ theorem owf_set {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (f : Field k) 
   rw [ownW_set u p f v x o hx, parW_set, s_set, alive_set _ p f v _]
   exact hw.own x o hx
 
+/-- A write through a dead pointer changes nothing: the data write is the slot map's, which
+answers the map itself, and the back-pointer memories are not touched at all. -/
+theorem set_dead (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p = false) : u.set p f v = u := by
+  show (⟨u.s.set p f v, u.pars⟩ : OwnStore K) = u
+  rw [MemPrim.set_dead u.s p f v h]
+
 /-- A write that skips the liveness check writes what `set` writes, so it keeps the invariant for
 the same reason. -/
 theorem setA_eq_set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
@@ -3509,6 +3516,13 @@ theorem get_set_field (u : OwnMap K) {k : K} (p : Ptr k) {f g : Field k} (v : Ty
 theorem get_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p = false) :
     u.get p f = dflt f :=
   MemPrim.get_dead u.store.s p f h
+
+/-- A write through a dead pointer changes nothing. `get_dead`, `alive_set` and `get_set_other`
+say this much of what a reader can see; this says it of the map itself, so a write through a
+handle that has been freed can be rewritten away wherever the store appears. -/
+theorem set_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p = false) : u.set p f v = u :=
+  mk_eq _ _ (OwnStore.set_dead u.store p f v h)
 
 theorem getA_eq_get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
     u.getA p f h = u.get p f :=
