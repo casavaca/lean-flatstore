@@ -384,48 +384,26 @@ Two steps here are more than filling in names:
   produce well-typed code, so `new.eq_alloc` states what `new` must equal
   ([alloc](#alloc)).
 
-**A read is the operation**, as part 4 shows. So each accessor law is a law of `MemMap` at one
-field: `circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. The macro emits no
-`@[implemented_by]` and no `unsafeCast`, and a schema written by hand gets the same store.
-
-The kind and the field are literals, so the class, the slot width, the field index and the codec
-reduce at compile time, and what is left is a few array accesses:
+**What runs.** A read is the operation itself, as part 4 shows, so its laws are `MemMap`'s:
+`circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. `new` is the one shortcut: it
+hands `allocW` its writes as a straight line, where `alloc` walks the field list through closures.
+In both, the kind and the field are literals, so the class, the width, the index and the codec
+reduce at compile time:
 
 ![a read is tabs[0], hdr[1], fld[1]; new writes hdr[2] and fld[2]](img/read-and-new.svg)
 
+<details><summary>What the compiled code is, and which kinds push their fields</summary>
+
 An access compiles to one borrowed array get, a bounds compare, two projections and a load, with
-no match, no dictionary call and no reference counting on the table.
+no match, no dictionary call and no reference counting on the table. The macro emits no
+`@[implemented_by]` and no `unsafeCast`, and a schema written by hand gets the same store.
 
-**`new` is a shortcut: a straight line of writes.** A kind's `new` hands [`allocW`](#alloc) one
-`writeField` per field, each at a literal offset, where `alloc` walks the field list (`#print`,
-the long line broken):
-
-```lean
-def Shapes.circle.new : Shapes.Store → UInt64 → Alloced Shapes.CirclePtr Shapes.Store :=
-fun s radius =>
-  MemMap.allocW s Shapes.Kind.circle
-    (fun m base => writeField m (base + 0) Shapes.CircleField.radius radius) ⋯
-```
-
-A kind with two or more one-word data fields pushes them instead when the slot starts at the end
-of the array.
-
-<details><summary>Which kinds get <code>Mem.writeBatch</code></summary>
-
-| the kind's data fields | the writer `new` hands `allocW` |
-|---|---|
-| two or more, each one word wide | `Mem.writeBatch` with a push per field, and the straight line |
-| one field, or any field of two or more words | the straight line alone |
-
-`Mem.writeBatch` pushes the fields when the slot starts at the end of the array, and runs the
-straight line otherwise ([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)). Own
-fields are in neither line: an owning store empties them with a line of its own.
+A kind with two or more one-word data fields hands `allocW` `Mem.writeBatch` instead of the
+straight line alone. It pushes the fields when the slot starts at the end of the array, and runs
+the straight line otherwise ([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)).
+Own fields are in neither line: an owning store empties them with a line of its own.
 
 </details>
-
-**`newBatch` takes the table out once** for all `m` objects, where `m` calls of `new` take it out
-`m` times. It is `MemMap.allocBatchW` handed the same line. An owning store has no `newBatch` yet.
-The [README](README.md#many-objects-in-one-call) shows the call.
 
 <details><summary>The rest of what the macro emits per kind and field</summary>
 
@@ -440,6 +418,10 @@ across an allocation of an edge, and `Graph.node.alive_set_node_label` across a 
 [README](README.md#one-liveness-test-for-several-accesses) shows them in use. A field that holds a
 handle to its own kind gets three walks along the list it threads
 ([README](README.md#walking-a-list)). No law is generated for the walks yet.
+
+`newBatch` makes `m` objects and takes the table out once, where `m` calls of `new` take it out
+`m` times. It is `MemMap.allocBatchW` handed the same line, and an owning store has none yet. The
+[README](README.md#many-objects-in-one-call) shows the call.
 
 An owning schema emits all of this for its data fields, under the same names. What its own fields
 add is in [Ownership](#ownership).
