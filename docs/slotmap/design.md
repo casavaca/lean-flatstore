@@ -368,8 +368,8 @@ theorem circle.alive_alloc_square (s : Store) (p : CirclePtr)
 -- alive_allocW_square
 
 -- 6. last: the laws of the shortcuts (the figure under alloc)
-theorem circle.new.eq_alloc (s : Store) (a1 : UInt64) :
-    circle.new s a1 = alloc s .circle (fun f => match f with | .radius => a1) := by …
+theorem circle.new.eq_alloc (s : Store) (radius : UInt64) :
+    circle.new s radius = alloc s .circle (fun f => match f with | .radius => radius) := by …
 -- and newBatch.eq_allocSeq
 ```
 
@@ -588,14 +588,14 @@ name</summary>
 one long line broken):
 
 ```lean
-Graph.edge.new.eq_alloc : ∀ (s : Graph.Store) (a1 a2 : Ptr Graph.Kind.node)
-  (a3 : Ptr? Graph.Kind.edge),
-  Graph.edge.new s a1 a2 a3 =
+Graph.edge.new.eq_alloc : ∀ (s : Graph.Store) (src dst : Ptr Graph.Kind.node)
+  (next : Ptr? Graph.Kind.edge),
+  Graph.edge.new s src dst next =
     MemPrim.MemMap.alloc s Graph.Kind.edge fun f =>
       match f with
-      | Graph.EdgeField.src => a1
-      | Graph.EdgeField.dst => a2
-      | Graph.EdgeField.next => a3
+      | Graph.EdgeField.src => src
+      | Graph.EdgeField.dst => dst
+      | Graph.EdgeField.next => next
 ```
 
 ```lean
@@ -778,11 +778,11 @@ with the plain store's signatures and laws. `getA` and `setA` find the proof the
 `Stack`'s `new.eq_alloc`, as `#check @` shows it:
 
 ```lean
-Stack.cell.new.eq_alloc : ∀ (s : Stack.Store) (a1 : UInt32),
-  Stack.cell.new s a1 =
+Stack.cell.new.eq_alloc : ∀ (s : Stack.Store) (value : UInt32),
+  Stack.cell.new s value =
     MemPrim.OwnMap.alloc s Stack.Kind.cell fun f =>
       match f with
-      | Stack.CellField.value => a1
+      | Stack.CellField.value => value
 ```
 
 </details>

@@ -827,14 +827,14 @@ def push2_stack():
 def ctor_bug():
     f = Fig(780, 430)
     f.text(20, 30, "A macro bug that WritesFields cannot see", 16, "start", "bold")
-    f.rich(20, 56, [("Graph.edge.new s a1 a2 a3", {"mono": True, "weight": "bold"}),
-                    ("  should store  ", {}), ("src := a1, dst := a2, next := a3", {"mono": True})],
+    f.rich(20, 56, [("Graph.edge.new s x y z", {"mono": True, "weight": "bold"}),
+                    ("  should store  ", {}), ("src := x, dst := y, next := z", {"mono": True})],
            13)
     # the one list
     f.rect(235, 76, 310, 36, col=BAD, sw=2, rx=4)
-    f.rich(390, 99, [("the macro's list: [", {"mono": True}), ("a2, a1", {"mono": True,
-            "weight": "bold", "fill": BAD[0]}), (", a3]", {"mono": True})], 13, "middle")
-    f.text(555, 99, "bug: a1 and a2 swapped", 12, "start", fill=BAD[0])
+    f.rich(390, 99, [("the macro's list: [", {"mono": True}), ("y, x", {"mono": True,
+            "weight": "bold", "fill": BAD[0]}), (", z]", {"mono": True})], 13, "middle")
+    f.text(555, 99, "bug: x and y swapped", 12, "start", fill=BAD[0])
     f.line(330, 112, 150, 150, INK, 1.5, arrow=True)
     f.line(450, 112, 630, 150, INK, 1.5, arrow=True)
     f.text(205, 126, "builds", 12, fill=MUTED)
@@ -843,9 +843,9 @@ def ctor_bug():
     f.text(20, 170, "the writer: what new runs", 14, "start", "bold")
     # right: the witness
     f.text(420, 170, "the WritesFields proof: its init", 14, "start", "bold")
-    for i, (fld, v) in enumerate(zip(["src", "dst", "next"], ["a2", "a1", "a3"])):
+    for i, (fld, v) in enumerate(zip(["src", "dst", "next"], ["y", "x", "z"])):
         y = 184 + i * 36
-        bad = v != ["a1", "a2", "a3"][i]
+        bad = v != ["x", "y", "z"][i]
         f.rich(20, y + 21, [(f"fld[base+{i}]", {"mono": True, "fill": MUTED})], 12)
         f.rect(120, y, 120, 30, col=FLD, sw=1.5, rx=3)
         f.rich(180, y + 20, [(f"{fld} := ", {"mono": True}),
@@ -862,7 +862,7 @@ def ctor_bug():
     f.text(560, 256, "yes, word for word ✓", 12, "start", fill=OK, weight="bold")
     f.rect(20, 310, 740, 100, col=BAD, sw=2, rx=6)
     f.rich(34, 334, [("Everything typechecks, and the proof holds. ", {"weight": "bold"}),
-                     ("Yet new stores a2 in src.", {"fill": BAD[0], "weight": "bold"})], 13)
+                     ("Yet new stores y in src.", {"fill": BAD[0], "weight": "bold"})], 13)
     f.text(34, 356, "Both sides come from the same list, so a swap in it swaps both, and they still "
            "agree.", 13, "start")
     f.text(34, 378, "To catch it, the check needs an order that does not come from this list:",
@@ -870,8 +870,8 @@ def ctor_bug():
     f.text(34, 398, "the order the fields are written in the schema.", 13, "start", weight="bold")
     return f.svg("A macro bug that WritesFields cannot see",
                  "The macro builds both the writer and the WritesFields init from one list of "
-                 "values; with a1 and a2 swapped in it, the writer stores a2 in src and the init "
-                 "says src is a2, so the two agree and the proof holds, though the object is wrong")
+                 "values; with x and y swapped in it, the writer stores y in src and the init "
+                 "says src is y, so the two agree and the proof holds, though the object is wrong")
 
 
 def ctor_law():
@@ -883,7 +883,7 @@ def ctor_law():
     for i, s in enumerate(["edge where", "  src  : Ptr node", "  dst  : Ptr node",
                            "  next : Ptr? edge"]):
         f.rich(262, 66 + i * 19, [(s, {"mono": True})], 12)
-    f.rich(390, 156, [("call: ", {"fill": MUTED}), ("Graph.edge.new s a1 a2 a3", {"mono": True,
+    f.rich(390, 156, [("call: ", {"fill": MUTED}), ("Graph.edge.new s x y z", {"mono": True,
                                                                                "weight": "bold"})],
            13, "middle")
     f.line(330, 164, 200, 196, INK, 1.5, arrow=True)
@@ -900,17 +900,17 @@ def ctor_law():
             f.rect(bx, y, 120, 30, col=FLD, sw=1.5, rx=3)
             f.rich(bx + 60, y + 20, [(f"{fld} := ", {"mono": True}),
                                      (v, {"mono": True, "weight": "bold",
-                                          "fill": BAD[0] if v != ["a1", "a2", "a3"][i] else INK})],
+                                          "fill": BAD[0] if v != ["x", "y", "z"][i] else INK})],
                    12, "middle")
         f.text(x, 372, verdict, 12, "start", fill=vcol)
 
     column(20, "what new runs: the macro's writer", "built from the macro's list of values",
-           ["a2", "a1", "a3"], FLD, "", MUTED)
-    f.text(20, 372, "here with a bug: a1 and a2 swapped", 12, "start", fill=BAD[0])
+           ["y", "x", "z"], FLD, "", MUTED)
+    f.text(20, 372, "here with a bug: x and y swapped", 12, "start", fill=BAD[0])
     f.text(20, 390, "WritesFields: some init matches it ✓", 12, "start", fill=MUTED)
-    f.text(20, 406, "(src ↦ a2, dst ↦ a1: it is true, so it passes)", 12, "start", fill=MUTED)
+    f.text(20, 406, "(src ↦ y, dst ↦ x: it is true, so it passes)", 12, "start", fill=MUTED)
     column(420, "what the law says: alloc with this init", "the i-th declared field ↦ the i-th "
-           "argument", ["a1", "a2", "a3"], FLD, "", MUTED, right=True)
+           "argument", ["x", "y", "z"], FLD, "", MUTED, right=True)
     f.text(420, 372, "built from the field list alone;", 12, "start", fill=MUTED)
     f.text(420, 390, "it never sees the writer", 12, "start", fill=MUTED)
     # the comparison
@@ -926,9 +926,9 @@ def ctor_law():
     f.text(34, 492, "With a correct writer the two columns are equal word for word, and the proof is "
            "rfl.", 13, "start")
     return f.svg("What new.eq_alloc catches",
-                 "For Graph.edge.new s a1 a2 a3, a buggy writer stores a2 in src and a1 in dst; "
+                 "For Graph.edge.new s x y z, a buggy writer stores y in src and x in dst; "
                  "its WritesFields proof still holds. The law new.eq_alloc pairs the declared "
-                 "fields with the arguments by position, src with a1, dst with a2, next with a3. "
+                 "fields with the arguments by position, src with x, dst with y, next with z. "
                  "Lean compares the two word by word, finds src and dst differ, and the law fails")
 
 def _obj(f, x, y, name, field, nw=40, fw=48, h=40, dead=False, dot=True):
