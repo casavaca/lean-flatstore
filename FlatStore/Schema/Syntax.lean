@@ -1,5 +1,4 @@
 import FlatStore.Schema.Macro
-import FlatStore.MemPrim.OwnPush2
 
 /-!
 # The `slot_schema` command
@@ -96,22 +95,6 @@ private def modifierName (field : Name) : Name :=
 private def pushName (field : Name) : Name :=
   Name.mkSimple ("push" ++ field.getString!.capitalize)
 
-/-- `push2Head` from `head`: two head insertions in one pass. -/
-private def push2Name (field : Name) : Name :=
-  Name.mkSimple ("push2" ++ field.getString!.capitalize)
-
-/-- The law of a double push, as a child of the operation: `G.node.push2Head` has the law
-`G.node.push2Head.eq_push_twice`. A name component under the operation's own name, so no
-accessor of the kind, whose names are one component under the kind's namespace, can take it. -/
-private def push2LawName (push2Op : Name) : Name := Name.str push2Op "eq_push_twice"
-
-/-- The short spelling the law of a double push had before it was a child of the operation:
-`G.node.push2Head_eq`. It is declared as an alias of `push2LawName` only where it is free once the
-whole schema has been declared, because an accessor can have that name: a data field
-`push2Head_eq` has a getter, an own field `head_eq` has the double push `push2Head_eq`. -/
-private def push2LawAliasName (push2Op : Name) : Name :=
-  Name.str push2Op.getPrefix (push2Op.getString! ++ "_eq")
-
 /-- The name a generated declaration written as `n` gets: `n` in the current namespace, or `n`
 without its `_root_` when it is written with one. This is where `elabCommand` puts `def n`. -/
 private def declaredName (n : Name) : CommandElabM Name := do
@@ -195,8 +178,8 @@ each push gives the next field's address. Own fields follow the data and are han
 `vals` holds the value each data field is written with, one term per field of `spec.fields`, in
 the same order. The writer, the fast path and the `WritesFields` witness all take the values from
 there, so a field's value is found by its position and not by the field's name: a caller whose
-binders are not spelled like the fields (the second group of `push2<Field>`, the functions of
-`newBatch`) passes the terms that refer to its own binders. -/
+binders are not spelled like the fields (the functions of `newBatch`) passes the terms that refer
+to its own binders. -/
 private def allocWriter (kindId ft : Ident) (spec : KindSpec) (vals : Array Term) :
     CommandElabM (Term × Term) := do
   unless vals.size == spec.fields.size do
@@ -240,7 +223,7 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec) (vals : Array Term
 the term each binder is referred to by. A label is the argument's public name, the one a named
 application `(x := 1)` uses, so it is a plain name with no macro scope; the term is that same
 identifier, which is how a value reaches `allocWriter` by its position. The labels of one
-signature must be pairwise distinct; `push2Labels` makes the second group's so. -/
+signature must be pairwise distinct. -/
 private def valueBinders (spec : KindSpec) (labels : Array Name) :
     CommandElabM (Array (TSyntax [`ident, ``Lean.Parser.Term.hole,
       ``Lean.Parser.Term.bracketedBinder]) × Array Term) := do
@@ -259,145 +242,6 @@ private def valueBinders (spec : KindSpec) (labels : Array Name) :
         mkAtom ")"]⟩
     vals := vals.push id
   return (binders, vals)
-
-/-- The public names of the second group of value arguments of `push2<Field>`, given the first
-group's, which are the field names.
-
-The rule, field by field in declaration order:
-* the field's name with `2` after it (`src2` for `src`), unless that is one of the first group's
-  names or a name the signature gives a fixed parameter (`s`, `p`, `hp`);
-* otherwise the field's name with `_2` after it (`x_2` for `x` when the kind also has a field
-  `x2`), and if that is taken too, `_2_1`, `_2_2`, … after it, the first one that is not
-  reserved.
-
-The reserved set holds the first group's names, the fixed parameters' names and every
-second-group name the first case gives, so a fallback never takes a name a later field would
-have had, and the outcome depends only on the field names and their order. The names the first
-case gives are pairwise distinct because the field names are.
-
-The fixed parameters are written in a quotation, so their names carry a macro scope and a named
-application cannot reach them; they are reserved all the same, so that a second-group name never
-reads like one of them in a signature. -/
-private def push2Labels (first : Array Name) : Array Name := Id.run do
-  let fixed : Array Name := #[`s, `p, `hp]
-  let natural := first.map fun n => Name.mkSimple (n.getString! ++ "2")
-  let taken := fun (n : Name) => first.contains n || fixed.contains n
-  let mut reserved : Array Name := first ++ fixed ++ natural.filter (!taken ·)
-  let mut out : Array Name := #[]
-  for (f, n) in first.zip natural do
-    if !taken n then
-      out := out.push n
-    else
-      let base := f.getString! ++ "_2"
-      let mut cand := Name.mkSimple base
-      let mut i := 1
-      while reserved.contains cand do
-        cand := Name.mkSimple (base ++ "_" ++ toString i)
-        i := i + 1
-      reserved := reserved.push cand
-      out := out.push cand
-  return out
-
-/-- The law of `push2<Field>`: it is `push<Field>` with the first group of values and then,
-on the store that returns, `push<Field>` with the second, as a whole `Alloced` value (the second
-handle and the final store), for every store, live object and values:
-
-    theorem G.node.push2Head.eq_push_twice (s : G.Store) (p : G.NodePtr) (a1 a2 b1 b2 : UInt32)
-        (h : G.node.alive s p) :
-        G.node.push2Head s p a1 a2 b1 b2 h =
-          let r := G.node.pushHead s p a1 a2 h
-          G.node.pushHead r.store p b1 b2 (by …)
-
-Its name is `push2LawName` of the operation, a child of `G.node.push2Head`. The operations are
-referred to by their declared names (`pushOp` and `push2Op`, with `_root_`), so the statement is
-about the two functions just generated, whatever else the names written in the schema resolve to.
-
-The statement is built from the target kind's field types alone: its value variables are fresh,
-one per field and group, and both public functions take them by position. Nothing of the writer
-`push2<Field>` was generated with is reused, so the law checks that writer rather than restating
-it. The proof unfolds the two public functions and is the generic
-`OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` with every argument left to unification, which is
-where a value written to the wrong field would show up.
-
-The variables are hygienic, so no field, schema or kind name can capture them; `#check @` shows
-them by their plain names.
-
-Two failures are told apart, and each is an error on the schema that names the law and the own
-field:
-
-- the law's name is already declared — by the user, since no generated name has that shape —
-  reported before anything is elaborated;
-- the law does not elaborate, or what it elaborates to is not a theorem about `push2Op` without
-  `sorry` — reported with the elaboration's own errors, which are logged as they came.
-
-A law that is declared returns its name, for the short alias the schema adds at the end
-(`push2LawAliasName`); one that is not returns `none`, and the rest of the schema is still
-declared. -/
-private def elabPush2Law (kind own : Name) (storeId ptrId aliveId : Ident) (tgt : KindSpec)
-    (pushOp push2Op : Name) : CommandElabM (Option Name) := do
-  let lawFull := push2LawName push2Op
-  if (← getEnv).contains lawFull then
-    logError m!"`slot_schema` cannot declare `{lawFull}`, the law of the own field `{own}` of \
-      kind `{kind}`: that name is already declared.\n\n\
-      The law of `{push2Op}` is always `{lawFull}`; rename or remove the declaration that has \
-      that name."
-    return none
-  let pushId := mkIdent (`_root_ ++ pushOp)
-  let push2Id := mkIdent (`_root_ ++ push2Op)
-  withFreshMacroScope do
-    let sId := mkIdent (← MonadQuotation.addMacroScope `s)
-    let pId := mkIdent (← MonadQuotation.addMacroScope `p)
-    let hId := mkIdent (← MonadQuotation.addMacroScope `h)
-    let rId := mkIdent (← MonadQuotation.addMacroScope `r)
-    let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
-    let mut groups : Array (Array Term) := #[]
-    for g in ["a", "b"] do
-      let mut vals : Array Term := #[]
-      for f in tgt.fields, i in [1:tgt.fields.size + 1] do
-        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-        let id := mkIdent (← MonadQuotation.addMacroScope (Name.mkSimple s!"{g}{i}"))
-        binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
-          #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[],
-            mkAtom ")"]⟩
-        vals := vals.push id
-      groups := groups.push vals
-    let as := groups[0]!
-    let bs := groups[1]!
-    let cmd ← `(command|
-      theorem $(mkIdent (`_root_ ++ lawFull)) ($sId : $storeId) ($pId : $ptrId) $binders*
-          ($hId : $aliveId $sId $pId) :
-          $push2Id $sId $pId $as* $bs* $hId =
-            (let $rId := $pushId $sId $pId $as* $hId
-             $pushId (_root_.FlatStore.Alloced.store $rId) $pId $bs*
-               (by unfold $rId:ident $pushId:ident; own_tactic)) := by
-        unfold $push2Id:ident $pushId:ident
-        exact _root_.FlatStore.MemPrim.OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW
-          _ _ _ _ _ _ _ _ _ _ _ _ _)
-    -- Elaborated in place rather than in the background, so a proof that fails is seen here.
-    let saved := (← get).messages
-    modify fun st => { st with messages := {} }
-    withScope (fun sc => { sc with opts := sc.opts.setBool `Elab.async false }) do
-      try elabCommand cmd catch e => logException e
-    let msgs := (← get).messages
-    modify fun st => { st with messages := saved ++ msgs }
-    -- The name was free before, so a declaration there now is the one just elaborated; it still
-    -- has to be a theorem, without `sorry`, whose statement is about the fused push.
-    let proved := match (← getEnv).find? lawFull with
-      | some (.thmInfo info) =>
-        !info.value.hasSorry && !info.type.hasSorry && info.type.getUsedConstants.contains push2Op
-      | _ => false
-    if msgs.hasErrors || !proved then
-      let cause := if msgs.hasErrors then
-          m!"\n\nThe errors from elaborating the law are reported with this one."
-        else
-          m!"\n\nThe law elaborated without an error, but `{lawFull}` is not a theorem about \
-            `{push2Op}` without `sorry`."
-      logError m!"`slot_schema` could not prove `{lawFull}`, the law of the own field `{own}` \
-        of kind `{kind}`: `{push2Op}` could not be shown to equal `{pushOp}` with the first \
-        group of values followed by `{pushOp}` with the second, so the fused push may store a \
-        value where the two single pushes do not. This is a bug in `slot_schema`.{cause}"
-      return none
-    return some lawFull
 
 /-- The name of the law of a kind's `new`: `G.point.new.eq_alloc`, a child of the operation. -/
 private def newLawName (newOp : Name) : Name := Name.str newOp "eq_alloc"
@@ -458,8 +302,8 @@ store `OwnMap.allocCW_eq_alloc`, whose clearing line is already tied to the gene
 straight line of writes, and after `Mem.writeBatch_eq` for the batch line. A writer that stores a
 value in the wrong field fails there, even though its own `WritesFields` witness holds.
 
-The failures are reported like `elabPush2Law`'s, as errors on the schema that name the law and
-the kind, and the rest of the schema is declared all the same:
+Each failure is an error on the schema that names the law and the kind, and the rest of the
+schema is declared all the same:
 
 - the law's name is already declared;
 - the law does not elaborate, or is not a theorem about `new` without `sorry`. -/
@@ -928,8 +772,6 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       elabCommand (← `(command|
         @[own_facts, reducible, inline] def $(mkIdent (ns ++ `owned)) (s : $storeId)
             (p : $ptrId) : Bool := s.owned p))
-  -- The short alias of each double push's law and the law it names, declared at the end.
-  let mut lawAliases : Array (Name × Name) := #[]
   -- The `new` of each kind, for its law, which is declared at the end: the kind,
   -- its field type, its constructor's declared name, and whether this command declared it.
   let mut newLaws : Array (KindSpec × Ident × Ident × Name × Bool) := #[]
@@ -1167,13 +1009,6 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       if links.size == 1 then
         let link := links[0]!
         let linkPat := mkIdent (ownTypeName schema o.target ++ link.name)
-        let pushOp ← declaredName (ns ++ pushName o.name)
-        let push2Op ← declaredName (ns ++ push2Name o.name)
-        -- Whether each of the two operations is declared by the command that generates it: a name
-        -- that was taken before is not, and neither is one whose declaration failed. Either way
-        -- that declaration has logged its error, and the law, which is about these two
-        -- functions, is not attempted.
-        let pushFresh := !(← getEnv).contains pushOp
         elabCommand (← `(command|
           @[own_facts, inline]
           def $(mkIdent (ns ++ pushName o.name))
@@ -1181,36 +1016,6 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
               (hp : $aliveId s p := by own_tactic) :
               _root_.FlatStore.Alloced $tgtPtrId $storeId :=
             s.pushOwnCW p $ownPat $linkPat rfl $wrStx $tgtClStx $pfStx $tgtClPfStx hp))
-        -- Two pushes in one pass. The two groups of value arguments are built independently, each
-        -- from its own labels (`push2Labels`), and each group's writer is `allocWriter` handed the
-        -- references to that group's own binders, so no value is found through a field's name.
-        let labels2 := push2Labels tgtLabels
-        let all := tgtLabels ++ labels2
-        unless all.all (fun l => (all.filter (· == l)).size == 1) do
-          throwError "internal error in `slot_schema`: the arguments of `push2` on `{o.name}` \
-            would share a name: {all}"
-        let (binders2, vals2) ← valueBinders tgtSpec labels2
-        let (wrStx2, pfStx2) ← allocWriter tgtKindId tgtFt tgtSpec vals2
-        let pushOk := pushFresh && (← getEnv).contains pushOp
-        let push2Fresh := !(← getEnv).contains push2Op
-        elabCommand (← `(command|
-          @[own_facts, inline]
-          def $(mkIdent (ns ++ push2Name o.name))
-              (s : $storeId) (p : $ptrId) $tgtBinders* $binders2*
-              (hp : $aliveId s p := by own_tactic) :
-              _root_.FlatStore.Alloced $tgtPtrId $storeId :=
-            s.pushOwn2CW p $ownPat $linkPat rfl $wrStx $wrStx2 $tgtClStx $pfStx $pfStx2
-              $tgtClPfStx hp))
-        let push2Ok := push2Fresh && (← getEnv).contains push2Op
-        if !(pushOk && push2Ok) then
-          let failed := (if pushOk then [] else [pushOp]) ++ (if push2Ok then [] else [push2Op])
-          logError m!"`slot_schema` could not declare \
-            {MessageData.joinSep (failed.map fun n => m!"`{n}`") " and "}, a head insertion of \
-            the own field `{o.name}` of kind `{spec.name}` (see the error with this one), so its \
-            law `{push2LawName push2Op}` is not declared either."
-        else if let some law ← elabPush2Law spec.name o.name storeId ptrId aliveId tgtSpec
-            pushOp push2Op then
-          lawAliases := lawAliases.push (push2LawAliasName push2Op, law)
   -- A second pass for the laws, because each of the last three names another kind's operations:
   -- that a write to one kind leaves another kind's liveness alone is what carries a liveness proof
   -- across a write, and the same of an allocation across an allocation, so that one check covers a
@@ -1361,16 +1166,6 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (hw : _root_.FlatStore.MemPrim.WritesFields $kind2Id wr) :
             $aliveId (s.allocW $kind2Id wr hw).store p = $aliveId s p :=
           $(mkIdent (base ++ `alive_allocW_kind_ne)) s $kind2Id wr hw p (by decide)))
-  -- The short aliases, once every other declaration of the schema is there, so that each is
-  -- declared only where no operation, accessor or law has the name. The alias is the law itself
-  -- as a constant: the statement is the law's and nothing is proved again or given an attribute.
-  for (alias, law) in lawAliases do
-    if (← getEnv).contains alias then continue
-    let some info := (← getEnv).find? law | continue
-    liftCoreM <| addDecl <| .thmDecl
-      { name := alias, levelParams := info.levelParams, type := info.type,
-        value := mkConst law (info.levelParams.map mkLevelParam), all := [alias] }
-    addDocStringCore alias s!"`{law}`, by its former name."
   -- The law of each kind's `new` and of each plain kind's `newBatch`, once every executable
   -- definition of the schema is there, so that elaborating the laws takes no macro scope a
   -- definition would have had.

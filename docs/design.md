@@ -210,14 +210,12 @@ instructions of the ring benchmark and fails if a write has stopped reusing the 
 | `ownfuzz` | the ownership operations on arbitrary pointers: an object owning itself, a cycle of owners, freeing an owned object, taking from an empty field |
 | `shapetest` | kinds of different sizes, with fields of one, two and four words |
 | `gendiff`, `owngendiff` | the stores `slot_schema` generates, against the models |
-| `owngendiff`, double push | `push2<Field>` on a live node, against the model's push run twice |
 | `lincheck` | the ring workload at `n` and `2n`, written by hand and through `StateM`: a silent copy of a memory would show as `n^2` |
 
 Beside the differential tests, the constructors' generated laws (`new.eq_alloc`,
-`newBatch.eq_allocSeq`, `push2<Field>.eq_push_twice`) are checked when the tests are compiled.
-Each test states a law again with its right side written out by hand: the initializer field by
-field, or the two single pushes. `#print axioms` pins each law to `propext`, `Classical.choice`
-and `Quot.sound`. The files are in the layout below.
+`newBatch.eq_allocSeq`) are checked when the tests are compiled. Each test states a law again with
+its right side written out by hand: the initializer field by field. `#print axioms` pins each law
+to `propext`, `Classical.choice` and `Quot.sound`. The files are in the layout below.
 
 The store and the models pack a pointer differently — the models have no 19-bit generation — so
 each side keeps its own pointers, and the tests hash what a pointer *leads to* (whether a field is
@@ -249,7 +247,6 @@ FlatStore/MemPrim/Bits.lean   the header word and how a pointer is packed
 FlatStore/MemPrim/Store.lean  the slot map: every operation, written once
 FlatStore/MemPrim/Spec.lean   its invariant, its laws, and MemMap
 FlatStore/MemPrim/Own.lean    ownership: the operations, the invariant, and OwnMap
-FlatStore/MemPrim/OwnPush2.lean  two pushes in one pass (pushOwn2CW) and its proof
 FlatStore/Schema/Walk.lean    the loops the generated walkNext, foldNext and walkNextM are made of
 FlatStore/StoreOpt.lean       @[store_opt]: a definition's body rewritten by proved rules
 Test/Model.lean               the slot map written again, independently: what difftest compares to
@@ -272,9 +269,6 @@ Test/NewEqAlloc.lean          new.eq_alloc against a hand-written initializer; N
                               the same on other field shapes
 Test/OwnNewEqAlloc.lean       new.eq_alloc in an owning store; OwnNewClient.lean a client of it
 Test/BatchEqAllocSeq.lean     newBatch.eq_allocSeq against a hand-written initializer
-Test/Push2Laws.lean           push2<Field>.eq_push_twice on several schemas, and its axioms
-Test/Push2Relations.lean      push2<Field> against two push<Field> calls, by what reads back
-Test/Push2NameAdversarial.lean  field names chosen to collide with push2 and its law
 Test/ClassZeroOne.lean        a schema with a one-word kind and a two-word kind
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
 Bench/MonadRing.lean          the same ring with the store threaded by StateM: lincheck's monad variant

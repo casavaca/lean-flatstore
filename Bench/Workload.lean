@@ -726,49 +726,17 @@ writings are priced against each other. -/
   | none => r.store
 
 open Macro in
-/-- `ownGenPush` with its liveness check folded in, so a node's two pushes are a plain chain
-`ownGenPushD (ownGenPushD s a b) a c` for `store_opt` to match: `ownGenPush` takes the check as an
-argument rather than making it, so the un-dited call has no named application for a rule to find. -/
+/-- `ownGenPush` with its liveness check folded in, so that a node's two pushes are a plain chain
+`ownGenPushD (ownGenPushD s a b) a c`: `ownGenPush` takes the check as an argument rather than
+making it. -/
 @[inline] def ownGenPushD (s : OwnGraph.Store) (a b : Ptr OwnGraph.Kind.node) : OwnGraph.Store :=
   if h : OwnGraph.node.alive s a then ownGenPush s a b h else s
 
 open Macro in
-/-- `ownGenPushD` twice in one pass: `push2FirstEdge` under the one check. -/
-@[inline] def ownGenPushD2 (s : OwnGraph.Store) (a b c : Ptr OwnGraph.Kind.node) : OwnGraph.Store :=
-  if h : OwnGraph.node.alive s a then (OwnGraph.node.push2FirstEdge s a a b a c h).store else s
-
-open Macro in
-/-- Two `ownGenPushD`s on the same node are one `ownGenPushD2`: `pushFirstEdge` and
-`push2FirstEdge` are `pushOwnCW`/`pushOwn2CW` by definition, so this is `pushOwnCW_twice_eq`
-(`FlatStore/MemPrim/OwnPush2.lean`) once both sides are unfolded to it. -/
-theorem ownGenPushD2_eq (s : OwnGraph.Store) (a b c : Ptr OwnGraph.Kind.node) :
-    ownGenPushD2 s a b c = ownGenPushD (ownGenPushD s a b) a c := by
-  unfold ownGenPushD2
-  by_cases h : OwnGraph.node.alive s a
-  · simp only [ownGenPushD, h, dite_true]
-    have h' : OwnGraph.node.alive (ownGenPush s a b h) a := by
-      unfold ownGenPush OwnGraph.node.pushFirstEdge
-      own_tactic
-    simp only [h', dite_true]
-    unfold ownGenPush OwnGraph.node.pushFirstEdge OwnGraph.node.push2FirstEdge
-    exact (OwnMap.pushOwnCW_twice_eq _ _ _ _ _ _ _ _ _ _ _ h h').symm
-  · rw [dif_neg h]
-    unfold ownGenPushD
-    rw [dif_neg h, dif_neg h]
-
-open Macro in
-/-- `ownGenPushD2_eq` read as a rule: a chain of two pushes on the same node is one fused push. -/
-theorem ownGenPushD2_rule (s : OwnGraph.Store) (a b c : Ptr OwnGraph.Kind.node) :
-    ownGenPushD (ownGenPushD s a b) a c = ownGenPushD2 s a b c :=
-  (ownGenPushD2_eq s a b c).symm
-
-store_opt_rule ownGenPushD2_rule
-
-open Macro in
 /-- The owned ring from whichever empty store it is given, as `buildGenFrom`: `buildOwnGen`
-reserves and `buildOwnGenGrow`, the `own-gen-grow` probe, does not. Written with `ownGenPushD`, a
-plain chain of two calls, so `store_opt` fuses the pair into `ownGenPushD2`'s one pass. -/
-@[store_opt] def buildOwnGenFrom (s₀ : OwnGraph.Store) (n : Nat) :
+reserves and `buildOwnGenGrow`, the `own-gen-grow` probe, does not. Each node's two edges are two
+`ownGenPushD` calls, one liveness check each. -/
+def buildOwnGenFrom (s₀ : OwnGraph.Store) (n : Nat) :
     Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
   let mut s := s₀
   let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
@@ -787,22 +755,6 @@ open Macro in
 back-pointer memory of each class is reserved with its table. -/
 def buildOwnGen (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store :=
   buildOwnGenFrom (OwnGraph.Store.withCapacity (node := n) (edge := 2 * n)) n
-
-open Macro in
-/-- The hand-fused ring, as `buildOwnGen` is now that `store_opt` fuses it too: kept so the two can
-be compared against each other directly. -/
-def buildOwnGen2 (n : Nat) : Array (Ptr OwnGraph.Kind.node) × OwnGraph.Store := Id.run do
-  let mut s := OwnGraph.Store.withCapacity (node := n) (edge := 2 * n)
-  let mut ns : Array (Ptr OwnGraph.Kind.node) := Array.emptyWithCapacity n
-  for i in [:n] do
-    let r := OwnGraph.node.new s i.toUInt32
-    s := r.store
-    ns := ns.push r.ptr
-  for i in [:n] do
-    let a := ns[i]!
-    if h : OwnGraph.node.alive s a then
-      s := (OwnGraph.node.push2FirstEdge s a a ns[(i + 1) % n]! a ns[(i + n / 2) % n]! h).store
-  return (ns, s)
 
 open Macro in
 /-- The owning store's memories doubling as they fill, which is what `own-gen-grow` prices. -/

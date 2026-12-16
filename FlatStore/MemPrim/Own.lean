@@ -422,22 +422,6 @@ the bridge, and no law below is stated about this form. -/
     (p, u2.modifyPar (cls (target o')) fun m =>
       if w == 0 then m else writeParG m w (ownerCodeG p o'))
 
-/-- Two pushes onto the same list in one pass: the intermediate head is neither written to `n` nor
-read back, and the back-pointer of the first object is written once. `pushOwnCW_pushOwnCW_eq` (in
-`OwnPush2.lean`) proves it equals two `pushOwnCW` calls, handle and store, on any well-formed store
-where `n` is alive; `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` lifts that to `OwnMap`. -/
-@[inline] def pushOwn2CW (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
-    (wr1 wr2 cl : Mem → Nat → Mem) : Ptr (target o) × OwnStore K :=
-  let w := u.ownWN n o
-  match u.allocLinkCW (target o) o' w wr1 cl with
-  | (p1, u1) =>
-    match u1.allocLinkCW (target o) o' p1.raw wr2 cl with
-    | (p2, u2) =>
-      let u3 := u2.put n o p2
-      (p2, u3.modifyPar (cls (target o')) fun m =>
-        let m := if w == 0 then m else writeParG m w (ownerCodeG p1 o')
-        writeParG m p1.raw (ownerCodeG p2 o'))
-
 theorem pushOwnCW_eq (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (o' : Own (target o))
     (wr cl : Mem → Nat → Mem) (hc : ClearsOwns (target o) cl) :
     u.pushOwnCW n o o' wr cl = u.pushOwnW n o o' wr := by
@@ -1976,39 +1960,12 @@ def withCapacity (caps : List (K × Nat)) : OwnMap K :=
 theorem mk_eq {a b : OwnStore K} (ha : OWf a) (hb : OWf b) (h : a = b) :
     (⟨a, ha⟩ : OwnMap K) = ⟨b, hb⟩ := by subst h; rfl
 
-/-- The slot map beneath, for a lemma elsewhere that reasons about it directly: `OwnMap`'s own
-fields are private to this file so that nothing outside can build one that does not keep the
-invariant, and this is the one door `pushOwn2CW` (`OwnPush2.lean`) needs through it, since its
-proof needs `pushOwnCW_pushOwnCW_eq`, which imports this file and so cannot be proved in it. -/
-@[inline] def toStore (u : OwnMap K) : OwnStore K := u.store
-
-/-- The invariant `u.toStore` keeps. -/
-theorem owf (u : OwnMap K) : OWf u.toStore := u.wf
-
-/-- Build an `OwnMap` from a store already known to keep the invariant. -/
-@[inline] def ofStore (s : OwnStore K) (h : OWf s) : OwnMap K := ⟨s, h⟩
-
-@[simp] theorem toStore_ofStore (s : OwnStore K) (h : OWf s) : (ofStore s h).toStore = s := rfl
-
-/-- Two `OwnMap`s with the same store beneath are the same `OwnMap`: the invariant is a `Prop`, so
-proof irrelevance settles the rest. Lets a lemma proved on `toStore` alone, such as
-`pushOwnCW_pushOwnCW_eq` (`OwnPush2.lean`), conclude an `OwnMap` equality. -/
-theorem toStore_inj {a b : OwnMap K} (h : a.toStore = b.toStore) : a = b := by
-  cases a; cases b; subst h; rfl
-
 @[simp, own_facts] theorem withCapacity_eq_empty (caps : List (K × Nat)) :
     withCapacity caps = (empty : OwnMap K) :=
   mk_eq _ _ (OwnStore.withCapacity_eq_empty caps)
 
 /-- Whether `p` points at a live object. -/
 @[inline] def alive (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.alive p
-
-/-- What `OWf.own` gives for `n`'s own field `o`, with the back-pointer half dropped: the old
-head of the list `o` is the start of is nil or alive. -/
-theorem ownW_zero_or_alive (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
-    (hn : u.alive n := by own_tactic) :
-    u.toStore.ownW n o = 0 ∨ u.toStore.s.alive (⟨u.toStore.ownW n o⟩ : Ptr (target o)) = true :=
-  (u.wf.own n o hn).imp_right And.left
 
 /-- A data field of `p`; a dead pointer reads `dflt f`. -/
 @[inline] def get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) : Ty f := u.store.get p f
@@ -3697,9 +3654,6 @@ theorem allocCW_eq_alloc (u : OwnMap K) (k : K) (wr cl : Mem → Nat → Mem)
     rw [OwnStore.pushOwnCW_eq u.store n o o' wr cl hc,
       pushOwnW_store_eq u n o o' htgt wr hw hn]
     exact (u.pushRefW n o o' htgt wr hw hn).store.wf⟩⟩
-
--- `pushOwn2CW`'s `OwnMap` form is in `OwnPush2.lean`: its proof needs
--- `pushOwnCW_pushOwnCW_eq`, which imports this file, so it cannot live here too.
 
 @[simp, own_facts high] theorem pushOwnCW_ptr (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k)
     (o' : Own (target o)) (htgt : target o' = target o) (wr cl : Mem → Nat → Mem)

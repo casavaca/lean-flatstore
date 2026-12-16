@@ -222,8 +222,6 @@ entry is called as it stands: one entry per size class, with the count of the ki
     IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen1e n)
 @[noinline] def runBuildOwnGen3 (n : Nat) :
     IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen3 n)
-@[noinline] def runBuildOwnGen2 (n : Nat) :
-    IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) := pure (buildOwnGen2 n)
 @[noinline] def runBuildOwnGen3_1e (n : Nat) :
     IO (Array (Ptr Macro.OwnGraph.Kind.node) × Macro.OwnGraph.Store) :=
   pure (buildOwnGen3_1e n)
@@ -441,16 +439,6 @@ def ring (variant : String) (n : Nat) : IO (Option (Array Nat × UInt64)) := do
     return some (#[t0, t1, t2, t3, t4], r)
   | "own-gen-grow" =>
     let (ns, s) ← runBuildOwnGenGrow n
-    let t1 ← IO.monoNanosNow
-    let s ← runBumpOwnGen s ns
-    let t2 ← IO.monoNanosNow
-    let r ← runSumOwnGen s ns
-    let t3 ← IO.monoNanosNow
-    release s ns
-    let t4 ← IO.monoNanosNow
-    return some (#[t0, t1, t2, t3, t4], r)
-  | "own-gen2" =>
-    let (ns, s) ← runBuildOwnGen2 n
     let t1 ← IO.monoNanosNow
     let s ← runBumpOwnGen s ns
     let t2 ← IO.monoNanosNow
