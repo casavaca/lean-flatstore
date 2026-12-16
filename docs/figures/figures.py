@@ -721,18 +721,20 @@ def own_push():
          {(0, "par"), (1, "next"), (2, "all")},
          [[("", "The new cell c goes in a.next, and the old head b goes in c.next.")],
           [("225 = 7 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
-           ("   c.next, field address 7", {"fill": PAR[0]})],
-          [("", "take, newIntoNext and putNext end in this store too,")],
-          [("", "but they write a.next and par[1] twice each.")]]),
+           ("   7: c.next is fld[7] (slot 3 × 2 words + index 1);  1: class 1",
+            {"fill": PAR[0]})],
+          [("", "takeNext, newIntoNext and putNext end in this store too, but write")],
+          [("", "a.next twice (.nil, then c) and par[1] twice (0, then 225).")]]),
         ("s5", "push2Next a 8 9", "from s1",
          [(True, "7", NIL, "225", "c.next"), (True, "5", "d", "0", ""),
           (True, "8", "b", "289", "d.next"), (True, "9", "c", "161", "a.next")],
          {(0, "par"), (1, "next"), (2, "all"), (3, "all")},
          [[("", "d holds 9 and goes in a.next; c holds 8 and goes under d; b goes under c.")],
           [("289 = 9 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
-           ("   d.next, field address 9", {"fill": PAR[0]})],
-          [("", "pushNext a 8, then pushNext a 9, end in this store too,")],
-          [("", "but they write a.next and par[3] twice each.")]]),
+           ("   9: d.next is fld[9] (slot 4 × 2 words + index 1);  1: class 1",
+            {"fill": PAR[0]})],
+          [("", "pushNext a 8, then pushNext a 9, end in this store too, but write")],
+          [("", "a.next twice (c, then d) and par[3] twice (161, then 289).")]]),
     ]
     y = 92
     for name, what, what2, slots, changed, notes in rows:
@@ -763,6 +765,9 @@ def own_push():
             f.rich(x + sw * 3 / 4, fy + 25,
                    [("next ", {}), (nxt, {"mono": True, "weight": "bold" if ptr else "normal",
                                           "fill": PTR[0] if ptr else INK})], 12, anchor="middle")
+            for j in range(2):   # each field word's address in fld
+                f.text(x + 3 + j * sw / 2, fy + 10, f"fld[{2 * (i + 1) + j}]", 8, "start",
+                       fill=MUTED, mono=True)
             f.rect(x, py, sw, ph, col=PAR if pv != "0" else GREY, sw=1.2, rx=0)
             f.rich(x + sw / 2, py + 19,
                    [(pv, {"mono": True, "weight": "bold" if pv != "0" else "normal",

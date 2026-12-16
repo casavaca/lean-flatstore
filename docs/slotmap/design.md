@@ -733,23 +733,24 @@ let s3 := Stack.cell.free s1 a.ptr                 -- s3
 
 ### The operations
 
-The generated names end in the field's name. The generic names are on `OwnMap`: `put`, `take`,
-`allocInto`, `allocOwning`, `free`, `freeAt`.
+The figure above used three of them. These are all the operations that change what an own field
+holds, and each asks for what keeps the two rules true:
 
-| operation | what it does | asks for |
-|---|---|---|
-| `putNext s p c` | puts `c` in `p.next` | `p` and `c` alive; nothing owns `c`; `p.next` empty |
-| `takeNext s p` | empties `p.next`; hands back what it held as `.taken` | `p` alive |
-| `newIntoNext s p v` | makes a cell of value `v` in `p.next` | `p` alive; `p.next` empty |
-| `newOwningNext s c v` | makes a cell of value `v` that owns `c` | `c` alive; nothing owns `c` |
-| `free s p` | frees `p`; what `p`'s own fields held loses its owner | nothing owns `p` |
-| `s.freeAt p Stack.CellOwn.next` | takes what `p.next` holds, and frees it | `p` alive |
+| operation | what it does | asks for | because otherwise |
+|---|---|---|---|
+| `putNext s p c` | puts `c` in `p.next` | `p` and `c` alive | there are no words to write |
+| | | nothing owns `c` | `c` would have two owners (rule 1) |
+| | | `p.next` empty | the child it held would lose its owner unasked |
+| `takeNext s p` | empties `p.next`; hands back what it held (`.nil` if empty) as `.taken` | `p` alive | |
+| `newIntoNext s p v` | makes a cell of value `v` in `p.next` | `p` alive; `p.next` empty | as for `putNext` |
+| `newOwningNext s c v` | makes a cell of value `v` that owns `c` | `c` alive; nothing owns `c` | as for `putNext` |
+| `free s p` | frees `p`; what `p`'s own fields held loses its owner | nothing owns `p` | rule 2 |
+| `s.freeAt p Stack.CellOwn.next` | takes what `p.next` holds, and frees it | `p` alive | |
 
-Each condition of `put` is a rule read back: a dead object's words are not there to be written,
-an owned `c` would get two owners, and a full `p.next` would lose its child unasked. `take` of an
-empty field hands back `.nil`. The two allocations ask only about the object already there.
-`newIntoNext` grows a tree down from its root. `newOwningNext` grows a list from its last cell:
-nothing owns the new cell, so it can be the next call's `c`.
+`newIntoNext` grows a tree down from its root. `newOwningNext` grows a list up from its last cell:
+nothing owns the new cell, so it can be the next call's `c`. The generated names end in the
+field's name; the generic ones are on `OwnMap`: `put`, `take`, `allocInto`, `allocOwning`, `free`,
+`freeAt`.
 
 **Each condition is a proof argument** filled by
 [`own_tactic`](#reading-without-a-check-and-own_tactic); the code above writes none. As with
@@ -887,9 +888,11 @@ The laws of a push are under [a push in one pass](#a-push-in-one-pass).
 
 ### A push in one pass
 
-A new cell on top of `a`'s list takes three steps: `takeNext`, `newIntoNext`, `putNext`.
-`slot_schema` fuses them into `pushNext`, and two pushes into `push2Next`, for a field that heads
-a list: the kind it holds has exactly one own field, of the same kind. Both calls start from s1:
+With the operations above, a new cell on top of `a`'s list takes three steps: `takeNext a` hands
+back the old head, `newIntoNext a 9` makes the new cell in `a.next`, and `putNext` puts the old
+head in the new cell's `next`. Between them they write `a.next` twice and the old head's `par`
+word twice. `pushNext` ends in the same store and writes each word once. `push2Next` does the
+same for two pushes ([next section](#two-pushes-in-one-pass)). Both calls start from s1:
 
 ```lean
 let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
@@ -901,18 +904,18 @@ let r5 := Stack.cell.push2Next s1 a.ptr 8 9   -- s5, and r5.ptr is d
 - **Its one condition is that `a` is alive.** The field need not be empty: an old head goes under
   the new cell.
 - **It ends in the store the three steps end in** (`OwnMap.pushOwnW_eq`, for every schema), so
-  every law of a `take`, an allocation and a `put` carries over to a push. But it fills the new
-  cell's `next` in the allocation's own run of writes, where the three steps take the class's
-  table out a second time.
-- **A field that does not head a list gets no push.** A tree node with own fields `left` and
-  `right` of its own kind has two such fields, so neither gets one. There, write the three steps.
+  every law of a `take`, an allocation and a `put` carries over to a push.
+- **Only a field that heads a list gets a push**: the kind it holds has exactly one own field, of
+  that same kind, so there is one place for the old head to go. A tree node with own fields `left`
+  and `right` has two, and gets no push; there, write the three steps.
 
 <details><summary>The push's law, and the laws that follow from it</summary>
 
 `pushNext` is `OwnMap.pushOwnW n o o'`, called through `pushOwnCW`, which equals it. `n` is the
 object pushed onto. `o` is the own field pushed into, and `o'` is the new object's own field that
 takes the old head. Own fields are values of a type the schema generates. For `Stack`, both are
-`Stack.CellOwn.next`.
+`Stack.CellOwn.next`. The push fills the new cell's `next` in the allocation's own run of writes;
+the three steps take the class's table out a second time to do it.
 
 `OwnMap.pushRefW` is the push written with operations that already have laws: an allocation, a
 `take` of `o`, a `put` of the old head into `o'` when there is one, and a `put` of the new object
