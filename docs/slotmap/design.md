@@ -823,7 +823,7 @@ and `push`.
 
 **None of the `CW` forms has laws of its own about liveness, ownership or what a field holds.**
 Each has a bridge to the form without the second function (`allocCW_ptr`, `allocCW_store` and
-their like; for `pushOwn2CW`, the bridge is to two `pushOwnW`s). The bridge's left side mentions
+their like). The bridge's left side mentions
 both functions, so it is a `simp` rule, and it is in `own_facts` at high priority. So `own_tactic`
 rewrites a `CW` form back before any law runs, and every law about `allocW`, `allocIntoW`,
 `allocOwningW` and `pushOwnW` applies as it stands. The one other equation about a `CW` form is
