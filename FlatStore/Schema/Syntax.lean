@@ -403,40 +403,48 @@ private def elabPush2Law (kind own : Name) (storeId ptrId aliveId : Ident) (tgt 
 private def newLawName (newOp : Name) : Name := Name.str newOp "eq_alloc"
 
 /-- The value variables of the law of `new` and the initializer they are stored by, as the law
-states it: one hygienic binder `a1`, `a2`, … per field, of that field's type, the terms that refer
-to them in order, and `fun f => match f with | G.PointField.x => a1 | G.PointField.y => a2 | …`.
+states it: one hygienic binder per field, spelled like the field and of the field's type, the terms
+that refer to them in order, and
+`fun f => match f with | G.PointField.x => x | G.PointField.y => y | …`.
 
 Its inputs are the kind's field type and the fields' names and types in declaration order, and
 nothing else: the `i`-th field's constructor is mapped to the `i`-th variable by position in that
 list. It does not see the values `new`'s writer was built from, the writer, its witness or the
 offsets, so the initializer is not a restatement of what `new` was generated with. Call it under
-`withFreshMacroScope`. -/
+`withFreshMacroScope`.
+
+The match variable `f` is made in the caller's scope, the one `elabNewLaw`'s own `s`, `m` and
+`base` are made in, and the field binders in a scope of their own, nested inside it. So a field
+named `f`, `s`, `m` or `base` is a different hygienic name from the macro's binder of that
+spelling and cannot capture it, and no name is off limits to a schema. -/
 private def newLawInit (ft : Ident) (fields : Array (Name × Expr)) :
     CommandElabM (Array (TSyntax ``Lean.Parser.Term.bracketedBinder) × Array Term × Term) := do
-  let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
-  let mut args : Array Term := #[]
-  let mut arms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
-  for (name, type) in fields, i in [1:fields.size + 1] do
-    let tyStx ← liftTermElabM do PrettyPrinter.delab type
-    let id := mkIdent (← MonadQuotation.addMacroScope (Name.mkSimple s!"a{i}"))
-    binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
-      #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[],
-        mkAtom ")"]⟩
-    args := args.push id
-    arms := arms.push (← `(Lean.Parser.Term.matchAltExpr|
-      | $(mkIdent (ft.getId ++ name)):ident => $id))
   let fId := mkIdent (← MonadQuotation.addMacroScope `f)
+  let (binders, args, arms) ← withFreshMacroScope do
+    let mut binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
+    let mut args : Array Term := #[]
+    let mut arms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+    for (name, type) in fields do
+      let tyStx ← liftTermElabM do PrettyPrinter.delab type
+      let id := mkIdent (← MonadQuotation.addMacroScope name)
+      binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+        #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", tyStx.raw], mkNullNode #[],
+          mkAtom ")"]⟩
+      args := args.push id
+      arms := arms.push (← `(Lean.Parser.Term.matchAltExpr|
+        | $(mkIdent (ft.getId ++ name)):ident => $id))
+    return (binders, args, arms)
   let init ← `(fun $fId => match $fId:ident with $arms:matchAlt*)
   return (binders, args, init)
 
 /-- The law of a kind's `new`: it is the generic `alloc` of the store's slot map with an
 initializer that stores each argument in the field at its position, for every store and values:
 
-    theorem G.point.new.eq_alloc (s : G.Store) (a1 a2 : UInt32) :
-        G.point.new s a1 a2 =
+    theorem G.point.new.eq_alloc (s : G.Store) (x y : UInt32) :
+        G.point.new s x y =
           MemMap.alloc s G.Kind.point (fun f => match f with
-            | G.PointField.x => a1
-            | G.PointField.y => a2)
+            | G.PointField.x => x
+            | G.PointField.y => y)
 
 In an owning store (`owning`) the same statement is about `OwnMap.alloc`, which also leaves every
 own field empty and the object unowned. The initializer still lists only the data fields, in
