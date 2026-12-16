@@ -457,10 +457,16 @@ values. A swap in that list swaps both:
 
 ![a swapped list gives a writer and a WritesFields init that agree, so the proof holds](img/constructor-bug.svg)
 
-**So `new.eq_alloc` takes the order from the schema.** Its `init` pairs the fields, in the order
-they are written, with `new`'s parameters: the 1st field gets the 1st parameter, the 2nd the 2nd.
-The code that builds it reads only the field list, never the writer. To prove the law, Lean has
-to show that the writer writes the same words as `alloc` with that `init`:
+**So `new.eq_alloc` takes the order from the schema.** It names `new`'s parameters after the
+fields, in the order they are written, and puts each in the field of its name:
+
+```lean
+Graph.edge.new s src dst next = MemMap.alloc s .edge (fun f => match f with
+  | .src => src | .dst => dst | .next => next)
+```
+
+The code that builds it reads only the field list, never the writer. To prove it, Lean has to show
+that the writer writes the same words as this `alloc`:
 
 ![a swapped writer passes WritesFields and fails new.eq_alloc](img/constructor-law.svg)
 
@@ -570,7 +576,7 @@ which field ([alloc](#alloc) says why the laws above do not):
 
 | generated law | generated for | the constructor equals |
 |---|---|---|
-| `new.eq_alloc` | every kind | `alloc`, the `i`-th argument in the `i`-th data field |
+| `new.eq_alloc` | every kind | `alloc`, each argument in the data field it is named after |
 | `newBatch.eq_allocSeq` | every kind of a plain store | `allocSeq`: `m` `alloc`s in a row |
 | `push2<Field>.eq_push_twice` | every own field that heads a list | `push<Field>` twice |
 

@@ -909,8 +909,8 @@ def ctor_law():
     f.text(20, 372, "here with a bug: x and y swapped", 12, "start", fill=BAD[0])
     f.text(20, 390, "WritesFields: some init matches it ✓", 12, "start", fill=MUTED)
     f.text(20, 406, "(src ↦ y, dst ↦ x: it is true, so it passes)", 12, "start", fill=MUTED)
-    column(420, "what the law says: alloc with this init", "the i-th declared field ↦ the i-th "
-           "argument", ["x", "y", "z"], FLD, "", MUTED, right=True)
+    column(420, "what the law says: alloc with this init", "new s src dst next: each field gets "
+           "its namesake", ["x", "y", "z"], FLD, "", MUTED, right=True)
     f.text(420, 372, "built from the field list alone;", 12, "start", fill=MUTED)
     f.text(420, 390, "it never sees the writer", 12, "start", fill=MUTED)
     # the comparison

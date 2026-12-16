@@ -650,7 +650,7 @@ command has just written:
 
 | law, after `<kind>.` | generated for | says |
 |---|---|---|
-| `new.eq_alloc` | every kind | `new` puts its `i`-th argument in the `i`-th data field |
+| `new.eq_alloc` | every kind | `new` puts each argument in the data field it is named after |
 | `newBatch.eq_allocSeq` | every kind, if no field owns | `newBatch` is `m` allocations in a row |
 | `push2<Field>.eq_push_twice` | every own field that heads a list | `push2<Field>` is two pushes |
 
