@@ -588,13 +588,12 @@ theorem G.point.new.get_x (s : G.Store) (a b : UInt32) :
     | G.PointField.y => b)).2.2.1 G.PointField.x     -- … and alloc_fresh reads x back
 ```
 
-The three equations:
+The two equations:
 
 | the constructor | is proved equal to | by | generated for |
 |---|---|---|---|
 | `new` | `alloc`, each argument in the field of its name | `new.eq_alloc` | every kind |
 | `newBatch` | `allocSeq`: `m` `alloc`s in a row | `newBatch.eq_allocSeq` | every kind of a plain store |
-| `push2<Field>` | `push<Field>` twice ([two pushes](#two-pushes-in-one-pass)) | `push2<Field>.eq_push_twice` | every own field that heads a list |
 
 `push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation yet. The laws that hold
 whatever the field values are reach them through `WritesFields`; which value lands in which field
@@ -636,19 +635,13 @@ Each law's proof unfolds the operation and applies one library theorem:
   left is the theorem's `hi`, that the macro's writer is `initFields` of the law's initializer,
   and it closes by `rfl` (after `Mem.writeBatch_eq` where the writer is the batched line).
 - `newBatch.eq_allocSeq`: `MemMap.allocBatchW_eq_allocSeq`, with its `hi` closed the same way.
-- `push2<Field>.eq_push_twice`: `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW`, with every argument
-  left to unification. If the fused push wrote a value to a different field than the two single
-  pushes do, that unification would fail.
 
-Each of the three was checked against a macro with its mapping reversed on purpose: the law then
+Each of the two was checked against a macro with its mapping reversed on purpose: the law then
 fails to prove, with the "could not prove" error the
 [README](README.md#when-slot_schema-cannot-declare-a-law) describes.
 
 Each law's name is a child of the operation's name (`new.eq_alloc`), so no accessor the schema
-generates can have it. `push2<Field>.eq_push_twice` is also declared under a short name,
-`push2<Field>_eq`, where nothing else of the schema has that name. Such a name can be taken: a data
-field `push2Head_eq` has a getter of that name. Where it is taken, the short name is skipped with
-no message. What `slot_schema` reports when a law cannot be declared is in the
+generates can have it. What `slot_schema` reports when a law cannot be declared is in the
 [README](README.md#when-slot_schema-cannot-declare-a-law).
 
 </details>
@@ -826,7 +819,7 @@ those writes out, one per own field at a literal offset, and passes them to `all
 with the emptying as a second function beside the writer. `ClearsOwns k cl` says the function
 passed is `clearOwnsAt` over `owns k`, as `WritesFields` does for a writer, and the macro proves it
 by `rfl`. `allocIntoCW`, `allocOwningCW` and `pushOwnCW` are the same for `newInto`, `newOwning`
-and `push`, and `pushOwn2CW` for `push2`.
+and `push`.
 
 **None of the `CW` forms has laws of its own about liveness, ownership or what a field holds.**
 Each has a bridge to the form without the second function (`allocCW_ptr`, `allocCW_store` and
@@ -891,15 +884,13 @@ The laws of a push are under [a push in one pass](#a-push-in-one-pass).
 With the operations above, a new cell on top of `a`'s list takes three steps: `takeNext a` hands
 back the old head, `newIntoNext a 9` makes the new cell in `a.next`, and `putNext` puts the old
 head in the new cell's `next`. Between them they write `a.next` twice and the old head's `par`
-word twice. `pushNext` ends in the same store and writes each word once. `push2Next` does the
-same for two pushes ([next section](#two-pushes-in-one-pass)). Both calls start from s1:
+word twice. `pushNext` ends in the same store and writes each word once. From s1:
 
 ```lean
 let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
-let r5 := Stack.cell.push2Next s1 a.ptr 8 9   -- s5, and r5.ptr is d
 ```
 
-![pushNext and push2Next write a.next once each, and each par word once](img/own-push.svg)
+![pushNext writes a.next once, and each par word once](img/own-push.svg)
 
 - **Its one condition is that `a` is alive.** The field need not be empty: an old head goes under
   the new cell.
@@ -942,47 +933,6 @@ The laws of a push are all in `own_facts`:
 - `owned_pushOwnW`: a push changes who has an owner only for the new object. The old head is left
   out of that law: it keeps an owner, but a different one.
 - `distinct_pushOwnW`, `distinct_pushOwnW'`: the new object is no object that was alive.
-
-</details>
-
-### Two pushes in one pass
-
-`push2Next s p value value2` pushes a cell holding `value`, then one holding `value2` on top, and
-hands back the second, the new head, as `.ptr` (row s5). Its one condition is that `p` is alive.
-It writes each word once, where two pushes write `a.next` and `par[3]` twice, and it equals two
-pushes. The generated law, as `#check @` shows it (one long line broken):
-
-```lean
-Stack.cell.push2Next.eq_push_twice : ∀ (s : Stack.Store) (p : Stack.CellPtr)
-  (a1 b1 : UInt32) (h : Stack.cell.alive s p = true),
-  Stack.cell.push2Next s p a1 b1 h =
-    let r := Stack.cell.pushNext s p a1 h;
-    Stack.cell.pushNext r.store p b1 ⋯
-```
-
-The two sides are equal as a whole result: the same handle and the same store. It is also
-declared as `Stack.cell.push2Next_eq` unless that name is taken. The
-[README](README.md#two-new-heads-in-one-operation) says how the second group of arguments is named.
-
-<details><summary>How the equation is proved, and the theorems around it</summary>
-
-`push2Next` is `OwnMap.pushOwn2CW`. `OwnMap.pushOwn2CW_eq_pushOwnCW_pushOwnCW` says it equals the
-two pushes, for every store in which `p` is alive. Its proof is in `OwnPush2.lean`. The step it
-needs beyond `Own.lean` is that an allocation commutes with a write to a live object's own word
-(`setOwnW_allocW_comm`). The fused push allocates the second cell before the writes the first
-push would make. The two pushes allocate it after them.
-
-- `pushOwnCW_twice_eq` is the store half, with the two pushes on the left. The equation is proved
-  from it. So is a `store_opt` rule that fuses two pushes in compiled code (`ownGenPushD2_eq` in
-  `Bench/Workload.lean`).
-- `pushOwn2CW_ptr` and `pushOwn2CW_store` state the equation with two `pushOwnW`s, and are in
-  `own_facts` at high priority. So `own_tactic` reads a fused push as the two pushes it equals.
-  Every law of a push applies to it, and a third push after it needs no proof written.
-- The macro proves each `eq_push_twice` from the equation.
-
-`Test/Push2Laws.lean` checks the generated laws. `Test/Push2Relations.lean` compares a fused push
-with two pushes by what reads back. `owngendiff` runs a double push on a live node against the
-ownership model's push run twice.
 
 </details>
 

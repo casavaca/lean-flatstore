@@ -702,10 +702,9 @@ def _badge(f, x, y, text, col=INK):
 
 
 def own_push():
-    f = Fig(740, 700)
-    f.text(20, 30, "Stack: a push and a push2, in one pass each", 16, "start", "bold")
-    f.text(20, 52, "Class 1, slots 1 to 4. s4 and s5 both start from s1, the put of the figure "
-           "above.", 12, "start", fill=MUTED)
+    f = Fig(620, 700)
+    f.text(20, 30, "Stack: a push, in one pass", 16, "start", "bold")
+    f.text(20, 52, "Class 1, slots 1 to 3. s4 starts from s1, the put of the figure above.", 12, "start", fill=MUTED)
     x0, sw = 130, 136
     hh, fh, ph = 24, 34, 28
     NIL = ".nil"
@@ -713,11 +712,11 @@ def own_push():
     U = None
     rows = [
         ("s1", "put a.next b", None,
-         [(True, "7", NIL, "161", "a.next"), (True, "5", "b", "0", ""), U, U], set(),
-         [[("", "a.next holds b, and par[1] = 161 names a.next. Slots 3 and 4 are unused.")]]),
+         [(True, "7", NIL, "161", "a.next"), (True, "5", "b", "0", ""), U], set(),
+         [[("", "a.next holds b, and par[1] = 161 names a.next. Slot 3 is unused.")]]),
         ("s4", "pushNext a 9", "from s1",
          [(True, "7", NIL, "225", "c.next"), (True, "5", "c", "0", ""),
-          (True, "9", "b", "161", "a.next"), U],
+          (True, "9", "b", "161", "a.next")],
          {(0, "par"), (1, "next"), (2, "all")},
          [[("", "The new cell c goes in a.next, and the old head b goes in c.next.")],
           [("225 = 7 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
@@ -725,16 +724,6 @@ def own_push():
             {"fill": PAR[0]})],
           [("", "takeNext, newIntoNext and putNext end in this store too, but write")],
           [("", "a.next twice (.nil, then c) and par[1] twice (0, then 225).")]]),
-        ("s5", "push2Next a 8 9", "from s1",
-         [(True, "7", NIL, "225", "c.next"), (True, "5", "d", "0", ""),
-          (True, "8", "b", "289", "d.next"), (True, "9", "c", "161", "a.next")],
-         {(0, "par"), (1, "next"), (2, "all"), (3, "all")},
-         [[("", "d holds 9 and goes in a.next; c holds 8 and goes under d; b goes under c.")],
-          [("289 = 9 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
-           ("   9: d.next is fld[9] (slot 4 × 2 words + index 1);  1: class 1",
-            {"fill": PAR[0]})],
-          [("", "pushNext a 8, then pushNext a 9, end in this store too, but write")],
-          [("", "a.next twice (c, then d) and par[3] twice (161, then 289).")]]),
     ]
     y = 92
     for name, what, what2, slots, changed, notes in rows:
@@ -779,7 +768,7 @@ def own_push():
                 f.rect(x + sw / 2, fy, sw / 2, fh, sw=2.8, rx=0, fill="none", stroke=INK)
             if (i, "par") in changed:
                 f.rect(x, py, sw, ph, sw=2.8, rx=0, fill="none", stroke=INK)
-        lx = x0 + 4 * sw + 12
+        lx = x0 + 3 * sw + 12
         f.text(lx, y + 21, "hdr", 12, "start", "bold", fill=HDR[0], mono=True)
         f.text(lx, y + 4 + hh + 22, "fld", 12, "start", "bold", fill=FLD[0], mono=True)
         f.text(lx, y + 4 + hh + fh + 19, "par", 12, "start", "bold", fill=PAR[0], mono=True)
@@ -788,54 +777,16 @@ def own_push():
             runs = [(b, {"fill": MUTED}) if not isinstance(b, dict) else (a, b) for a, b in line]
             f.rich(x0, ly + 17 * k, runs, 12)
         y += 4 + hh + fh + ph + 20 + 17 * len(notes) + 18
-    f.line(20, y - 6, 720, y - 6, GREY[0], 1, dash="4,4")
+    f.line(20, y - 6, 600, y - 6, GREY[0], 1, dash="4,4")
     f.text(20, y + 14, "Thick outline: the words a step wrote. Every other word is as it was.", 12, "start", fill=MUTED)
     f.h = y + 30
-    return f.svg("Stack: a push and a push2, in one pass each",
-                 "Four slots of class 1. s1: b in slot 1 (value 7), a in slot 2 (value 5), "
-                 "a.next holds b, par[1] = 161 names a.next; slots 3 and 4 unused. s4, pushNext "
+    return f.svg("Stack: a push, in one pass",
+                 "Three slots of class 1. s1: b in slot 1 (value 7), a in slot 2 (value 5), "
+                 "a.next holds b, par[1] = 161 names a.next; slot 3 unused. s4, pushNext "
                  "a 9 from s1: a new cell c in slot 3 with value 9 and next b; a.next holds c; "
                  "par[1] = 225 = 7 * 32 + 1 names c.next and par[3] = 161 names a.next. take, "
                  "newIntoNext and putNext end in the same store but write a.next and par[1] "
-                 "twice each. s5, push2Next a 8 9 from s1: c in slot 3 with value 8 and next b, "
-                 "d in slot 4 with value 9 and next c; a.next holds d; par[1] = 225, par[3] = "
-                 "289 = 9 * 32 + 1 names d.next, par[4] = 161. Two pushNext calls end in the "
-                 "same store but write a.next and par[3] twice each")
-
-
-def push2_stack():
-    f = Fig(700, 450)
-    f.text(20, 30, "pushTwo: cells holding 1 and 2 pushed onto a's list", 16, "start", "bold")
-    C = lambda n: (n, "next", 40, 48)
-    X0, G = 200, 30
-    rows = [
-        (56, "before", [C("a: 0")], None),
-        (140, "after pushNext 1", [C("a: 0"), C("1")], "write 1"),
-        (214, "after pushNext 2", [C("a: 0"), C("2"), C("1")], "write 2"),
-        (334, "after push2Next 1 2", [C("a: 0"), C("2"), C("1")], "the only write"),
-    ]
-    rows = [(y, l, [("a: 0", "next", 52, 48)] + o[1:], bd) for y, l, o, bd in rows]
-    f.text(20, 128, "two pushNext calls", 13, "start", "bold", mono=True)
-    f.text(20, 322, "one push2Next", 13, "start", "bold", mono=True)
-    for y, lab, objs, badge in rows:
-        f.text(20, y + 25, lab, 13, "start", fill=MUTED)
-        xs = _chain(f, X0, y, objs, "empty", written=badge is not None, gap=G)
-        if badge:
-            _badge(f, X0 + 52 + 24 - 4 - 3.6 * len(badge), y + 44, badge)
-        if lab.startswith("after push2"):
-            # r.ptr is the cell holding 2, the list's new head
-            x2 = xs[1] + 20
-            f.line(x2 + 100 + 60, y + 64, x2 + 4, y + 44, PTR[0], 2, arrow=True)
-            f.text(x2 + 166, y + 70, "r.ptr", 14, "start", "bold", mono=True, fill=PTR[0])
-    f.line(20, 108, 680, 108, GREY[0], 1, dash="4,4")
-    f.line(20, 300, 680, 300, GREY[0], 1, dash="4,4")
-    f.text(20, 418, "The list at the end is the same. Two pushNext calls write a's next twice;",
-           13, "start")
-    f.text(20, 438, "push2Next writes it once, with the cell holding 2.", 13, "start")
-    return f.svg("push2Next against two pushes",
-                 "pushTwo: two pushNext calls write a.next twice, first with the cell holding 1 "
-                 "and then with the cell holding 2; push2Next writes it once, with the cell "
-                 "holding 2, which is r.ptr")
+                 "twice each")
 
 
 def ctor_bug():
@@ -1424,7 +1375,6 @@ FIGS = {
     "laws": (laws, "slotmap/img/laws.svg"),
     "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
     "own-push": (own_push, "slotmap/img/own-push.svg"),
-    "push2-next": (push2_stack, "slotmap/img/push2-next.svg"),
     "macro-flow": (macro_flow, "slotmap/img/macro-flow.svg"),
     "ctor-bug": (ctor_bug, "slotmap/img/constructor-bug.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
