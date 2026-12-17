@@ -938,11 +938,13 @@ The laws of a push are all in `own_facts`:
 
 ### Reading without a check, and `own_tactic`
 
-A read tests the header first ([Operations](#operations)): a handle may be dead, and its slot
-reused. A walk down a list pays that test at every cell. With a weak `next`, as in `Chain`, it has
-to: `b` can be freed while `a.next` still holds `b`. With an own `next` it does not: by rule 2 the
-cell `a.next` holds is freed only through `a.next`, so while `a` is alive, that cell is alive too
-(`alive_childA`). Prove the first cell alive once, and each next cell's proof follows from it.
+Every read tests the header first ([Operations](#operations)). Here is when that test can fail,
+and when it cannot:
+
+![weak next: b freed and its slot reused, the test fails and is needed; own next: free b is refused, the test always passes](img/why-check.svg)
+
+So under ownership the test is dead weight, and a proof can stand in for it: prove the first cell
+alive once, and each next cell's proof follows (`alive_childA`).
 
 So each field has a second read, which takes that proof instead of testing:
 

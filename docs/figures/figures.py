@@ -665,6 +665,103 @@ def own_ops():
                  "leaked unless a handle to it was kept")
 
 
+def why_check():
+    f = Fig(780, 600)
+    f.text(20, 30, "Reading b through a.next: when the header test can fail", 16, "start", "bold")
+    f.text(20, 52, "Two slots of one class: b in slot 1, a in slot 2. a.next holds b's handle: "
+           "slot 1, gen 1.", 12, "start", fill=MUTED)
+    x0, sw = 250, 170
+    hw = (52, 50, 68)
+    hh, fh, ph = 24, 34, 26
+
+    def slots(y, cells, par=None):
+        # cells: (title, header triple, dead, value text, next text)
+        for i, (title, hdr, dead, val, nxt) in enumerate(cells):
+            x = x0 + sw * i
+            f.text(x + sw / 2, y - 6, title, 12, weight="bold")
+            xx = x
+            for j, (w, s) in enumerate(zip(hw, hdr)):
+                c_ = GEN if j == 2 else (GREY if dead else HDR)
+                f.rect(xx, y, w, hh, col=c_, sw=1.2, rx=0)
+                f.text(xx + w / 2, y + 17, s, 11, weight="bold" if j == 2 else "normal")
+                xx += w
+            fy = y + hh
+            f.rect(x, fy, sw / 2, fh, col=FLD, sw=1.2, rx=0)
+            f.text(x + sw / 4, fy + 22, val, 12)
+            ptr = nxt not in (".nil", "")
+            f.rect(x + sw / 2, fy, sw / 2, fh, col=PTR if ptr else FLD, sw=1.2, rx=0)
+            f.rich(x + sw * 3 / 4, fy + 22,
+                   [("next ", {}), (nxt, {"mono": True, "weight": "bold" if ptr else "normal",
+                                          "fill": PTR[0] if ptr else INK})], 12, anchor="middle")
+            if par:
+                pv, pl = par[i]
+                f.rect(x, fy + fh, sw, ph, col=PAR if pv != "0" else GREY, sw=1.2, rx=0)
+                f.rich(x + sw / 2, fy + fh + 18,
+                       [(pv, {"mono": True, "weight": "bold" if pv != "0" else "normal",
+                              "fill": PAR[0] if pv != "0" else MUTED})] +
+                       ([("  (" + pl + ")", {"fill": PAR[0]})] if pl else []), 12,
+                       anchor="middle")
+        lx = x0 + 2 * sw + 10
+        f.text(lx, y + 17, "hdr", 12, "start", "bold", fill=HDR[0], mono=True)
+        f.text(lx, y + hh + 22, "fld", 12, "start", "bold", fill=FLD[0], mono=True)
+        if par:
+            f.text(lx, y + hh + fh + 18, "par", 12, "start", "bold", fill=PAR[0], mono=True)
+
+    # ---- weak next
+    y = 96
+    f.text(20, y - 14, "weak next  (Chain: next : Ptr? cell)", 14, "start", "bold")
+    steps = [("a.next := b", INK), ("free b", INK), ("x := new 3", INK)]
+    for k, (t, c) in enumerate(steps):
+        f.text(20, y + 14 + 18 * k, t, 12, "start", mono=True, fill=c)
+    f.text(20, y + 14 + 18 * 3, "all allowed: x reuses", 11, "start", fill=MUTED)
+    f.text(20, y + 14 + 18 * 3 + 15, "slot 1, at gen 2", 11, "start", fill=MUTED)
+    slots(y, [("slot 1: x (was b)", ("kind 0", "live 1", "gen 2"), False, "value 3", ".nil"),
+              ("slot 2: a", ("kind 0", "live 1", "gen 1"), False, "value 5", "b")])
+    ry = y + hh + fh + 34
+    f.rich(x0, ry, [("value s b", {"mono": True, "weight": "bold"}),
+                    ("   tests  ", {"fill": MUTED}),
+                    ("hdr[1] == mkHdr 0 1", {"mono": True, "weight": "bold", "fill": HDR[0]}),
+                    ("   gen 2 ≠ gen 1: fails", {"fill": BAD[0], "weight": "bold"})], 12)
+    f.rich(x0, ry + 20, [("→ reads the default 0.  ", {}),
+                         ("Without the test it would read x's 3.", {"fill": BAD[0]})], 12)
+    f.rect(x0 - 8, ry + 32, 420, 26, col=BAD, sw=1.2, rx=4)
+    f.text(x0 + 2, ry + 50, "The test is needed: it catches a dead b.", 12, "start", "bold",
+           fill=BAD[0])
+    # ---- own next
+    y = ry + 120
+    f.line(20, y - 44, 760, y - 44, GREY[0], 1, dash="4,4")
+    f.text(20, y - 14, "own next  (Stack: next : cell?)", 14, "start", "bold")
+    f.text(20, y + 14, "putNext a b", 12, "start", mono=True)
+    f.rich(20, y + 32, [("free b", {"mono": True, "fill": BAD[0], "weight": "bold"}),
+                        ("  refused", {"fill": BAD[0]})], 12)
+    f.text(20, y + 50, "par[1] ≠ 0: b has an owner", 11, "start", fill=MUTED)
+    f.text(20, y + 66, "(rule 2: b is freed only", 11, "start", fill=MUTED)
+    f.text(20, y + 81, "through a.next)", 11, "start", fill=MUTED)
+    slots(y, [("slot 1: b", ("kind 0", "live 1", "gen 1"), False, "value 7", ".nil"),
+              ("slot 2: a", ("kind 0", "live 1", "gen 1"), False, "value 5", "b")],
+          par=[("161", "a.next"), ("0", "")])
+    ry = y + hh + fh + ph + 34
+    f.rich(x0, ry, [("value s b", {"mono": True, "weight": "bold"}),
+                    ("   tests  ", {"fill": MUTED}),
+                    ("hdr[1] == mkHdr 0 1", {"mono": True, "weight": "bold", "fill": HDR[0]}),
+                    ("   passes", {"fill": OK, "weight": "bold"})], 12)
+    f.text(x0, ry + 20, "and passes every time: while a is alive and a.next holds b, b is alive.",
+           12, "start")
+    f.rect(x0 - 8, ry + 32, 500, 26, col=GREY, sw=1.2, rx=4)
+    f.text(x0 + 2, ry + 50, "The test cannot fail: a wasted load and branch, at every cell.", 12,
+           "start", "bold", fill=MUTED)
+    f.h = ry + 76
+    return f.svg("Reading b through a.next: when the header test can fail",
+                 "Top, a weak next as in Chain: a.next := b, free b and x := new 3 are all "
+                 "allowed, and x reuses slot 1 at generation 2 while a.next still holds b (slot 1, "
+                 "generation 1). value s b tests hdr[1] against mkHdr 0 1, the test fails, and "
+                 "the read gives the default 0; without the test it would read x's 3. The test "
+                 "is needed. Bottom, an own next as in Stack: after putNext a b, free b is "
+                 "refused because par[1] = 161 names a.next. While a is alive and a.next holds "
+                 "b, b is alive, so the same test passes every time: a wasted load and branch at "
+                 "every cell")
+
+
 def unchecked_walk():
     f = Fig(780, 560)
     f.text(20, 30, "A walk down a's list, on s4: a header test per cell, or a proof", 16,
@@ -1460,6 +1557,7 @@ FIGS = {
     "laws": (laws, "slotmap/img/laws.svg"),
     "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
     "own-push": (own_push, "slotmap/img/own-push.svg"),
+    "why-check": (why_check, "slotmap/img/why-check.svg"),
     "unchecked-walk": (unchecked_walk, "slotmap/img/unchecked-walk.svg"),
     "macro-flow": (macro_flow, "slotmap/img/macro-flow.svg"),
     "ctor-bug": (ctor_bug, "slotmap/img/constructor-bug.svg"),
