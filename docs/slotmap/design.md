@@ -938,14 +938,27 @@ The laws of a push are all in `own_facts`:
 
 ### Reading without a check, and `own_tactic`
 
-By the two rules, a read down an own field can skip the header test and take a proof instead:
+A read tests the header first ([Operations](#operations)): a handle may be dead, and its slot
+reused. A walk down a list pays that test at every cell. With a weak `next`, as in `Chain`, it has
+to: `b` can be freed while `a.next` still holds `b`. With an own `next` it does not: by rule 2 the
+cell `a.next` holds is freed only through `a.next`, so while `a` is alive, that cell is alive too
+(`alive_childA`). Prove the first cell alive once, and each next cell's proof follows from it.
 
-- `Stack.cell.valueU s p h` reads a data field (`OwnMap.getA`). Every data field has a `U` form.
-- `Stack.cell.nextU s p h` reads an own field (`OwnMap.childA`).
-- `Stack.cell.alive_next` (`OwnMap.alive_childA`) gives the next step's proof: if `p` is alive and
-  `p.next` is not empty, the cell it holds is alive.
+So each field has a second read, which takes that proof instead of testing:
 
-The proof is an `autoParam` filled by `own_tactic`, so a walk down a list writes no proof:
+| field | checked read | read with a proof `hp : alive s p` |
+|---|---|---|
+| data | `Stack.cell.value s p` | `Stack.cell.valueU s p hp` (`OwnMap.getA`) |
+| own | `Stack.cell.next s p` | `Stack.cell.nextU s p hp` (`OwnMap.childA`) |
+
+and `Stack.cell.alive_next` (`OwnMap.alive_childA`) makes the next cell's proof:
+`alive s p → (next s p).raw ≠ 0 → alive s (next s p)`. The same walk both ways, on s4 of the push
+figure:
+
+![the checked walk reads hdr before every read; the walk with proofs reads only fld](img/unchecked-walk.svg)
+
+**`own_tactic` writes the proofs.** `hp` is an `autoParam` filled by `own_tactic`, so the walk
+writes none:
 
 ```lean
 def sumStack (s : Stack.Store) (fuel : Nat) (acc : UInt64) (p : Stack.CellPtr)
@@ -953,19 +966,20 @@ def sumStack (s : Stack.Store) (fuel : Nat) (acc : UInt64) (p : Stack.CellPtr)
   match fuel with
   | 0 => acc
   | fuel + 1 =>
-    let acc := acc + (Stack.cell.valueU s p).toUInt64   -- no check
-    let q := Stack.cell.nextU s p                       -- no check
+    let acc := acc + (Stack.cell.valueU s p).toUInt64   -- no header test
+    let q := Stack.cell.nextU s p                       -- no header test
     if h : q.raw = 0 then acc else sumStack s fuel acc ⟨q.raw⟩
 ```
 
-On s5 of the figure, `sumStack r5.store 4 0 a.ptr` is 29. It reads 5, 9, 8 and 7, from `a`, `d`,
-`c` and `b`, and tests no header. The caller proves once that `a` is alive; each step down gets its
-proof from `alive_next` and `h`. The proof is the last parameter, because Lean fills an
+On s4, `sumStack r4.store 3 0 a.ptr` is 21. At the recursive call, `own_tactic` proves the next
+cell alive from `hp`, `h` and `alive_next`. The proof is the last parameter, because Lean fills an
 `autoParam` only when the arguments have run out.
 
-`own_tactic` is a `simp` over `own_facts`, the laws that move a fact from the store an operation
-made back to the store it was given (`alive_set`, `alive_put`, `alive_pushOwnW`, …). So it peels a
-chain of operations one law at a time, and a write in the loop moves no proof by hand. It does not
+**A write in the loop needs no proof either.** After `setValue s p v`, the next call needs its
+cell alive in the new store. `own_tactic` is a `simp` over `own_facts`: laws such as `alive_set`
+(`alive (set s p f v) q = alive s q`), `alive_put` and `alive_pushOwnW`, each of which turns a
+fact about the store an operation returns into one about the store it was given. It applies one
+law per operation, down to a fact the caller holds (`bumpStack` in the details below). It does not
 prove:
 
 - **A fact across a `def` of your own.** Tag the definition `@[own_facts]`, or state its

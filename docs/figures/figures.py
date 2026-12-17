@@ -665,6 +665,91 @@ def own_ops():
                  "leaked unless a handle to it was kept")
 
 
+def unchecked_walk():
+    f = Fig(780, 560)
+    f.text(20, 30, "A walk down a's list, on s4: a header test per cell, or a proof", 16,
+           "start", "bold")
+    f.text(20, 52, "Class 1, slot width 2: slot s is hdr[s], and fld[2s] (value), fld[2s + 1] "
+           "(next).", 12, "start", fill=MUTED)
+    # ---- the table: s4 of the push figure
+    x0, sw, y = 130, 150, 92
+    hw = (48, 46, 56)
+    hh, fh = 24, 34
+    slots = [("b", "7", ".nil"), ("a", "5", "c"), ("c", "9", "b")]
+    for i, (nm, val, nxt) in enumerate(slots):
+        x = x0 + sw * i
+        f.text(x + sw / 2, y - 6, f"slot {i + 1}: {nm}", 12, weight="bold")
+        xx = x
+        for j, (w, s) in enumerate(zip(hw, ("kind 0", "live 1", "gen 1"))):
+            f.rect(xx, y, w, hh, col=GEN if j == 2 else HDR, sw=1.2, rx=0)
+            f.text(xx + w / 2, y + 17, s, 11, weight="bold" if j == 2 else "normal")
+            xx += w
+        fy = y + hh
+        ptr = nxt != ".nil"
+        f.rect(x, fy, sw / 2, fh, col=FLD, sw=1.2, rx=0)
+        f.text(x + sw / 4, fy + 25, f"value {val}", 12)
+        f.rect(x + sw / 2, fy, sw / 2, fh, col=PTR if ptr else FLD, sw=1.2, rx=0)
+        f.rich(x + sw * 3 / 4, fy + 25,
+               [("next ", {}), (nxt, {"mono": True, "weight": "bold" if ptr else "normal",
+                                      "fill": PTR[0] if ptr else INK})], 12, anchor="middle")
+        for j in range(2):
+            f.text(x + 3 + j * sw / 2, fy + 10, f"fld[{2 * (i + 1) + j}]", 8, "start",
+                   fill=MUTED, mono=True)
+    lx = x0 + 3 * sw + 12
+    f.text(lx, y + 17, "hdr", 12, "start", "bold", fill=HDR[0], mono=True)
+    f.text(lx, y + hh + 22, "fld", 12, "start", "bold", fill=FLD[0], mono=True)
+    f.rich(20, y + hh + fh + 30,
+           [("the walk: ", {"fill": MUTED}), ("a → c → b", {"mono": True, "weight": "bold"}),
+            ("   sums 5 + 9 + 7 = 21", {"fill": MUTED})], 13)
+    # ---- the two walks
+    py = 196
+    f.line(390, py - 6, 390, py + 280, GREY[0], 1, dash="4,4")
+    hdr_test = {"a": "hdr[2] == mkHdr 0 1", "c": "hdr[3] == mkHdr 0 1",
+                "b": "hdr[1] == mkHdr 0 1"}
+    proof = {"a": ("hp", "given once, by the caller"),
+             "c": ("alive_next", "a alive, a.next = c: c alive"),
+             "b": ("alive_next", "c alive, c.next = b: b alive")}
+    reads = {"a": ("fld[4] → 5", "fld[5] → c"), "c": ("fld[6] → 9", "fld[7] → b"),
+             "b": ("fld[2] → 7", "fld[3] → .nil")}
+    for x, head, sub in ((20, "value s p,  next s p", "checked: each read tests the header first"),
+                         (406, "valueU s p hp,  nextU s p hp", "a proof per cell instead")):
+        f.text(x, py + 12, head, 13, "start", "bold", mono=True)
+        f.text(x, py + 31, sub, 12, "start", fill=MUTED)
+    for k, c in enumerate("acb"):
+        ry = py + 66 + 62 * k
+        for x, left in ((20, True), (406, False)):
+            f.rect(x, ry - 14, 22, 22, col=PTR, sw=1.2, rx=4)
+            f.text(x + 11, ry + 2, c, 13, weight="bold", mono=True)
+            if left:
+                f.rich(x + 32, ry + 1,
+                       [(hdr_test[c], {"mono": True, "weight": "bold", "fill": HDR[0]}),
+                        ("  before each read", {"fill": HDR[0]})], 12)
+            else:
+                nm, why = proof[c]
+                f.rich(x + 32, ry + 1,
+                       [(nm, {"mono": True, "weight": "bold", "fill": OK}),
+                        ("  " + why, {"fill": OK})], 12)
+            f.rich(x + 32, ry + 21,
+                   [(reads[c][0], {"mono": True, "fill": FLD[0]}), ("     ", {}),
+                    (reads[c][1], {"mono": True, "fill": FLD[0]})], 12)
+    fy2 = py + 66 + 62 * 3 - 6
+    f.text(20, fy2, "a header word read and a branch, per read", 12, "start", "bold", fill=HDR[0])
+    f.text(406, fy2, "no header word read", 12, "start", "bold", fill=OK)
+    f.text(406, fy2 + 17, "the proofs are erased when compiled", 12, "start", fill=MUTED)
+    f.line(20, fy2 + 36, 760, fy2 + 36, GREY[0], 1, dash="4,4")
+    f.text(20, fy2 + 56, "Why a proof exists: a.next owns c, so c is freed only through a "
+           "(rule 2); while a is alive, c is too.", 12, "start", fill=MUTED)
+    f.h = fy2 + 72
+    return f.svg("A walk down a's list, on s4: a header test per cell, or a proof",
+                 "s4 of the push figure: b in slot 1 (value 7, next .nil), a in slot 2 (value 5, "
+                 "next c), c in slot 3 (value 9, next b). The walk a, c, b sums to 21. Left, the "
+                 "checked reads value and next each test the header, hdr[2], hdr[3], hdr[1], "
+                 "against the handle before reading the field words. Right, "
+                 "valueU and nextU take a proof that the cell is alive instead: hp from the "
+                 "caller for a, then alive_next for c and for b; they read only fld. The proof "
+                 "exists because a.next owns c, so c is freed only through a")
+
+
 def _chain(f, x, y, objs, tail, written=False, gap=30, h=40):
     """Objects in a row, each [name | own field], the field's arrow to the next object.
 
@@ -1375,6 +1460,7 @@ FIGS = {
     "laws": (laws, "slotmap/img/laws.svg"),
     "own-ops": (own_ops, "slotmap/img/own-ops.svg"),
     "own-push": (own_push, "slotmap/img/own-push.svg"),
+    "unchecked-walk": (unchecked_walk, "slotmap/img/unchecked-walk.svg"),
     "macro-flow": (macro_flow, "slotmap/img/macro-flow.svg"),
     "ctor-bug": (ctor_bug, "slotmap/img/constructor-bug.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
