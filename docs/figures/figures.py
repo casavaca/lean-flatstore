@@ -25,10 +25,10 @@ def slot_map():
     cw = (42, 36, 46)        # a header word: kind or link, live bit, generation
     # (top field, live bit, generation, object); object None is free, "retired" slot 0
     slots = [(("link 0", "live 0", "gen max"), "retired"),
-             (("kind 1", "live 1", "gen 2"), ("square", "side 5")),
+             (("kind 1", "live 1", "gen 2"), ("e", "square", "side 5")),
              (("link 0", "live 0", "gen 1"), None),
-             (("kind 1", "live 1", "gen 1"), ("square", "side 3")),
-             (("kind 0", "live 1", "gen 2"), ("circle", "radius 6"))]
+             (("kind 1", "live 1", "gen 1"), ("c", "square", "side 3")),
+             (("kind 0", "live 1", "gen 2"), ("f", "circle", "radius 6"))]
     mid = lambda i: x0 + sw * i + sw / 2
     for i, (hdr, obj) in enumerate(slots):
         x = x0 + sw * i
@@ -57,15 +57,16 @@ def slot_map():
                 f.text(mid(i), by + 45, "no object", 10, fill=MUTED)
             continue
         f.rect(x, by, sw, bh, col=FLD, sw=1.3, rx=0)
-        kind, field = obj
-        cx, cy = x + 32, by + bh / 2
+        name, kind, field = obj
+        cx, cy = x + 44, by + bh / 2
+        f.text(x + 14, cy + 5, name, 15, weight="bold", mono=True, fill=PTR[0])
         if kind == "circle":
             r = 18
             f.path(f"M {cx - r} {cy} a {r} {r} 0 1 0 {2 * r} 0 a {r} {r} 0 1 0 {-2 * r} 0",
                    INK, 1.6, arrow=False, fill=PAPER)
         else:
             f.rect(cx - 16, cy - 16, 32, 32, sw=1.6, rx=0, fill=PAPER, stroke=INK)
-        f.text(x + 88, cy + 5, field, 12)
+        f.text(x + 94, cy + 5, field, 12)
     # the handles, one under each slot column, and the alive test on each
     py, ph, pw = 240, 44, 116
     f.text(14, py + 27, "handles", 12, "start", fill=PTR[0])
@@ -104,7 +105,8 @@ def slot_map():
                fill=OK if ok else BAD[0])
     f.text(20, 398, "Alive: the slot's live bit is 1, and its kind and generation are the "
            "handle's.", 13, "start", fill=MUTED)
-    f.text(20, 418, "A dead handle reads 0 and writes nothing.", 13, "start", fill=MUTED)
+    f.text(20, 418, "A dead handle reads 0 and writes nothing. c, alive in slot 3, has no handle "
+           "drawn.", 13, "start", fill=MUTED)
     return f.svg("A handle leads straight to its slot",
                  "One table, size class 0, holding circles (kind 0) and squares (kind 1). Each "
                  "slot has a header (kind number or free list link, live bit, generation) and "
@@ -117,7 +119,8 @@ def slot_map():
                  "Handle b, a circle handle to slot 2 at generation 1, is dead: the live bit "
                  "is 0. Handle d, a circle handle to slot 4 at generation 1, is dead: the slot "
                  "is at generation 2. Handle f, a circle handle to slot 4 at generation 2, is "
-                 "alive")
+                 "alive. The objects are named by their handles: e in slot 1, c in slot 3, f in "
+                 "slot 4; c is alive, and its handle is not drawn")
 
 
 def handle_bits():
@@ -209,7 +212,8 @@ def store_map():
         f.line(fx + 3 * s * cw, fy - 4, fx + 3 * s * cw, fy + 28, INK, 1.6)
     f.rich(tx + 14, fy + 72, [("a field of slot ", {}), ("s", {"mono": True}),
                               (" is at ", {}), ("fld[s × 3 + field index]", {"mono": True})], 13)
-    f.rich(tx + 14, fy + 94, [("next = 5", {"mono": True}), ("   first slot never used", {"fill": MUTED})], 13)
+    f.rich(tx + 14, fy + 94, [("Table.next = 5", {"mono": True}),
+                              ("   first slot never used", {"fill": MUTED})], 13)
     f.text(tx + 14, fy + 114, "slot 0 is retired when the table is made (grey)", 13, "start",
            fill=MUTED)
     return f.svg("A store: one table per size class",
@@ -266,20 +270,22 @@ def two_memories():
 
 
 def header_words():
-    f = Fig(700, 572)
+    f = Fig(700, 588)
     f.text(20, 30, "The header words of section 1's table, four steps on", 16, "start", "bold")
     # ---- part 1: the table's header words over four steps
     cw = (40, 34, 50)                  # a header word: kind or link, live bit, generation
     ww = sum(cw)
-    x0, gap = 76, 26
+    x0, gap = 100, 24
     xs = [x0 + (ww + gap) * i for i in range(4)]
     heads = [("1. section 1's end", "as in the first figure"), ("2. g = new circle", "takes slot 2"),
              ("3. free c, free g", "both go on the list"),
-             ("4. slot 2 used up", "freed at gen max: retired")]
-    for x, (a, b) in zip(xs, heads):
+             ("4. slot 2 used up", "2^19 − 3 uses later, not drawn",
+              "freed at gen max: retired")]
+    for x, (a, *bs) in zip(xs, heads):
         f.text(x, 62, a, 12, "start", "bold")
-        f.text(x, 78, b, 11, "start", fill=MUTED)
-    y0, rh = 90, 30
+        for k, b in enumerate(bs):
+            f.text(x, 78 + 15 * k, b, 11, "start", fill=MUTED)
+    y0, rh = 106, 30
     R = ("retired",)
     L = lambda s, g: ("link " + str(s), "live 0", "gen " + str(g))
     K = lambda k, g: ("kind " + str(k), "live 1", "gen " + str(g))
@@ -317,7 +323,7 @@ def header_words():
     # freeHead, next and the list under each column
     yb = y0 + rh * 6 + 8
     f.text(16, yb + 14, "freeHead", 12, "start", mono=True)
-    f.text(16, yb + 32, "next", 12, "start", mono=True)
+    f.text(16, yb + 32, "Table.next", 12, "start", mono=True)
     f.text(16, yb + 50, "free list", 12, "start", fill=MUTED)
     lists = [("2", "5", "2 → end"), ("0", "5", "empty"), ("2", "5", "2 → 3 → end"),
              ("3", "5", "3 → end")]
@@ -359,10 +365,12 @@ def header_words():
                     ("   (1 is a square's kind number)", {"fill": MUTED})], 12)
     return f.svg("The header words of section 1's table, four steps on",
                  "Six header words, hdr[0] to hdr[5], over four steps. 1: as section 1 left "
-                 "them; slot 2 is free with link 0 at generation 1, freeHead is 2, next is 5. "
+                 "them; slot 2 is free with link 0 at generation 1, freeHead is 2, "
+                 "Table.next is 5. "
                  "2: a new circle g takes slot 2 at generation 2, and freeHead becomes 0. 3: "
                  "freeing c and then g puts slot 3 and then slot 2 on the list: hdr[2] is link "
-                 "3, live 0, generation 2, and freeHead is 2. 4: slot 2 is taken and freed until "
+                 "3, live 0, generation 2, and freeHead is 2. 4, after 2^19 - 3 more uses of "
+                 "slot 2 that are not drawn: slot 2 is taken and freed until "
                  "its generation is the largest, 2^19 - 1; that free retires it, writing link 0, "
                  "live 0, the largest generation, as in slot 0, and freeHead stays 3. Below, "
                  "hdr[1] = 1572866 is kind 1, live 1, generation 2; hdr[2] in step 3 is 3145730, "
@@ -456,7 +464,7 @@ def laws():
     f.text(20, 52, "Section 1's table, slots 1 to 4 (slot 0 is retired). b is a dead handle to "
            "slot 2. Thick outline: the words a step wrote. Orange: a read.", 12, "start",
            fill=MUTED)
-    x0, sw = 70, 118
+    x0, sw = 82, 118
     cw = (40, 34, 44)        # a header word: kind or link, live bit, generation
     hh, oh = 22, 34
     lx = 565                 # the laws column
@@ -471,8 +479,10 @@ def laws():
     S2 = [(K(1, 2), E(9)), (K(0, 2), G), (K(1, 1), C), (K(0, 2), F)]
     S3 = [(K(1, 2), E(9)), (K(0, 2), G), (L(0, 1), None), (K(0, 2), F)]
 
-    def table(y, name, slots, changed=(), first=False, reads=()):
+    def table(y, name, slots, changed=(), first=False, reads=(), sub=None):
         f.text(20, y + 34, name, 15, "start", "bold", mono=True)
+        if sub:
+            f.text(20, y + 50, sub, 10, "start", fill=MUTED)
         for i, (hdr, obj) in enumerate(slots):
             x = x0 + sw * i
             if first:
@@ -525,7 +535,7 @@ def laws():
     y = 92
     y = table(y, "s0", S0, first=True)
     y = step(y, "set b radius 9", [("set_dead", "b is dead: store unchanged", INK)])
-    y = table(y, "s0", S0)
+    y = table(y, "s0", S0, sub="unchanged")
     y = step(y, "set e side 9", [("get_set_self", "e.side = 9", INK),
                                  ("get_set_other", "c.side, f.radius: unchanged", OK),
                                  ("alive_set", "every header: unchanged", OK)])
@@ -888,6 +898,7 @@ def own_push():
     f.text(20, 30, "Stack: a push, in one pass", 16, "start", "bold")
     f.text(20, 52, "Class 1, slots 1 to 3. s4 starts from s1, the put of the figure above.", 12, "start", fill=MUTED)
     x0, sw = 130, 136
+    hw = (46, 40, 50)        # a header word: kind, live bit, generation
     hh, fh, ph = 24, 34, 28
     NIL = ".nil"
     # each slot: (alive, value, next, par); None = never used
@@ -904,8 +915,8 @@ def own_push():
           [("225 = 7 × 32 + 1", {"mono": True, "weight": "bold", "fill": PAR[0]}),
            ("   7: c.next is fld[7] (slot 3 × 2 words + index 1);  1: class 1",
             {"fill": PAR[0]})],
-          [("", "takeNext, newIntoNext and putNext end in this store too, but write")],
-          [("", "a.next twice (.nil, then c) and par[1] twice (0, then 225).")]]),
+          [("", "The three steps takeNext, newIntoNext, putNext would write a.next")],
+          [("", "twice (.nil, then c) and par[1] twice (0, then 225).")]]),
     ]
     y = 92
     for name, what, what2, slots, changed, notes in rows:
@@ -927,8 +938,11 @@ def own_push():
                 f.text(x + sw / 2, py + 19, "0", 12, mono=True, fill=MUTED)
                 continue
             _, val, nxt, pv, pl = sl
-            f.rect(x, y + 4, sw, hh, col=HDR, sw=1.2, rx=0)
-            f.text(x + sw / 2, y + 21, "live 1 · gen 1", 11)
+            xx = x
+            for j, (w, lab) in enumerate(zip(hw, ("kind 0", "live 1", "gen 1"))):
+                f.rect(xx, y + 4, w, hh, col=GEN if j == 2 else HDR, sw=1.2, rx=0)
+                f.text(xx + w / 2, y + 21, lab, 11, weight="bold" if j == 2 else "normal")
+                xx += w
             f.rect(x, fy, sw / 2, fh, col=FLD, sw=1.2, rx=0)
             f.text(x + sw / 4, fy + 25, f"value {val}", 12)
             ptr = nxt != NIL
@@ -966,8 +980,8 @@ def own_push():
                  "Three slots of class 1. s1: b in slot 1 (value 7), a in slot 2 (value 5), "
                  "a.next holds b, par[1] = 161 names a.next; slot 3 unused. s4, pushNext "
                  "a 9 from s1: a new cell c in slot 3 with value 9 and next b; a.next holds c; "
-                 "par[1] = 225 = 7 * 32 + 1 names c.next and par[3] = 161 names a.next. take, "
-                 "newIntoNext and putNext end in the same store but write a.next and par[1] "
+                 "par[1] = 225 = 7 * 32 + 1 names c.next and par[3] = 161 names a.next. The "
+                 "three steps takeNext, newIntoNext and putNext would write a.next and par[1] "
                  "twice each")
 
 
