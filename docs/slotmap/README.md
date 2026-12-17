@@ -227,19 +227,21 @@ store cannot tell which of the handles to an object is the one that decides how 
 
 ### The two rules
 
-Owning is not advice; it is an invariant the store carries, and it has two parts:
+Owning is not advice; the store enforces it, as two rules:
 
-1. **At most one own field holds any one object.**
-2. **An own field of a live object is empty or holds a live object.**
+1. **At most one own field holds any one object.** That field is the object's **owner**.
+2. **An object that has an owner is freed only through its owner.**
 
-Everything below follows from them: what you may do to an own field is whatever keeps the two
-true, and what the store hands you back for free is what they make safe.
+Together the two rules keep one fact true: **an own field of a live object is empty or holds a
+live object** (`alive_childA`). Everything below follows: what you may do to an own field is
+whatever keeps the two rules true, and what the store hands you back for free is what the fact
+makes safe.
 
-### Rule 2 removes the check on the way down
+### The two rules remove the check on the way down
 
 `Stack.cell.nextU` reads the own word of a cell you know is alive, with no liveness check, and
-`Stack.cell.alive_next` says what came out of it is alive — which is the next step's proof. So a
-walk down a chain checks once at the top and never again:
+`Stack.cell.alive_next` — the fact above, at the field `next` — says what came out of it is alive,
+which is the next step's proof. So a walk down a chain checks once at the top and never again:
 
 ```lean
 def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.CellPtr)
@@ -255,11 +257,11 @@ def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.CellPtr)
 The liveness proof is the **last** parameter, because Lean fills an `autoParam` only once the
 arguments have run out; `fuel` and `acc` therefore come first.
 
-### Rule 2 is also why `free` is refused on an owned object
+### Rule 2 is why `free` is refused on an owned object
 
-If `free` took a cell that another cell's own field holds, that field would hold a dead object and
-rule 2 would be false — and then the unchecked read above would be reading a dead object's words.
-So in an owning store `free` asks for a proof that nothing owns what it frees:
+If `free` took a cell that another cell's own field holds, that field would hold a dead object:
+the fact the rules keep would be false, and the unchecked read above would be reading a dead
+object's words. So in an owning store `free` asks for a proof that nothing owns what it frees:
 
 ```lean
 let s := Stack.cell.free b.store b.ptr        -- `b.ptr` is the root: nothing owns it
@@ -274,8 +276,8 @@ either half refuse.
 `Stack.cell.putNext s p c` fills `p`'s own field with `c`, and the four conditions are the rules
 read back:
 
-- **`p` alive, `c` alive.** Rule 2 speaks about a live object's field, and a dead object's words
-  are not there to be written.
+- **`p` alive, `c` alive.** The fact the rules keep speaks of a live object's field, and a dead
+  object's words are not there to be written.
 - **Nothing owns `c`.** Otherwise `c` would have two owners and rule 1 would be false. The only
   other way out would be for `put` to detach `c` from the owner it had — a write to a field the
   call does not name.
@@ -297,9 +299,10 @@ handle.
 *Left: `free` is refused on an owned cell, because of rule 2. Right: freeing the owner leaves the
 child alive with no owner, so no own field holds a dead cell.*
 
-That is a choice, and the alternative is worse. A `free` that left the children owned by a dead
-object would make rule 2 false, and rule 2 is what every unchecked read in the program rests on;
-a leaked object, by contrast, is still alive, still readable through a handle, and still free-able.
+That is a choice, and the alternative is worse. A `free` that left the children owned by the dead
+object would leave each child owned by a field that is no longer there, and rule 2 frees a child
+only through its owner, so no call could ever free it. A leaked object, by contrast, is still
+alive, still readable through a handle, and still free-able.
 Freeing the children along with the parent is the third option and is not taken: it makes `free`
 walk a chain of unknown length — no longer constant time, and in need of a termination argument
 that `put` does not currently supply. `TODO.md` has it.
@@ -319,9 +322,9 @@ arrive at one node.
 
 `put` accepts a child that is the owner's own ancestor, so a cycle of owners can be built and
 nothing in the store refuses it (`TODO.md`). The two rules still hold of a cycle — one owner each,
-every child alive — so the unchecked reads stay sound; what a cycle costs is termination. A walk
-down own fields therefore takes a `fuel` argument, as `total` above does, or a termination
-argument of your own.
+each freed through its owner — so the unchecked reads stay sound; what a cycle costs is
+termination. A walk down own fields therefore takes a `fuel` argument, as `total` above does, or a
+termination argument of your own.
 
 ### What the command generates for an own field
 

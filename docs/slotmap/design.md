@@ -572,7 +572,7 @@ that always holds a child, `next : cell`, is not supported yet, and `slot_schema
 
 **Two rules** make an own field safe to read without a check:
 
-1. At most one own field holds an object. That field is the object's **owner**.
+1. At most one own field holds any one object. That field is the object's **owner**.
 2. An object that has an owner is freed only through its owner.
 
 Together they keep one fact true, `alive_childA`: an own field of a live object is empty or holds
@@ -597,8 +597,8 @@ reused. The rules keep an own field from naming such a slot.
 
 ### A third memory: `par`
 
-Rule 1 and the refusal of `free` need one fact per object: which own field holds it, if any. The
-owning store keeps it in a third memory per class, `par`, with one word per slot like `hdr`:
+Both rules need one fact per object: which own field holds it, if any. The owning store keeps it
+in a third memory per class, `par`, with one word per slot like `hdr`:
 
 ```lean
 structure OwnStore (K : Type) [OwnSchema K] where
