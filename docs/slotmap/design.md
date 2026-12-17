@@ -7,8 +7,9 @@ keeps its words in `Mem`, the memory of [`../design.md`](../design.md). How to u
 
 This page, in order: [what a slot map is](#what-a-slot-map-is); [how objects are laid
 out](#how-objects-are-laid-out); [the header word](#the-header-word);
-[operations](#operations), [how `slot_schema` works](#how-slot_schema-works) and
-[alloc](#alloc); [laws](#laws); [ownership](#ownership); [limits](#limits).
+[operations](#operations); [alloc](#alloc); [laws](#laws); [ownership](#ownership);
+[limits](#limits). An appendix, [how `slot_schema` works](#how-slot_schema-works), shows the code
+the macro writes.
 
 ## What a slot map is
 
@@ -27,10 +28,11 @@ Each object sits in a **slot** of a table. Making an object returns a **handle**
 for an object of kind `k`. A handle can outlive its object, so each slot counts its uses, its
 **generation**, and a handle keeps the generation it was made at:
 
-![One table of five slots; handles e and f are alive, a, b and d are dead](img/slot-map.svg)
+![One table of five slots; e, c and f are alive, a, b and d are dead](img/slot-map.svg)
 
 *How the table got here: `a`, `b`, `c`, `d` took slots 1 to 4; then `a` was freed and `e` took
-its slot, `d` was freed and `f` took its slot, and `b` was freed.*
+its slot, `d` was freed and `f` took its slot, and `b` was freed. `c` is alive in slot 3; its
+handle is not drawn.*
 
 A dead handle is not an error: a read gives the field's default, and `set` and `free` change
 nothing. The default of a field `f` is `dflt f` (`Schema.dflt` in `FlatStore/Schema/Class.lean`):
@@ -77,6 +79,24 @@ an `edge`, or `.nil`. `Ptr k` and `Ptr? k` are the same structure, one `Nat` fie
 - **`hdr` has one header word per slot; `fld` has `slotWidth` words per slot.** The fields are
   laid out in the order written: `index f` of `edge`'s `src`, `dst`, `next` is 0, 1, 2. (An
   [own field](#ownership), met later, goes after all the data fields.)
+
+<details><summary>What a <code>Store</code> is in Lean</summary>
+
+A `Store K` (`FlatStore/MemPrim/Store.lean`) has one field, `tabs : Vector Table 32`: one table
+per size class, at index `cls k`. A `Table` has four fields: the memories `hdr` and `fld`,
+`Table.next` and `freeHead` ([the free list](#the-free-list-and-retired-slots)).
+
+The length is in the type and a schema's `cls k` is a `Fin 32`, so a class's table is reached
+through `cls k` as it stands and the access is `lean_array_fget`: no bounds compare and no panic
+branch, and no law has a hypothesis about how many tables there are. A class number carrying its
+own bound is also what lets one statement of "`k` and `k'` are in one class" serve both the table
+index and the address arithmetic, with no conversion between a bounded and an unbounded form.
+
+A write takes the table out of `tabs` first: it reads the table, puts `Table.empty` in its place
+(`clearTab`) and writes the changed table back. So the memories inside it are not shared, and the
+write is in place.
+
+</details>
 
 ### One table, two memories, with real numbers
 
@@ -277,11 +297,7 @@ setA   : (s : MemMap K) → (p : Ptr k) → (f : Field k) → Ty f → alive s p
 
 Each test is one read of `hdr`.
 
-A `MemMap K` is a `Store K` together with its invariant `Wf`. Every operation returns a `MemMap`,
-with the proof, so a user threads no invariant through anything.
-
-<details><summary>What the saved tests measure, what <code>Wf</code> says, and what a
-<code>Store</code> is</summary>
+<details><summary>What the fused and unchecked forms save</summary>
 
 `setA` is for a read and a write with something else in between: a caller that holds `alive s p`
 from the read spends it on the write. `alive_alloc_kind_ne` and `alive_allocW_kind_ne` carry that
@@ -290,166 +306,31 @@ share a slot. `get2`, `modify`, `setA` and `alive_alloc_kind_ne` together take t
 [ring benchmark](benchmarks.md#the-ring)'s header reads from 3.6 to 2.7 million per hundred
 thousand nodes.
 
+</details>
+
+A `MemMap K` is a `Store K` together with its invariant `Wf`. Every operation returns a `MemMap`,
+with the proof, so a user threads no invariant through anything.
+
+<details><summary>What <code>Wf</code> says</summary>
+
 `Wf` says of each table that its free list threads dead slots with none on it twice, that a slot
 never used holds a zero header, that a live slot's generation is at least one, and that slot 0 is
 retired.
 
-A `Store K` is a `Vector Table 32`, one table per size class, and a `Table` is two memories (the
-headers and the fields), the next never-used slot, and the free list's head. The length is in the
-type and a schema's `cls k` is a `Fin 32`, so a class's table is reached through `cls k` as it
-stands and the access is `lean_array_fget`: no bounds compare and no panic branch, and no law has
-a hypothesis about how many tables there are. A class number carrying its own bound is also what
-lets one statement of "`k` and `k'` are in one class" serve both the table index and the address
-arithmetic, with no conversion between a bounded and an unbounded form. A write takes the table
-out of the vector first: it reads the table, puts `Table.empty` in its place (`clearTab`) and
-writes the changed table back. So the memories inside it are not shared, and the write is in
-place.
-
 </details>
 
-## How `slot_schema` works
-
-`slot_schema` writes, from a list of fields, the code a store needs: the `Schema` instance with
-its eight proofs (about 60 lines by hand in `Test/Shapes.lean`), the store, and a named function
-and laws per field.
-
-Lean reads a file in two steps. The **parser** turns the text into a **syntax tree**: which words
-go together, with no types yet. The **elaborator** turns each command's tree into definitions,
-checking types and proofs. `slot_schema` hooks into both (`FlatStore/Schema/Syntax.lean`):
-
-![text parses to a tree; elab_rules builds commands; Lean checks each](img/macro-flow.svg)
-
-- **Three `syntax` rules** teach the parser the new command: a schema is kinds, a kind is fields,
-  a field is `name : type`.
-- **`elab_rules : command`** reads the tree and builds ordinary commands. Each is Lean code with
-  holes, `` `(command| def $name … := …) ``, and `elabCommand` checks it as if you had typed it.
-  The macro writes no compiled code and no proof terms: it writes Lean, and Lean checks it.
-
-### What it builds
-
-For `Shapes`, as `#print` and `#check` show it, written as if inside `namespace Shapes`, with
-`MemMap.` and `Shapes.` left off and each proof as `by …`. A comment `laws, s1` points at the row
-of [the laws figure](#laws) that shows the law at work.
-
-```lean
--- 1. the kinds and the fields
-inductive Kind | circle | square
-inductive CircleField | radius
-inductive SquareField | side
-
--- 2. the layout: each field's type and first word
-abbrev Field : Kind → Type
-  | .circle => CircleField
-  | .square => SquareField
-abbrev Ty : {k : Kind} → Field k → Type
-  | .circle, .radius => UInt64
-  | .square, .side   => UInt64
-abbrev index : {k : Kind} → Field k → Nat
-  | .circle, .radius => 0        -- the macro asked Lean: UInt64's codec is 1 word
-  | .square, .side   => 0
-
-instance : Schema Kind where
-  Field := Field
-  Ty := Ty
-  index := index
-  kindIdx   | .circle => 0 | .square => 1
-  cls       | .circle => 0 | .square => 0    -- both 1 word wide: one table
-  slotWidth | .circle => 1 | .square => 1
-  codec {k} f := by cases k <;> cases f <;> exact inferInstance
-  fields    | .circle => [.radius] | .square => [.side]
-  kindIdx_lt := by …     kindIdx_inj := by …    slotWidth_lt := by …   slotWidth_cls := by …
-  index_fit := by …      index_inj := by …      index_disj := by …     mem_fields := by …
-
--- 3. the store and its handles
-abbrev Store := MemMap Kind
-abbrev CirclePtr := Ptr Kind.circle
-abbrev CirclePtr? := Ptr? Kind.circle
-
--- 4. per kind (circle shown): an operation of MemMap at a fixed kind and field
-def circle.radius (s : Store) (p : CirclePtr) : UInt64 := get s p .radius
-def circle.setRadius (s : Store) (p : CirclePtr) (v : UInt64) : Store := set s p .radius v
-def circle.alive (s : Store) (p : CirclePtr) : Bool := alive s p
-def circle.free (s : Store) (p : CirclePtr) : Store := free s p
-def circle.new (s : Store) (radius : UInt64) : Alloced CirclePtr Store :=
-  allocW s .circle (fun m base => writeField m (base + 0) .radius radius) (by …)
--- and get2, modifyRadius, radiusU, setRadiusU, newBatch
-
--- 5. per kind: MemMap's laws, restated for it
-theorem circle.radius_set_self (s : Store) (p : CirclePtr) (v : UInt64) :    -- laws, s1
-    circle.alive s p = true → circle.radius (circle.setRadius s p v) p = v := by …
-theorem circle.radius_dead (s : Store) (p : CirclePtr) :                     -- laws, s1
-    circle.alive s p = false → circle.radius s p = Schema.dflt CircleField.radius := by …
-theorem circle.free_dead (s : Store) (p : CirclePtr) :                       -- laws, s3
-    circle.alive (circle.free s p) p = false := by …
-theorem circle.alive_set_square_side (s : Store) (p : CirclePtr) (q : SquarePtr) (v : UInt64) :
-    circle.alive (square.setSide s q v) p = circle.alive s p := by …
-theorem circle.alive_alloc_square (s : Store) (p : CirclePtr)
-    (init : (f : SquareField) → Ty f) :
-    circle.alive (alloc s .square init).store p = circle.alive s p := by …
--- and setRadius_dead, get2_eq, modifyRadius_eq, radiusU_eq, setRadiusU_eq, alive_set_circle_radius,
--- alive_allocW_square
-
--- 6. last: the laws of the constructors (the figures under alloc)
-theorem circle.new.eq_alloc (s : Store) (radius : UInt64) :
-    circle.new s radius = alloc s .circle (fun f => match f with | .radius => radius) := by …
--- and newBatch.eq_allocSeq
-```
-
-Two steps here are more than filling in names:
-
-- **Part 2 needs an answer from Lean.** In the tree, `UInt64` is only a word. How many words a
-  field takes comes from its codec, an instance Lean finds only once the word is elaborated as a
-  type. So the macro elaborates each field type after part 1, and lays out `index`, `cls` and
-  `slotWidth` from the answers.
-- **Part 6 checks part 4's `new`.** A well-typed `new` can still put a value in the wrong field.
-  `new.eq_alloc` is stated from the schema alone, so it catches that ([alloc](#alloc) shows how).
-
-**What runs.** A read is the operation itself, as part 4 shows, so its laws are `MemMap`'s:
-`circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. A constructor is not the operation
-itself: `new` hands `allocW` its writes as a straight line, where `alloc` walks the field list
-through closures.
-In both, the kind and the field are literals, so the class, the width, the index and the codec
-reduce at compile time:
-
-![a read is tabs[0], hdr[1], fld[1]; new writes hdr[2] and fld[2]](img/read-and-new.svg)
-
-<details><summary>What the compiled code is, and which kinds push their fields</summary>
-
-An access compiles to one borrowed array get, a bounds compare, two projections and a load, with
-no match, no dictionary call and no reference counting on the table. The macro emits no
-`@[implemented_by]` and no `unsafeCast`, and a schema written by hand gets the same store.
-
-A kind with two or more one-word data fields hands `allocW` `Mem.writeBatch` instead of the
-straight line alone. It pushes the fields when the slot starts at the end of the array, and runs
-the straight line otherwise ([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)).
-Own fields are in neither line: an owning store empties them with a line of its own.
-
-</details>
-
-<details><summary>The rest of what the macro emits per kind and field</summary>
-
-`get2` takes its two fields as arguments, so a kind gets one `get2` and not one per pair of
-fields. At a call site the two fields are constructors, so they reduce too.
-
-The rest is the operations and laws above at a literal kind and field. `Graph.edge.get2` is
-`get2`, `Graph.node.modifyLabel` is `modify`, and the `U` forms `Graph.node.labelU` and
-`Graph.node.setLabelU` are `getA` and `setA`. `Graph.edge.get2_eq` is `MemMap.get2_eq`. Three
-laws move a liveness proof: `Graph.node.alive_alloc_edge` and `Graph.node.alive_allocW_edge`
-across an allocation of an edge, and `Graph.node.alive_set_node_label` across a write. The
-[README](README.md#one-liveness-test-for-several-accesses) shows them in use. A field that holds a
-handle to its own kind gets three walks along the list it threads
-([README](README.md#walking-a-list)). No law is generated for the walks yet.
-
-`newBatch` makes `m` objects and takes the table out once, where `m` calls of `new` take it out
-`m` times. It is `MemMap.allocBatchW` handed the same line, and an owning store has none yet. The
-[README](README.md#many-objects-in-one-call) shows the call.
-
-An owning schema emits all of this for its data fields, under the same names. What its own fields
-add is in [Ownership](#ownership).
-
-</details>
+**Each operation has a name per kind and field.** `slot_schema` generates them:
+`Shapes.circle.radius s p` is `get s p .radius`. It also generates a constructor per kind:
+`Shapes.circle.new s 6` makes a circle of radius 6, as `alloc` does, but by its own writes
+([alloc](#alloc)). The appendix, [how `slot_schema` works](#how-slot_schema-works), shows all of
+them.
 
 ## alloc
+
+A generated `new` does not call `alloc`. It writes the fields itself, in a straight line, where
+`alloc` walks the field list. That raises two questions. Does every law of `alloc` hold of what
+`new` makes? And does each argument of `new` land in the field it is named after? `WritesFields`
+answers the first, and `new.eq_alloc` the second.
 
 `alloc` claims a slot ([the free list](#the-free-list-and-retired-slots)), writes its header, and
 writes each field `f` at `fld[slot * slotWidth + index f]`. A write past the end of a memory grows
@@ -507,7 +388,7 @@ All of them, by what they say (the statements are under the table):
 | `free` kills one handle, and keeps the rest | `free_dead` |
 | a dead handle reads the default, and a `set` through it changes nothing; a live one is never `0` | `get_dead`, `set_dead`, `raw_ne_zero` |
 | freed stays freed | `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` |
-| a fused or unchecked form is the checked operations | `getA_eq_get`, `setA_eq_set`, `get2_eq`, `modify_eq` |
+| a fused or unchecked form equals the checked operations | `getA_eq_get`, `setA_eq_set`, `get2_eq`, `modify_eq` |
 | a writer that writes the fields is `alloc` | `allocW_eq`, `allocBatchW_eq_allocSeq`, `allocSeq_zero`, `allocSeq_succ` |
 
 Every law depends only on `propext`, `Classical.choice` and `Quot.sound`: Lean's three standard
@@ -590,10 +471,9 @@ allocSeq_succ : u.allocSeq k init (n + 1) i out =
 
 ### The laws of the generated constructors
 
-The laws above are about `alloc`. Client code calls `G.point.new`, which the macro writes. A law
-of `alloc` says something about `new` only once the two are proved equal. So for each constructor
-it generates, `slot_schema` also proves an equation, and a proof rewrites with it and then uses a
-law of `alloc` (`Test/NewEqAlloc.lean`):
+A law of `alloc` reaches a generated constructor through the constructor's equation
+([alloc](#alloc) says why the equation is needed). A proof rewrites with the equation, then uses
+the law (`Test/NewEqAlloc.lean`):
 
 ```lean
 slot_schema G where
@@ -686,9 +566,9 @@ slot_schema Stack where
 This is `Chain` with `next` owning. `slot_schema` makes `Stack.Store` an `OwnMap Stack.Kind`, the
 owning store (`FlatStore/MemPrim/Own.lean`). The `?` says that the field may be empty. `new` takes
 no argument for an own field, so a new object's own fields start empty. The allocations that fill
-an own field as they make an object are `newIntoNext`, `newOwningNext` and `pushNext`
-([the operations](#the-operations)). An own field that always holds a child, `next : cell`, is not
-supported yet, and `slot_schema` says so.
+an own field as they make an object are `newIntoNext`, `newOwningNext`
+([the operations](#the-operations)) and `pushNext` ([a push](#a-push-in-one-pass)). An own field
+that always holds a child, `next : cell`, is not supported yet, and `slot_schema` says so.
 
 **Two rules** make an own field safe to read without a check:
 
@@ -702,7 +582,6 @@ check reads the slot's words as they are: the freed object's, or another object'
 reused. The rules keep an own field from naming such a slot.
 
 ### What the rules cost
-
 
 - **`free` is refused on an object that has an owner.** It takes a proof that nothing owns its
   argument, and so does its law `Stack.cell.free_dead`. An owned object is freed through its
@@ -775,9 +654,9 @@ field's name; the generic ones are on `OwnMap`: `put`, `take`, `allocInto`, `all
 **Each condition is a proof argument with a default.** A parameter written
 `(h : P := by own_tactic)` is an `autoParam`: at each call that leaves `h` out, Lean runs
 [`own_tactic`](#reading-without-a-check-and-own_tactic) to produce it. So the code above writes no
-proof. As with
-`a[i]`, `a[i]?` and `a[i]!`, `putNext?` tests and answers `none`, and `putNext!` tests, panics and
-leaves the store as it was; so do `take` and `free`. The generated allocations are proved only.
+proof. As with `a[i]`, `a[i]?` and `a[i]!`, `putNext?` tests and answers `none`, and `putNext!`
+tests, panics and leaves the store as it was; so do `take` and `free`. The generated allocations
+are proved only.
 
 **On data fields, an owning store is the plain store**: the same accessors and laws, with the
 same names and statements, so such code does not change when a field starts to own. Exceptions:
@@ -830,36 +709,6 @@ Stack.cell.new.eq_alloc : ∀ (s : Stack.Store) (value : UInt32),
       match f with
       | Stack.CellField.value => value
 ```
-
-</details>
-
-<details><summary>An owning allocation is one pass</summary>
-
-`OwnStore.alloc`, the definition the laws are proved about, takes three steps. It allocates, takes
-the table out again to empty the new object's own fields, and writes `0` to its `par` word.
-`OwnStore.allocW`, which is what runs, empties the own fields in the run of writes that writes the
-data fields, and writes no `par` word. `allocW_eq` says the two leave the same store when `OWf`
-holds: the third part of `OWf` says the `par` word is `0` already. `OwnMap.alloc_def` restates
-`alloc` in the three steps for the proofs that want them.
-
-In a generated store the emptying is a straight line of writes as well. `allocW` empties the own
-fields with `clearOwnsAt`, a recursion over the kind's list of own fields. `slot_schema` writes
-those writes out, one per own field at a literal offset, and passes them to `allocCW`: `allocW`
-with the emptying as a second function beside the writer. `ClearsOwns k cl` says the function
-passed is `clearOwnsAt` over `owns k`, as `WritesFields` does for a writer, and the macro proves it
-by `rfl`. `allocIntoCW`, `allocOwningCW` and `pushOwnCW` are the same for `newInto`, `newOwning`
-and `push`.
-
-**None of the `CW` forms has laws of its own about liveness, ownership or what a field holds.**
-Each has a bridge to the form without the second function (`allocCW_ptr`, `allocCW_store` and
-their like). The bridge's left side mentions
-both functions, so it is a `simp` rule, and it is in `own_facts` at high priority. So `own_tactic`
-rewrites a `CW` form back before any law runs, and every law about `allocW`, `allocIntoW`,
-`allocOwningW` and `pushOwnW` applies as it stands. The one other equation about a `CW` form is
-`OwnMap.allocCW_eq_alloc`: `allocCW` with a writer of exactly `init`'s fields is `alloc` of
-`init`. A generated `new.eq_alloc` is proved by it, and it is not in `own_facts`. A store written
-by hand calls `allocW` and keeps `clearOwnsAt`, which is specialized on its list
-(`@[specialize os]`).
 
 </details>
 
@@ -1069,13 +918,44 @@ reads stay on the `Nat` path, through `ownWN`, for one reason. The guard is a br
 before a table is taken out moves where the compiler can reuse that table's cell.
 
 - `childA`, the read a walk makes. With the guard there, the `bump` and `sum` phases of the
-  [ring benchmark](benchmarks.md#the-ring) together executed 92.5·10⁶ instructions more at n = 10⁶.
+  [ring benchmark](benchmarks.md#the-ring) together executed 92.5·10⁶ instructions more at
+  n = 10⁶.
 - The read of the old head at the start of a push. With the guard there, every push allocated a
   table. Without it, a push onto an empty list allocates nothing.
 
 For the same reason, a push writes the old head's `par` word as one `modifyPar`, with the test
 for an empty list inside the function it is handed (`modifyPar_ite_setPar`). It does not write it
 as a test with a store built in each arm.
+
+</details>
+
+<details><summary>An owning allocation is one pass</summary>
+
+`OwnStore.alloc`, the definition the laws are proved about, takes three steps. It allocates, takes
+the table out again to empty the new object's own fields, and writes `0` to its `par` word.
+`OwnStore.allocW`, which is what runs, empties the own fields in the run of writes that writes the
+data fields, and writes no `par` word. `allocW_eq` says the two leave the same store when `OWf`
+holds: the third part of `OWf` says the `par` word is `0` already. `OwnMap.alloc_def` restates
+`alloc` in the three steps for the proofs that want them.
+
+In a generated store the emptying is a straight line of writes as well. `allocW` empties the own
+fields with `clearOwnsAt`, a recursion over the kind's list of own fields. `slot_schema` writes
+those writes out, one per own field at a literal offset, and passes them to `allocCW`: `allocW`
+with the emptying as a second function beside the writer. `ClearsOwns k cl` says the function
+passed is `clearOwnsAt` over `owns k`, as `WritesFields` does for a writer, and the macro proves it
+by `rfl`. `allocIntoCW`, `allocOwningCW` and `pushOwnCW` are the same for `newInto`, `newOwning`
+and `push`.
+
+**None of the `CW` forms has laws of its own about liveness, ownership or what a field holds.**
+Each has a bridge to the form without the second function (`allocCW_ptr`, `allocCW_store` and
+their like). The bridge's left side mentions both functions, so it is a `simp` rule, and it is in
+`own_facts` at high priority. So `own_tactic`
+rewrites a `CW` form back before any law runs, and every law about `allocW`, `allocIntoW`,
+`allocOwningW` and `pushOwnW` applies as it stands. The one other equation about a `CW` form is
+`OwnMap.allocCW_eq_alloc`: `allocCW` with a writer of exactly `init`'s fields is `alloc` of
+`init`. A generated `new.eq_alloc` is proved by it, and it is not in `own_facts`. A store written
+by hand calls `allocW` and keeps `clearOwnsAt`, which is specialized on its list
+(`@[specialize os]`).
 
 </details>
 
@@ -1136,8 +1016,7 @@ practice only a field value gets there.
 - **A retired slot keeps its memory**, and its words are never reused.
 - **Objects are fixed size.** A variable-length part, such as an operand array or a string, needs
   a separate allocation, and the store does not provide one.
-- **An owning store has no `newBatch`** ([how `slot_schema`
-  works](#how-slot_schema-works)).
+- **An owning store has no `newBatch`** ([README](README.md#many-objects-in-one-call)).
 - **Some generated functions have no law of their own**: which argument `push<Field>`,
   `newInto<Field>` and `newOwning<Field>` put in which field, and the walks along a list
   ([the laws of the generated constructors](#the-laws-of-the-generated-constructors)).
@@ -1157,6 +1036,131 @@ guard, with no law changed. An allocation stays on `Nat` because each write a ne
 past the end of its array, where the word path falls back and boxes. `getA` stays because moving
 it measured +5.9% on the whole process (metric not recorded). Commit `e7673d1` traces the cost to
 the allocator and `lean_dec_ref_cold`, which took 3.4 and 12 million more instructions in a ring
-at n = 2·10⁵.
+at n = 2·10⁵. Why `childA` and a push's read of the old head stay is in the last details of
+[reading without a check](#reading-without-a-check-and-own_tactic).
 
 </details>
+
+## How `slot_schema` works
+
+The sections above call `Shapes.circle.radius` and `Shapes.circle.new`, and a schema's eight
+proofs, without saying where they come from. `slot_schema` writes them all from a list of fields:
+the `Schema` instance with its [eight proofs](#what-a-schema-proves) (about 60 lines by hand in
+`Test/Shapes.lean`), the store, and a named function and laws per field.
+
+Lean reads a file in two steps. The **parser** turns the text into a **syntax tree**: which words
+go together, with no types yet. The **elaborator** turns each command's tree into definitions,
+checking types and proofs. `slot_schema` hooks into both (`FlatStore/Schema/Syntax.lean`):
+
+![text parses to a tree; elab_rules builds commands; Lean checks each](img/macro-flow.svg)
+
+- **Three `syntax` rules** teach the parser the new command: a schema is kinds, a kind is fields,
+  a field is `name : type`.
+- **`elab_rules : command`** reads the tree and builds ordinary commands. Each is Lean code with
+  holes, `` `(command| def $name … := …) ``, and `elabCommand` checks it as if you had typed it.
+  The macro writes no compiled code and no proof terms: it writes Lean, and Lean checks it.
+
+### What it builds
+
+For `Shapes`, as `#print` and `#check` show it, written as if inside `namespace Shapes`, with
+`MemMap.` and `Shapes.` left off and each proof as `by …`. A comment `laws, s1` points at the row
+of [the laws figure](#laws) that shows the law at work.
+
+```lean
+-- 1. the kinds and the fields
+inductive Kind | circle | square
+inductive CircleField | radius
+inductive SquareField | side
+
+-- 2. the layout: each field's type and first word
+abbrev Field : Kind → Type
+  | .circle => CircleField
+  | .square => SquareField
+abbrev Ty : {k : Kind} → Field k → Type
+  | .circle, .radius => UInt64
+  | .square, .side   => UInt64
+abbrev index : {k : Kind} → Field k → Nat
+  | .circle, .radius => 0        -- the macro asked Lean: UInt64's codec is 1 word
+  | .square, .side   => 0
+
+instance : Schema Kind where
+  Field := Field
+  Ty := Ty
+  index := index
+  kindIdx   | .circle => 0 | .square => 1
+  cls       | .circle => 0 | .square => 0    -- both 1 word wide: one table
+  slotWidth | .circle => 1 | .square => 1
+  codec {k} f := by cases k <;> cases f <;> exact inferInstance
+  fields    | .circle => [.radius] | .square => [.side]
+  kindIdx_lt := by …     kindIdx_inj := by …    slotWidth_lt := by …   slotWidth_cls := by …
+  index_fit := by …      index_inj := by …      index_disj := by …     mem_fields := by …
+
+-- 3. the store and its handles
+abbrev Store := MemMap Kind
+abbrev CirclePtr := Ptr Kind.circle
+abbrev CirclePtr? := Ptr? Kind.circle
+
+-- 4. per kind (circle shown): an operation of MemMap at a fixed kind and field
+def circle.radius (s : Store) (p : CirclePtr) : UInt64 := get s p .radius
+def circle.setRadius (s : Store) (p : CirclePtr) (v : UInt64) : Store := set s p .radius v
+def circle.alive (s : Store) (p : CirclePtr) : Bool := alive s p
+def circle.free (s : Store) (p : CirclePtr) : Store := free s p
+def circle.new (s : Store) (radius : UInt64) : Alloced CirclePtr Store :=
+  allocW s .circle (fun m base => writeField m (base + 0) .radius radius) (by …)
+-- and get2, modifyRadius, radiusU, setRadiusU, newBatch
+
+-- 5. per kind: MemMap's laws, restated for it
+theorem circle.radius_set_self (s : Store) (p : CirclePtr) (v : UInt64) :    -- laws, s1
+    circle.alive s p = true → circle.radius (circle.setRadius s p v) p = v := by …
+theorem circle.radius_dead (s : Store) (p : CirclePtr) :                     -- laws, s1
+    circle.alive s p = false → circle.radius s p = Schema.dflt CircleField.radius := by …
+theorem circle.free_dead (s : Store) (p : CirclePtr) :                       -- laws, s3
+    circle.alive (circle.free s p) p = false := by …
+theorem circle.alive_set_square_side (s : Store) (p : CirclePtr) (q : SquarePtr) (v : UInt64) :
+    circle.alive (square.setSide s q v) p = circle.alive s p := by …
+theorem circle.alive_alloc_square (s : Store) (p : CirclePtr)
+    (init : (f : SquareField) → Ty f) :
+    circle.alive (alloc s .square init).store p = circle.alive s p := by …
+-- and setRadius_dead, get2_eq, modifyRadius_eq, radiusU_eq, setRadiusU_eq, alive_set_circle_radius,
+-- alive_allocW_square
+
+-- 6. last: the laws of the constructors (the figures under alloc)
+theorem circle.new.eq_alloc (s : Store) (radius : UInt64) :
+    circle.new s radius = alloc s .circle (fun f => match f with | .radius => radius) := by …
+-- and newBatch.eq_allocSeq
+```
+
+Two steps here are more than filling in names:
+
+- **Part 2 needs an answer from Lean.** In the tree, `UInt64` is only a word. How many words a
+  field takes comes from its codec, an instance Lean finds only once the word is elaborated as a
+  type. So the macro elaborates each field type after part 1, and lays out `index`, `cls` and
+  `slotWidth` from the answers.
+- **Part 6 checks part 4's `new`.** A well-typed `new` can still put a value in the wrong field.
+  `new.eq_alloc` is stated from the schema alone, so it catches that ([alloc](#alloc) shows how).
+
+**What runs.** A read is the operation itself, as part 4 shows, so its laws are `MemMap`'s:
+`circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. A constructor is not the operation
+itself: `new` hands `allocW` its writes as a straight line, where `alloc` walks the field list
+through closures. In both, the kind and the field are literals, so the class, the width, the
+index and the codec reduce at compile time. In the figure, `tabs[0]` is the store's table of class 0
+([what a `Store` is](#how-objects-are-laid-out)):
+
+![a read is tabs[0], hdr[1], fld[1]; new writes hdr[2] and fld[2]](img/read-and-new.svg)
+
+<details><summary>What the compiled code is, and which kinds push their fields</summary>
+
+An access compiles to one borrowed array get, a bounds compare, two projections and a load, with
+no match, no dictionary call and no reference counting on the table. The macro emits no
+`@[implemented_by]` and no `unsafeCast`, and a schema written by hand gets the same store.
+
+A kind with two or more one-word data fields hands `allocW` `Mem.writeBatch` instead of the
+straight line alone. It pushes the fields when the slot starts at the end of the array, and runs
+the straight line otherwise ([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)).
+Own fields are in neither line: an owning store empties them with a line of its own.
+
+</details>
+
+The other functions it emits per kind and field (`get2`, `modify<Field>`, the `U` forms,
+`newBatch`, the walks and the laws that carry a liveness proof), and how each is used, are in the
+[README](README.md#one-liveness-test-for-several-accesses).

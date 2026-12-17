@@ -149,7 +149,7 @@ def bumpDstsM (a : Graph.NodePtr) : StateM Graph.Store Unit := do
 
 All three are in `Test/Macro.lean`. They are generated for a `Ptr?` field of the field's own
 kind; a list threaded through an own field (`next : edge?`, below) is walked by the recursion
-shown there, which tests once at the top and not again.
+shown there, which tests once at the top and not again. No law is generated for the walks yet.
 
 ## One liveness test for several accesses
 
@@ -165,7 +165,9 @@ the field's name after a dot:
 let (lbl, first) := Graph.node.get2 s p .label .firstEdge
 ```
 
-On a dead handle it gives each field's default, as the two getters would.
+On a dead handle it gives each field's default, as the two getters would. A kind gets one `get2`,
+not one per pair of fields: the fields are arguments, and at a call site they are constructors, so
+they reduce at compile time as a getter's field does.
 
 **A test you make yourself yields a proof, and the `U` forms take it.** `Graph.node.alive s p`
 is a `Bool`. Written as `if h : Graph.node.alive s p then … else …`, the first branch has `h`, a
@@ -182,10 +184,21 @@ def bumpIfAlive (s : Graph.Store) (p : Graph.NodePtr) : Graph.Store :=
 
 This is the same `U` form the walk above uses, where the walk made the test and handed the proof
 over. A proof is about one store: `h` says `p` is alive in `s`, and after a write the store is
-another value. A second write to the changed store needs a proof about that store, which the
-generated `alive_set` laws give ([`design.md`](design.md)); or use `modifyLabel`, which reads,
-writes and tests once by itself. `Graph.node.setLabelU_eq` says the `U` form writes what the
-checked form writes.
+another value. A second write to the changed store needs a proof about that store; or use
+`modifyLabel`, which reads, writes and tests once by itself. Three generated laws carry a proof
+that `p` is alive from one store to the next:
+
+| law | carries the proof across |
+|---|---|
+| `Graph.node.alive_set_node_label` | a write to a node's `label`; one such law per kind and field |
+| `Graph.node.alive_alloc_edge` | an allocation of an edge by `MemMap.alloc` |
+| `Graph.node.alive_allocW_edge` | an allocation of an edge by `MemMap.allocW`, which `new` calls |
+
+Each generated function here is a `MemMap` operation at a fixed kind and field
+([`design.md`](design.md#operations)): `Graph.edge.get2` is `get2`, `Graph.node.modifyLabel` is
+`modify`, and `Graph.node.labelU` and `Graph.node.setLabelU` are `getA` and `setA`. Their laws are
+`MemMap`'s too: `Graph.edge.get2_eq` is `MemMap.get2_eq`, and `Graph.node.setLabelU_eq` says the
+`U` form writes what the checked form writes.
 
 The checked getters and setters are never wrong to use. In the churn benchmark, written with
 them alone, the store took 8% more time over the whole workload, and 20% more in the
@@ -311,6 +324,9 @@ down own fields therefore takes a `fuel` argument, as `total` above does, or a t
 argument of your own.
 
 ### What the command generates for an own field
+
+An owning schema generates everything above but `newBatch` for its data fields, under the same
+names. An own field adds the functions below.
 
 **An own field starts empty**, and the `?` in `next : cell?` is why: the parent is allocated before
 the child exists, so there is a moment when the field holds nothing. `new` therefore takes the data
