@@ -575,11 +575,20 @@ that always holds a child, `next : cell`, is not supported yet, and `slot_schema
 1. At most one own field holds any one object. That field is the object's **owner**.
 2. An object that has an owner is freed only through its owner.
 
-Together they keep one fact true, `alive_childA`: an own field of a live object is empty or holds
-a live object. So a walk down `next` proves the top object alive once, and each step down gets its
-proof from that law. A checked read through a dead handle is harmless, but a read that skips the
-check reads the slot's words as they are: the freed object's, or another object's once the slot is
-reused. The rules keep an own field from naming such a slot.
+With one condition of `put`, they keep one fact true, `alive_childA`: in a store `s`, an own field
+of an object alive in `s` is empty or holds an object alive in `s`. So a walk down `next` proves
+the top object alive once, and each step down gets its proof from that law. A checked read through
+a dead handle is harmless, but a read that skips the check reads the slot's words as they are: the
+freed object's, or another object's once the slot is reused. The fact keeps an own field from
+naming such a slot.
+
+The rules keep a `free` from killing what a field holds: an owned object has one owner, and is
+freed only through it, which empties that field. They leave a gap where a link is made. Suppose,
+hypothetically, a `putNext` that took a dead child. Free an unowned `b`, then put its stale handle
+in a live `a.next`. Neither rule is broken: `b` had no owner when it was freed, and only `a.next`
+holds it. But `a.next` now names a dead slot. The real `put` asks for a live child (`hc` in
+`OwnMap.put`), so it refuses this sequence. How the store keeps the fact, word by word, is
+[`OWf.own`](#the-invariant-of-an-own-field).
 
 ### What the rules cost
 
@@ -630,21 +639,41 @@ let s3 := Stack.cell.free s1 a.ptr                 -- s3
 
 </details>
 
+### The invariant of an own field
+
+The rules and `alive_childA` are what a caller sees. What the store keeps underneath is `OWf.own`
+(`FlatStore/MemPrim/Own.lean`), one part of the invariant every `OwnMap` carries. For every own
+field of a live object, its word is `0`, or both of these hold:
+
+1. The handle names a live object of the field's target kind.
+2. That object's `par` word is the owner code of this field.
+
+Part 1 is `alive_childA` once the word is not `0`. Part 2 is rule 1. An object has one `par` word,
+so two own fields that hold it have one owner code, and `owner_unique` says two live fields with
+one owner code are the same field. Each operation proves `OWf` again for the store it returns.
+`put` needs `hc`, that the child is alive, for part 1, and `hc0`, that nothing owns the child, for
+part 2: the `par` word it writes would otherwise stop naming the field that held the child before.
+
 ### The operations
 
 The figure above used three of them. These are all the operations that change what an own field
-holds, and each asks for what keeps the two rules true:
+holds, and each asks for what keeps the rules and `OWf.own` true:
 
 | operation | what it does | asks for | because otherwise |
 |---|---|---|---|
-| `putNext s p c` | puts `c` in `p.next` | `p` and `c` alive | there are no words to write |
+| `putNext s p c` | puts `c` in `p.next` | `p` alive | `p.next` is not there to write |
+| | | `c` alive | `p.next` would name a dead slot (`alive_childA`) |
 | | | nothing owns `c` | `c` would have two owners (rule 1) |
-| | | `p.next` empty | the child it held would lose its owner unasked |
+| | | `p.next` empty | `put` would have to detach the child it held |
 | `takeNext s p` | empties `p.next`; hands back what it held (`.nil` if empty) as `.taken` | `p` alive | |
 | `newIntoNext s p v` | makes a cell of value `v` in `p.next` | `p` alive; `p.next` empty | as for `putNext` |
 | `newOwningNext s c v` | makes a cell of value `v` that owns `c` | `c` alive; nothing owns `c` | as for `putNext` |
 | `free s p` | frees `p`; what `p`'s own fields held loses its owner | nothing owns `p` | rule 2 |
 | `s.freeAt p Stack.CellOwn.next` | takes what `p.next` holds, and frees it | `p` alive | |
+
+The empty `p.next` is `put`'s contract, not the invariant's. An operation that swapped the child
+and handed back the old one could keep `OWf.own` true too. `put` only fills; `take` empties, and
+hands back a child with no owner, which `free` accepts.
 
 `newIntoNext` grows a tree down from its root. `newOwningNext` grows a list up from its last cell:
 nothing owns the new cell, so it can be the next call's `c`. The generated names end in the
@@ -776,16 +805,37 @@ let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
   every schema, that the push is `OwnMap.pushRefW`: allocate, `take` the old head, `put` it under
   the new cell, `put` the new cell in `a.next`. So every law of an allocation, a `take` and a
   `put` carries over to a push.
-- **The three steps in their own order are checked by a test, not a proof.** `Test/Macro.lean`
-  builds a ring with a push and with `takeNext`, `newIntoNext` and `putNext`, and compares the two
-  stores field by field.
+- **The three steps above take the old head first, and that order is tested, not proved.** The
+  table below sets the two orders side by side.
 - **Only a field that heads a list gets a push**: the kind it holds has exactly one own field, of
   that same kind, so there is one place for the old head to go. A tree node with own fields `left`
   and `right` has two, and gets no push; there, write the three steps.
 
+Each column is one sequence, read top down; the last two rows say how it is compared with the push:
+
+| | proved: `OwnMap.pushRefW` | tested: the three steps |
+|---|---|---|
+| step 1 | allocate the new object | `take` the old head |
+| step 2 | `take` the old head | allocate the new object into the field (`newInto…`) |
+| step 3 | `put` the old head under the new object | `putNext` the old head under the new object |
+| step 4 | `put` the new object in the field | — |
+| field was empty | `take` hands back nothing; step 3 is skipped | the same |
+| evidence | `OwnMap.pushOwnW_eq`, a proof | `Test/Macro.lean`, by `native_decide` |
+| equal to the push | handle and store, for every input | `ringWords`, for one ring |
+
+`pushOwnW_eq` holds for every schema and every input its hypotheses allow. The test builds one
+ring in `OwnGraph`, of three nodes and six edges, both ways. `ringWords` reads each node's and
+edge's liveness, ownership and fields through the checked getters, so the test says nothing about
+words a caller cannot read, such as the free list.
+
 <details><summary>The push's law, and the laws that follow from it</summary>
 
-`pushNext` is `OwnMap.pushOwnW n o o'`, called through `pushOwnCW`, which equals it. `n` is the
+The generated `Stack.cell.pushNext` (`FlatStore/Schema/Syntax.lean`) calls `OwnMap.pushOwnCW`.
+`OwnMap.pushOwnCW_ptr` and `OwnMap.pushOwnCW_store` say that its handle and its store are those of
+`OwnMap.pushOwnW n o o'`, and `pushOwnW_eq` says that `pushOwnW` is `pushRefW`. Both sides of
+`pushOwnW_eq` take the same writer `wr`, the one the macro builds from the named arguments. So the
+theorem does not check which argument lands in which field; as for `newInto<Field>`, that rests on
+the macro's writer ([the constructors' laws](#the-laws-of-the-generated-constructors)). `n` is the
 object pushed onto. `o` is the own field pushed into, and `o'` is the new object's own field that
 takes the old head. Own fields are values of a type the schema generates. For `Stack`, both are
 `Stack.CellOwn.next`. The push fills the new cell's `next` in the allocation's own run of writes;
@@ -862,6 +912,12 @@ def sumStack (s : Stack.Store) (fuel : Nat) (acc : UInt64) (p : Stack.CellPtr)
 On s4, `sumStack r4.store 3 0 a.ptr` is 21. At the recursive call, `own_tactic` proves the next
 cell alive from `hp`, `h` and `alive_next`. The proof is the last parameter, because Lean fills an
 `autoParam` only when the arguments have run out.
+
+**Each proof is about one store.** In s4, `a` and `c` are alive and `a.next` holds `c`. In
+`s' := s4.freeAt a Stack.CellOwn.next`, `a` is still alive, `a.next` is empty, and `c` is dead. So
+"while `a` is alive, `c` is too" is false across updates. A proof about s4 is used in `s'` only
+after a law of the operation carries it across, or a check makes it again. `sumStack` changes
+nothing, so every proof it uses is about the `s` it reads.
 
 **A write in the loop needs no proof either.** After `setValue s p v`, the next call needs its
 cell alive in the new store. `own_tactic` is a `simp` over `own_facts`. `own_facts` is a named

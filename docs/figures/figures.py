@@ -755,21 +755,22 @@ def why_check():
                     ("   tests  ", {"fill": MUTED}),
                     ("hdr[1] == mkHdr 0 1", {"mono": True, "weight": "bold", "fill": HDR[0]}),
                     ("   passes", {"fill": OK, "weight": "bold"})], 12)
-    f.text(x0, ry + 20, "and passes every time: while a is alive and a.next holds b, b is alive.",
+    f.text(x0, ry + 20, "and passes every time: in a store where a is alive and a.next holds b,",
            12, "start")
-    f.rect(x0 - 8, ry + 32, 500, 26, col=GREY, sw=1.2, rx=4)
-    f.text(x0 + 2, ry + 50, "The test cannot fail: a wasted load and branch, at every cell.", 12,
+    f.text(x0, ry + 36, "b is alive too (alive_childA).", 12, "start")
+    f.rect(x0 - 8, ry + 48, 500, 26, col=GREY, sw=1.2, rx=4)
+    f.text(x0 + 2, ry + 66, "The test cannot fail: a wasted load and branch, at every cell.", 12,
            "start", "bold", fill=MUTED)
-    f.h = ry + 76
+    f.h = ry + 92
     return f.svg("Reading b through a.next: when the header test can fail",
                  "Top, a weak next as in Chain: a.next := b, free b and x := new 3 are all "
                  "allowed, and x reuses slot 1 at generation 2 while a.next still holds b (slot 1, "
                  "generation 1). value s b tests hdr[1] against mkHdr 0 1, the test fails, and "
                  "the read gives the default 0; without the test it would read x's 3. The test "
                  "is needed. Bottom, an own next as in Stack: after putNext a b, free b is "
-                 "refused because par[1] = 161 names a.next. While a is alive and a.next holds "
-                 "b, b is alive, so the same test passes every time: a wasted load and branch at "
-                 "every cell")
+                 "refused because par[1] = 161 names a.next. In a store where a is alive and "
+                 "a.next holds b, b is alive too (alive_childA), so the same test passes every "
+                 "time: a wasted load and branch at every cell")
 
 
 def unchecked_walk():
@@ -844,8 +845,8 @@ def unchecked_walk():
     f.text(406, fy2, "no header word read", 12, "start", "bold", fill=OK)
     f.text(406, fy2 + 17, "the proofs are erased when compiled", 12, "start", fill=MUTED)
     f.line(20, fy2 + 36, 760, fy2 + 36, GREY[0], 1, dash="4,4")
-    f.text(20, fy2 + 56, "Why a proof exists: a.next owns c, so c is freed only through a "
-           "(rule 2); while a is alive, c is too.", 12, "start", fill=MUTED)
+    f.text(20, fy2 + 56, "Why a proof exists: in s4, a is alive and a.next holds c. By "
+           "alive_childA, c is alive in s4 too.", 12, "start", fill=MUTED)
     f.h = fy2 + 72
     return f.svg("A walk down a's list, on s4: a header test per cell, or a proof",
                  "s4 of the push figure: b in slot 1 (value 7, next .nil), a in slot 2 (value 5, "
@@ -854,7 +855,8 @@ def unchecked_walk():
                  "against the handle before reading the field words. Right, "
                  "valueU and nextU take a proof that the cell is alive instead: hp from the "
                  "caller for a, then alive_next for c and for b; they read only fld. The proof "
-                 "exists because a.next owns c, so c is freed only through a")
+                 "exists because, in s4, a is alive and a.next holds c, and by alive_childA c is "
+                 "alive in s4 too")
 
 
 def _chain(f, x, y, objs, tail, written=False, gap=30, h=40):

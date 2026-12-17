@@ -232,16 +232,19 @@ Owning is not advice; the store enforces it, as two rules:
 1. **At most one own field holds any one object.** That field is the object's **owner**.
 2. **An object that has an owner is freed only through its owner.**
 
-Together the two rules keep one fact true: **an own field of a live object is empty or holds a
-live object** (`alive_childA`). Everything below follows: what you may do to an own field is
-whatever keeps the two rules true, and what the store hands you back for free is what the fact
-makes safe.
+The two rules and one condition of `put` keep one fact true: **in a store `s`, an own field of an
+object alive in `s` is empty or holds an object alive in `s`** (`alive_childA`). The rules keep a
+`free` from killing what a field holds. The condition, that `put` links only a live child, keeps a
+field from taking in an object that is already dead. Everything below follows: what you may do to
+an own field is whatever keeps the rules and the fact true, and what the store hands you back for
+free is what the fact makes safe.
 
-### The two rules remove the check on the way down
+### The fact removes the check on the way down
 
-`Stack.cell.nextU` reads the own word of a cell you know is alive, with no liveness check, and
-`Stack.cell.alive_next` — the fact above, at the field `next` — says what came out of it is alive,
-which is the next step's proof. So a walk down a chain checks once at the top and never again:
+Say cell `c` is alive in store `s`. `Stack.cell.nextU s c` reads `c.next` with no liveness check,
+and gives `0` or the handle of a cell alive in `s`. `Stack.cell.alive_next` — the fact above, at
+the field `next` — turns "alive in `s`" and "not `0`" into the proof the next read needs. So a walk
+down a chain checks once at the top and never again:
 
 ```lean
 def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.CellPtr)
@@ -257,11 +260,17 @@ def total (s : Stack.Store) (fuel : Nat) (acc : UInt32) (c : Stack.CellPtr)
 The liveness proof is the **last** parameter, because Lean fills an `autoParam` only once the
 arguments have run out; `fuel` and `acc` therefore come first.
 
+The proof is about one store. `total` reads `s` and changes nothing in it, so each step's proof
+holds where the next read happens. Free the next cell through its owner, by contrast, with
+`s.freeAt c Stack.CellOwn.next`: `c` is still alive, but the cell its `next` held is dead. A proof
+about `s` says nothing about the new store until a law of the operation carries it across, or a
+check makes it again.
+
 ### Rule 2 is why `free` is refused on an owned object
 
 If `free` took a cell that another cell's own field holds, that field would hold a dead object:
-the fact the rules keep would be false, and the unchecked read above would be reading a dead
-object's words. So in an owning store `free` asks for a proof that nothing owns what it frees:
+`alive_childA` would be false, and the unchecked read above would be reading a dead object's
+words. So in an owning store `free` asks for a proof that nothing owns what it frees:
 
 ```lean
 let s := Stack.cell.free b.store b.ptr        -- `b.ptr` is the root: nothing owns it
@@ -271,18 +280,21 @@ A cell that does have an owner is freed **through** the owner: `s.freeAt c Stack
 takes the child out of the field and frees it as one operation, so nothing in between can make
 either half refuse.
 
-### Rule 1 is why `put` asks for four things
+### What `put` asks for, one reason each
 
-`Stack.cell.putNext s p c` fills `p`'s own field with `c`, and the four conditions are the rules
-read back:
+`Stack.cell.putNext s p c` fills `p`'s own field with `c`, and asks for four things:
 
-- **`p` alive, `c` alive.** The fact the rules keep speaks of a live object's field, and a dead
-  object's words are not there to be written.
+- **`p` alive.** The field is in `p`'s words, and a dead object's words are not there to be
+  written.
+- **`c` alive.** This is the condition that keeps the fact true where a link is made; the rules
+  alone would not. Free an unowned `b`, and nothing owns it, so neither rule speaks of it. A `put`
+  that took its stale handle would leave a live `a` whose `next` names a dead slot.
 - **Nothing owns `c`.** Otherwise `c` would have two owners and rule 1 would be false. The only
   other way out would be for `put` to detach `c` from the owner it had — a write to a field the
   call does not name.
 - **`p`'s field is empty.** Otherwise what it held would lose its owner without anyone asking for
-  that, and nothing would be left holding it.
+  that, and nothing would be left holding it. An operation that swapped the child and handed back
+  the old one could keep the fact too; `put` only fills, and `take` is the call that empties.
 
 So ownership **moves** rather than copies. `Stack.cell.takeNext s p` empties the field and hands
 back what was in it, alive and with no owner — which is exactly what `putNext` asks of a child.
@@ -321,10 +333,10 @@ arrive at one node.
 ### Ownership is not a forest
 
 `put` accepts a child that is the owner's own ancestor, so a cycle of owners can be built and
-nothing in the store refuses it (`TODO.md`). The two rules still hold of a cycle — one owner each,
-each freed through its owner — so the unchecked reads stay sound; what a cycle costs is
-termination. A walk down own fields therefore takes a `fuel` argument, as `total` above does, or a
-termination argument of your own.
+nothing in the store refuses it (`TODO.md`). The two rules and the fact still hold of a cycle —
+one owner each, each freed through its owner, every link to a live object — so the unchecked
+reads stay sound; what a cycle costs is termination. A walk down own fields therefore takes a
+`fuel` argument, as `total` above does, or a termination argument of your own.
 
 ### What the command generates for an own field
 
@@ -487,10 +499,17 @@ edge and the store, as `.ptr` and `.store`.
 
 - **Its one condition is that `a` is alive.** The field need not be empty, which is what
   `newIntoFirstEdge` asks: an old head is not an obstacle, it is what goes under the new one.
-- **It equals the three steps.** `OwnMap.pushOwnW_eq` says so for every schema, so what is proved
-  of a `take`, an allocation and a `put` is proved of a push, and `own_tactic` has the laws of a
-  push among its facts: the new object is alive and owned, the field holds it, its own field holds
-  the old head, and every other live object keeps its own fields.
+- **It is proved equal to a reference push that allocates first.** For every schema,
+  `OwnMap.pushOwnW_eq` says a push gives the same new handle and the same store as
+  `OwnMap.pushRefW`: allocate the new edge, `take` the old head, `put` it under the new edge if
+  there was one, `put` the new edge in `a.firstEdge`. So what is proved of an allocation, a `take`
+  and a `put` is proved of a push, and `own_tactic` has the laws of a push among its facts: the
+  new object is alive and owned, the field holds it, its own field holds the old head, and every
+  other live object keeps its own fields.
+- **The three steps above take the old head first, and that order is tested, not proved.**
+  `Test/Macro.lean` builds a ring of three nodes and six edges with `addEdge`'s steps and with the
+  push, and compares what a caller can read of each node and edge: liveness, ownership and fields.
+  The two orders are set side by side in [`design.md`](design.md#a-push-in-one-pass).
 - **It is one pass where the three steps are three.** Each of the three steps takes a table out
   of the store, changes a word and puts the table back, and between them the node's field is
   emptied and then filled and the old head's owner is cleared and then set. The push writes each
@@ -500,8 +519,7 @@ edge and the store, as `.ptr` and `.store`.
 `OwnGraph` gets `OwnGraph.node.pushFirstEdge` and `OwnGraph.edge.pushNext`, and `Stack` above gets
 `Stack.cell.pushNext`, which does what `insertAfter` does. The three steps stay worth knowing:
 they are what the rules are stated over, and what there is to write where a field is not the head
-of a list. `addEdge`, `addEdge1` and a ring built both ways and compared word for word are in
-`Test/Macro.lean`.
+of a list. `addEdge`, `addEdge1` and the ring test are in `Test/Macro.lean`.
 
 ## Extending it: an operation of your own
 
