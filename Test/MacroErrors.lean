@@ -5,6 +5,10 @@ import FlatStore
 
 Every way of writing a schema that the command refuses, with the message it gives. These are
 checked by `#guard_msgs`, so a change to the wording is a change to this file.
+
+A kind with no field at all is refused by the grammar instead (`many1Indent(slotField)`), with a
+parse error that `#guard_msgs` does not see, so it has no case here. A kind whose fields are own
+fields alone is accepted: `Test/OwnOnly.lean`.
 -/
 
 namespace MacroErrors
@@ -54,18 +58,6 @@ fields, or in a table beside the store.
 slot_schema NoCodec where
   node where
     name : String
-
-/-! A kind's slot holds its words, so a kind made of nothing but own fields has nothing to store
-and no size. -/
-
-/--
-error: the kind `node` has no data fields; a kind needs at least one field whose value is
-stored, so that its slot holds a word
--/
-#guard_msgs (whitespace := lax) in
-slot_schema OnlyOwn where
-  node where
-    child : node?
 
 /-! A name written twice is caught before anything is declared, and the message points at the
 second one. -/

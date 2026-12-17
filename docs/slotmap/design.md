@@ -974,7 +974,7 @@ one no user reaches. The last three are forms the macro does not accept.
 | words of one object | `49152` (class 30) | `index_fit` fails |
 | kind numbers | below `2^31` | `kindIdx_lt` fails |
 | a field's type | one with a [codec](#codecs) | rejected: `Nat`, `String` and `Char` have none |
-| data fields of a kind | at least one | rejected |
+| a kind with no field at all | rejected | a parse error, not a message of its own |
 | an own field | may be empty: `next : cell?` | `next : cell` is rejected |
 
 <details><summary>Why each limit is where it is</summary>
@@ -990,10 +990,11 @@ one no user reaches. The last three are forms the macro does not accept.
 - **Words of one object.** `classOf` searches up to class 30, `49152` words wide, and
   `slotWidth_lt` asks for less than `2^16`. A wider kind gets a slot its fields do not fit.
 - **`Char`** has no codec yet: it needs a proof about valid code points.
-- **Data fields of a kind.** `slot_schema` checks for one before it declares the kind
-  (`FlatStore/Schema/Syntax.lean`). Its error says why: "a kind needs at least one field whose
-  value is stored, so that its slot holds a word". A kind of own fields alone is therefore
-  rejected, though its own fields take words of the slot too.
+- **A kind with no field at all.** The grammar asks for at least one field per kind,
+  `many1Indent(slotField)`, so a kind with none is a parse error. One own field is enough: the
+  kind's field type is then an inductive with no constructors, its `new` takes the store alone and
+  states the generic `alloc` with an initializer on that type, and the own field takes word `0` of
+  a one-word slot. `Test/OwnOnly.lean` runs everything generated for such a kind.
 
 </details>
 

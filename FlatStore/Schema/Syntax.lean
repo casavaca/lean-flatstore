@@ -1235,9 +1235,11 @@ elab_rules : command
         match form with
         | .own _ => octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
         | .data _ => fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
-      if fctors.isEmpty then
-        withRef kindId <| throwError "the kind `{kindId.getId}` has no data fields; a kind needs \
-          at least one field whose value is stored, so that its slot holds a word"
+      -- A kind of own fields alone gets a field type with no constructors, and the arms the
+      -- instance and `new` are built from are then empty matches. An own field takes a word of the
+      -- slot as a data field does (`layout`), so such a kind has a slot, a class and a width like
+      -- any other; `Test/OwnOnly.lean` runs everything generated for one. The grammar asks for at
+      -- least one field per kind, so a kind with neither sort of field does not parse.
       elabCommand (← `(command|
         inductive $ftId where $fctors:ctor* deriving DecidableEq, Repr))
       -- The own fields of the kind, when it has any.

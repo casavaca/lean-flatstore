@@ -270,6 +270,7 @@ Test/NewEqAlloc.lean          new.eq_alloc against a hand-written initializer; N
 Test/OwnNewEqAlloc.lean       new.eq_alloc in an owning store; OwnNewClient.lean a client of it
 Test/BatchEqAllocSeq.lean     newBatch.eq_allocSeq against a hand-written initializer
 Test/ClassZeroOne.lean        a schema with a one-word kind and a two-word kind
+Test/OwnOnly.lean             a kind whose fields are own fields alone: everything generated for it
 Bench/Workload.lean           the workloads on the store, on Std.HashMap and on the model
 Bench/MonadRing.lean          the same ring with the store threaded by StateM: lincheck's monad variant
 Bench/Hand.lean               a hand-written baseline: the same workloads on two `Array Nat`s with no checks, no reuse and no proofs
