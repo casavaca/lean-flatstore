@@ -32,8 +32,9 @@ for an object of kind `k`. A handle can outlive its object, so each slot counts 
 *How the table got here: `a`, `b`, `c`, `d` took slots 1 to 4; then `a` was freed and `e` took
 its slot, `d` was freed and `f` took its slot, and `b` was freed.*
 
-A dead handle is not an error: a read gives the field's default `dflt f` (`0`, `false` or `.nil`),
-and `set` and `free` change nothing.
+A dead handle is not an error: a read gives the field's default, and `set` and `free` change
+nothing. The default of a field `f` is `dflt f` (`Schema.dflt` in `FlatStore/Schema/Class.lean`):
+the value the field's [codec](#codecs) reads from all-zero words, so `0`, `false` or `.nil`.
 
 ### What a handle is made of
 
@@ -63,7 +64,9 @@ slot_schema Graph where
 ```
 
 A field of type `Ptr node` holds a handle to a `node`; one of type `Ptr? edge` holds a handle to
-an `edge`, or `.nil`.
+an `edge`, or `.nil`. `Ptr k` and `Ptr? k` are the same structure, one `Nat` field `raw`
+(`FlatStore/Schema/Class.lean`). `.nil` is `raw = 0`, which no live handle has. So a non-nil
+`q : Ptr? k` becomes a `Ptr k` as `⟨q.raw⟩`, with the same number.
 
 ![one table per size class; a table has a header and a field memory](img/store-map.svg)
 
@@ -72,8 +75,8 @@ an `edge`, or `.nil`.
   the widest kind's.
 - **Kinds of one class share its table**: the slots, the slot numbers and the free list.
 - **`hdr` has one header word per slot; `fld` has `slotWidth` words per slot.** The fields are
-  laid out in the order written, own fields after data fields: `index f` of `edge`'s `src`,
-  `dst`, `next` is 0, 1, 2.
+  laid out in the order written: `index f` of `edge`'s `src`, `dst`, `next` is 0, 1, 2. (An
+  [own field](#ownership), met later, goes after all the data fields.)
 
 ### One table, two memories, with real numbers
 
@@ -123,7 +126,7 @@ Here the header and the data are in two memories, and each `Header` is one word:
 |---|---|---|
 | `slots[i].hdr` | one word of `hdr` | `i` |
 | `slots[i].data` | `slotWidth` words of `fld` | `i * slotWidth + index f` |
-| `next_slot`, `free_head` | `next`, `freeHead` | |
+| `next_slot`, `free_head` | `Table.next`, `Table.freeHead` | |
 | one `std::vector` per class | one `Table` per class, in a `Vector Table 32` | class `cls k` |
 
 The `uint32_t`s are where the two differ most. This store's words are `Nat`s, with no bound;
@@ -140,17 +143,29 @@ above, with the proofs that it is sound.
 |---|---|---|
 | `Field k`, `Ty f` | the fields of kind `k`; the type of field `f` | |
 | `codec f` | how the field's value becomes words ([codecs](#codecs)) | |
-| `index f` | the field's first word in the slot | `index_fit`, `index_disj` |
-| `cls k`, `slotWidth k` | the kind's class, a `Fin 32`; the width of its slots | `slotWidth_cls` |
-| `kindIdx k` | a number per kind, written into every header | `kindIdx_inj` |
+| `index f` | the field's first word in the slot | `index_fit`, `index_inj`, `index_disj` |
+| `cls k`, `slotWidth k` | the kind's class, a `Fin 32`; the width of its slots | `slotWidth_cls`, `slotWidth_lt` |
+| `kindIdx k` | a number per kind, written into every header | `kindIdx_inj`, `kindIdx_lt` |
+| `fields k` | every field of kind `k`, as a list, for `alloc` to write | `mem_fields` |
+
+These are the eight proofs a schema carries.
 
 <details><summary>What each proof says</summary>
 
-`index_fit` says a field's words fit in the slot, and `index_disj` that two fields of a kind do
-not overlap. `slotWidth_cls` says kinds of one class have one width. `kindIdx_inj` says distinct
-kinds get distinct numbers. It is needed because kinds of one class share slots: without it, a
-`Ptr k` could be alive on an object of another kind, and its fields would be read with the wrong
-codecs. `slot_schema` numbers the kinds 0, 1, 2, … in the order they are written.
+- `index_fit`: a field's words fit in the slot.
+- `index_inj`: two fields of a kind with one index are one field.
+- `index_disj`: two fields of a kind do not overlap.
+- `slotWidth_cls`: kinds of one class have one width.
+- `slotWidth_lt`: a width is below `2^16`.
+- `kindIdx_inj`: distinct kinds get distinct numbers. It is needed because kinds of one class
+  share slots: without it, a `Ptr k` could be alive on an object of another kind, and its fields
+  would be read with the wrong codecs. `slot_schema` numbers the kinds 0, 1, 2, … in the order
+  they are written.
+- `kindIdx_lt`: a kind number is below `2^31`, so a live header is below `2^51` and is built in
+  a machine word (`hdrAt` in `Store.lean`).
+- `mem_fields`: every field is in `fields k`, so `alloc` writes all of them.
+
+[Limits](#limits) says where `slotWidth_lt` and `kindIdx_lt` stop a schema.
 
 </details>
 
@@ -196,11 +211,13 @@ live bit.
 
 ### The free list, and retired slots
 
-`next` is the first slot never used, `freeHead` the first free slot or 0; the dead headers' links
-are the rest of the list. Freeing and reusing a slot allocates nothing.
+A table keeps two numbers besides its memories (`Table` in `FlatStore/MemPrim/Store.lean`).
+`Table.next` is the first slot never used. It is not the `next` field of the examples' lists, and
+this page always writes it `Table.next`. `freeHead` is the first free slot, or 0. The dead headers'
+links are the rest of the list. Freeing and reusing a slot allocates nothing.
 
 - **`alloc`** takes `freeHead` and moves it to the link (step 2), or with an empty list takes
-  `next` (`claim` in `Store.lean`). The generation goes up by 1; a header never used is 0.
+  `Table.next` (`claim` in `Store.lean`). The generation goes up by 1; a header never used is 0.
 - **`free`** writes a dead header with the same generation, linked to the old head (step 3).
 - **A slot freed at `maxGen` is retired**: link 0, not on the list (step 4). Its handles stay dead
   for good, and its words are never reused.
@@ -253,9 +270,12 @@ setA   : (s : MemMap K) → (p : Ptr k) → (f : Field k) → Ty f → alive s p
 - **`free`** frees the object. **`alive`** is [the alive test](#the-header-word).
 - **`get`** reads the field `f`, and **`set`** writes it, each after the alive test. A dead handle
   reads the default ([what a slot map is](#what-a-slot-map-is)).
-- **`get2`** reads two fields under one test. **`modify`** reads a field and writes it back under
-  one test. **`getA`** and **`setA`** take a proof that the handle is alive and skip the test, as
-  `m[a]` with a proof of `a ∈ m` does for `Std.HashMap`. Each test is one read of `hdr`.
+- **`get2`** and **`modify`** are the **fused forms**. `get2` reads two fields under one test.
+  `modify` reads a field and writes it back under one test.
+- **`getA`** and **`setA`** are the **unchecked forms**. They take a proof that the handle is
+  alive and skip the test, as `m[a]` with a proof of `a ∈ m` does for `Std.HashMap`.
+
+Each test is one read of `hdr`.
 
 A `MemMap K` is a `Store K` together with its invariant `Wf`. Every operation returns a `MemMap`,
 with the proof, so a user threads no invariant through anything.
@@ -266,8 +286,9 @@ with the proof, so a user threads no invariant through anything.
 `setA` is for a read and a write with something else in between: a caller that holds `alive s p`
 from the read spends it on the write. `alive_alloc_kind_ne` and `alive_allocW_kind_ne` carry that
 proof across an allocation of another kind, since two kinds with different kind numbers never
-share a slot. `get2`, `modify`, `setA` and `alive_alloc_kind_ne` together take the ring
-benchmark's header reads from 3.6 to 2.7 million per hundred thousand nodes.
+share a slot. `get2`, `modify`, `setA` and `alive_alloc_kind_ne` together take the
+[ring benchmark](benchmarks.md#the-ring)'s header reads from 3.6 to 2.7 million per hundred
+thousand nodes.
 
 `Wf` says of each table that its free list threads dead slots with none on it twice, that a slot
 never used holds a zero header, that a live slot's generation is at least one, and that slot 0 is
@@ -296,7 +317,7 @@ Lean reads a file in two steps. The **parser** turns the text into a **syntax tr
 go together, with no types yet. The **elaborator** turns each command's tree into definitions,
 checking types and proofs. `slot_schema` hooks into both (`FlatStore/Schema/Syntax.lean`):
 
-![the text parses to a tree; elab_rules builds commands from it; Lean checks each](img/macro-flow.svg)
+![text parses to a tree; elab_rules builds commands; Lean checks each](img/macro-flow.svg)
 
 - **Three `syntax` rules** teach the parser the new command: a schema is kinds, a kind is fields,
   a field is `name : type`.
@@ -368,7 +389,7 @@ theorem circle.alive_alloc_square (s : Store) (p : CirclePtr)
 -- and setRadius_dead, get2_eq, modifyRadius_eq, radiusU_eq, setRadiusU_eq, alive_set_circle_radius,
 -- alive_allocW_square
 
--- 6. last: the laws of the shortcuts (the figure under alloc)
+-- 6. last: the laws of the constructors (the figures under alloc)
 theorem circle.new.eq_alloc (s : Store) (radius : UInt64) :
     circle.new s radius = alloc s .circle (fun f => match f with | .radius => radius) := by …
 -- and newBatch.eq_allocSeq
@@ -380,14 +401,13 @@ Two steps here are more than filling in names:
   field takes comes from its codec, an instance Lean finds only once the word is elaborated as a
   type. So the macro elaborates each field type after part 1, and lays out `index`, `cls` and
   `slotWidth` from the answers.
-- **Part 6 is there because Lean checks proofs, not statements.** `circle.new` writes the fields
-  itself instead of calling `alloc`. A macro that swapped two arguments of one type would still
-  produce well-typed code, so `new.eq_alloc` states what `new` must equal
-  ([alloc](#alloc)).
+- **Part 6 checks part 4's `new`.** A well-typed `new` can still put a value in the wrong field.
+  `new.eq_alloc` is stated from the schema alone, so it catches that ([alloc](#alloc) shows how).
 
 **What runs.** A read is the operation itself, as part 4 shows, so its laws are `MemMap`'s:
-`circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. `new` is the one shortcut: it
-hands `allocW` its writes as a straight line, where `alloc` walks the field list through closures.
+`circle.radius_set_self` is `MemMap.get_set_self` at `.radius`. A constructor is not the operation
+itself: `new` hands `allocW` its writes as a straight line, where `alloc` walks the field list
+through closures.
 In both, the kind and the field are literals, so the class, the width, the index and the codec
 reduce at compile time:
 
@@ -456,7 +476,7 @@ inside a `Prop`, so it is erased at run time.
 `init` matches the writer, and the macro builds the writer and that `init` from one list of
 values. A swap in that list swaps both:
 
-![a swapped list gives a writer and a WritesFields init that agree, so the proof holds](img/constructor-bug.svg)
+![a swapped list gives a writer and an init that agree](img/constructor-bug.svg)
 
 **So `new.eq_alloc` takes the order from the schema.** It names `new`'s parameters after the
 fields, in the order they are written, and puts each in the field of its name:
@@ -487,10 +507,11 @@ All of them, by what they say (the statements are under the table):
 | `free` kills one handle, and keeps the rest | `free_dead` |
 | a dead handle reads the default, and a `set` through it changes nothing; a live one is never `0` | `get_dead`, `set_dead`, `raw_ne_zero` |
 | freed stays freed | `freed_free_self`, `freed_set`, `freed_free`, `freed_alloc`, `not_alive_of_freed` |
-| a shortcut is its checked form | `getA_eq_get`, `setA_eq_set`, `get2_eq`, `modify_eq` |
+| a fused or unchecked form is the checked operations | `getA_eq_get`, `setA_eq_set`, `get2_eq`, `modify_eq` |
 | a writer that writes the fields is `alloc` | `allocW_eq`, `allocBatchW_eq_allocSeq`, `allocSeq_zero`, `allocSeq_succ` |
 
-Every law depends only on `propext`, `Classical.choice` and `Quot.sound`. Ownership adds laws of
+Every law depends only on `propext`, `Classical.choice` and `Quot.sound`: Lean's three standard
+axioms. So no law rests on a `sorry` or on an axiom of this library's own. Ownership adds laws of
 its own.
 
 `Test/Graph.lean` proves a client fact from the laws alone: `addEdge` puts the new edge at the
@@ -498,10 +519,10 @@ head of the list (`firstEdge_addEdge`).
 
 <details><summary>The statements</summary>
 
-With `s : MemMap K`. The `MemMap.` prefix is left out. A location, `loc p f`, is the kind number, the handle and the
-field's index. In `alloc_fresh` and `free_dead`, "every
-other handle" means a handle with another kind number or another raw number. `Freed s p` says
-that `p`'s slot has a later generation than `p`, or is dead at `p`'s generation.
+With `s : MemMap K`. The `MemMap.` prefix is left out. A location, `loc p f`, is the kind number,
+the handle and the field's index. In `alloc_fresh` and `free_dead`, "every other handle" means a
+handle with another kind number or another raw number. `Freed s p` says that `p`'s slot has a
+later generation than `p`, or is dead at `p`'s generation.
 
 | law | statement |
 |---|---|
@@ -598,7 +619,8 @@ The two equations:
 
 `push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation yet. The laws that hold
 whatever the field values are reach them through `WritesFields`; which value lands in which field
-rests on the macro's writer ([alloc](#alloc)).
+rests on the macro's writer ([alloc](#alloc)). The walks along a list
+([README](README.md#walking-a-list)) have no laws yet either.
 
 <details><summary>The two laws of <code>Graph</code>'s edge, how each law is proved, and its
 name</summary>
@@ -679,7 +701,8 @@ proof from that law. A checked read through a dead handle is harmless, but a rea
 check reads the slot's words as they are: the freed object's, or another object's once the slot is
 reused. The rules keep an own field from naming such a slot.
 
-What the rules cost:
+### What the rules cost
+
 
 - **`free` is refused on an object that has an owner.** It takes a proof that nothing owns its
   argument, and so does its law `Stack.cell.free_dead`. An owned object is freed through its
@@ -749,8 +772,10 @@ nothing owns the new cell, so it can be the next call's `c`. The generated names
 field's name; the generic ones are on `OwnMap`: `put`, `take`, `allocInto`, `allocOwning`, `free`,
 `freeAt`.
 
-**Each condition is a proof argument** filled by
-[`own_tactic`](#reading-without-a-check-and-own_tactic); the code above writes none. As with
+**Each condition is a proof argument with a default.** A parameter written
+`(h : P := by own_tactic)` is an `autoParam`: at each call that leaves `h` out, Lean runs
+[`own_tactic`](#reading-without-a-check-and-own_tactic) to produce it. So the code above writes no
+proof. As with
 `a[i]`, `a[i]?` and `a[i]!`, `putNext?` tests and answers `none`, and `putNext!` tests, panics and
 leaves the store as it was; so do `take` and `free`. The generated allocations are proved only.
 
@@ -927,11 +952,13 @@ sort and collapse into the ones `pushOwnW` makes. Three laws of `Mem` do that:
 - `Mem.write_comm`: writes to different addresses commute.
 - `Mem.write_eq_self`: writing what an address already reads changes nothing.
 
-Each is a line, because a memory is a quotient by what it reads. One more step is `allocW_post` in
+Two memories are equal when every address reads the same in both (`Mem.ext`), so each of the
+three is proved by comparing reads, in a few lines. One more step is `allocW_post` in
 `Spec.lean`: a write added to the end of an allocation's run of writes is that write made after
 the allocation.
 
-The laws of a push are all in `own_facts`:
+The laws of a push are all in `own_facts`, the set of laws `own_tactic` rewrites with
+([below](#reading-without-a-check-and-own_tactic)):
 
 - `alive_pushOwnW_self`, `owned_pushOwnW_self`, `child_pushOwnW`, `child_pushOwnW_link`: what a
   push hands back is alive and owned, the field pushed into holds it, and its own field holds
@@ -949,7 +976,7 @@ The laws of a push are all in `own_facts`:
 Every read tests the header first ([Operations](#operations)). Here is when that test can fail,
 and when it cannot:
 
-![weak next: b freed and its slot reused, the test fails and is needed; own next: free b is refused, the test always passes](img/why-check.svg)
+![weak next: the test fails on a reused slot; own next: free b is refused](img/why-check.svg)
 
 So under ownership the test is dead weight, and a proof can stand in for it: prove the first cell
 alive once, and each next cell's proof follows (`alive_childA`).
@@ -962,13 +989,15 @@ So each field has a second read, which takes that proof instead of testing:
 | own | `Stack.cell.next s p` | `Stack.cell.nextU s p hp` (`OwnMap.childA`) |
 
 and `Stack.cell.alive_next` (`OwnMap.alive_childA`) makes the next cell's proof:
-`alive s p → (next s p).raw ≠ 0 → alive s (next s p)`. The same walk both ways, on s4 of the push
+`alive s p → (next s p).raw ≠ 0 → alive s ⟨(next s p).raw⟩`. Here `next s p` is a `Ptr? cell`,
+and `⟨(next s p).raw⟩` is the same number as a `Ptr cell`
+([`Ptr` and `Ptr?`](#how-objects-are-laid-out)). The same walk both ways, on s4 of the push
 figure:
 
-![the checked walk reads hdr before every read; the walk with proofs reads only fld](img/unchecked-walk.svg)
+![the checked walk reads hdr before each read; with proofs, only fld](img/unchecked-walk.svg)
 
-**`own_tactic` writes the proofs.** `hp` is an `autoParam` filled by `own_tactic`, so the walk
-writes none:
+**`own_tactic` writes the proofs.** `hp` is an `autoParam` ([the operations](#the-operations)), so
+the walk writes none:
 
 ```lean
 def sumStack (s : Stack.Store) (fuel : Nat) (acc : UInt64) (p : Stack.CellPtr)
@@ -986,11 +1015,12 @@ cell alive from `hp`, `h` and `alive_next`. The proof is the last parameter, bec
 `autoParam` only when the arguments have run out.
 
 **A write in the loop needs no proof either.** After `setValue s p v`, the next call needs its
-cell alive in the new store. `own_tactic` is a `simp` over `own_facts`: laws such as `alive_set`
+cell alive in the new store. `own_tactic` is a `simp` over `own_facts`. `own_facts` is a named
+simp set: a list of rewrite lemmas, each tagged `@[own_facts]`. It holds laws such as `alive_set`
 (`alive (set s p f v) q = alive s q`), `alive_put` and `alive_pushOwnW`, each of which turns a
-fact about the store an operation returns into one about the store it was given. It applies one
-law per operation, down to a fact the caller holds (`bumpStack` in the details below). It does not
-prove:
+fact about the store an operation returns into one about the store it was given. `own_tactic`
+applies one law per operation, down to a fact the caller holds (`bumpStack` in the details
+below). It does not prove:
 
 - **A fact across a `def` of your own.** Tag the definition `@[own_facts]`, or state its
   guarantees as theorems and tag those; the slot map's
@@ -1038,8 +1068,8 @@ address says the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `wri
 reads stay on the `Nat` path, through `ownWN`, for one reason. The guard is a branch, and a branch
 before a table is taken out moves where the compiler can reuse that table's cell.
 
-- `childA`, the read a walk makes. With the guard there, the benchmark's `bump` and `sum`
-  together executed 92.5·10⁶ instructions more at n = 10⁶.
+- `childA`, the read a walk makes. With the guard there, the `bump` and `sum` phases of the
+  [ring benchmark](benchmarks.md#the-ring) together executed 92.5·10⁶ instructions more at n = 10⁶.
 - The read of the old head at the start of a push. With the guard there, every push allocated a
   table. Without it, a push onto an empty list allocates nothing.
 
@@ -1108,10 +1138,10 @@ practice only a field value gets there.
   a separate allocation, and the store does not provide one.
 - **An owning store has no `newBatch`** ([how `slot_schema`
   works](#how-slot_schema-works)).
-- **`push<Field>`, `newInto<Field>` and `newOwning<Field>` have no equation** that fixes which
-  argument goes to which field ([the laws](#the-laws-of-the-generated-constructors)). The walks
-  along a list have no laws.
-- **Freeing an owner frees nothing else, and ownership is not a forest** ([Ownership](#ownership)).
+- **Some generated functions have no law of their own**: which argument `push<Field>`,
+  `newInto<Field>` and `newOwning<Field>` put in which field, and the walks along a list
+  ([the laws of the generated constructors](#the-laws-of-the-generated-constructors)).
+- **Ownership has costs of its own**: [what the rules cost](#what-the-rules-cost).
 - **An address is a `Nat` in an allocation, in `getA`, in `childA` and in a push's read of the old
   head**: a tagged multiply and add with a small-integer check. The other accesses compute theirs
   in a machine word.
