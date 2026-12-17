@@ -328,9 +328,8 @@ argument of your own.
 An owning schema generates everything above but `newBatch` for its data fields, under the same
 names. An own field adds the functions below.
 
-**An own field starts empty**, and the `?` in `next : cell?` is why: the parent is allocated before
-the child exists, so there is a moment when the field holds nothing. `new` therefore takes the data
-fields only —
+**An own field starts empty**: the `?` in `next : cell?` says the field may hold nothing, and
+`new` takes the data fields only —
 
 ```lean
 #check Stack.cell.new
