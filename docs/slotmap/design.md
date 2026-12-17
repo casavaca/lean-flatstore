@@ -163,7 +163,8 @@ a fixed number of words, `n`, and back. `Codec α n` (`FlatStore/Codec.lean`) is
 ![A UInt32 to one word and back, a Pair to two words and back](../img/codec-trip.svg)
 
 The library has one-word codecs for `UInt8`, `UInt16`, `UInt32`, `UInt64` and `Bool`; a user can
-write others, such as the two-word `Pair` in `Test/Shapes.lean`. `Nat` and `String` have none.
+write others, such as the two-word `Pair` in `Test/Shapes.lean`. `Nat`, `String` and `Char` have
+none.
 
 <details><summary>What a schema actually asks for: <code>FieldCodec</code></summary>
 
@@ -355,7 +356,7 @@ def circle.new (s : Store) (radius : UInt64) : Alloced CirclePtr Store :=
 -- 5. per kind: MemMap's laws, restated for it
 theorem circle.radius_set_self (s : Store) (p : CirclePtr) (v : UInt64) :    -- laws, s1
     circle.alive s p = true → circle.radius (circle.setRadius s p v) p = v := by …
-theorem circle.radius_dead (s : Store) (p : CirclePtr) :                     -- laws, s0
+theorem circle.radius_dead (s : Store) (p : CirclePtr) :                     -- laws, s1
     circle.alive s p = false → circle.radius s p = Schema.dflt CircleField.radius := by …
 theorem circle.free_dead (s : Store) (p : CirclePtr) :                       -- laws, s3
     circle.alive (circle.free s p) p = false := by …
@@ -649,8 +650,9 @@ generates can have it. What `slot_schema` reports when a law cannot be declared 
 ## Ownership
 
 A weak field, such as `Chain`'s `next : Ptr? cell`, holds a handle and nothing more, and every
-read through it is checked. An **own field** says more: the object it holds is freed through the
-object that holds it. It is written as the kind's bare name with a `?` after it:
+read through it is checked. An **own field** says more: the object it holds can be freed only
+through that field, with `freeAt`. Freeing the object that holds the field does not free it. An
+own field is written as the kind's bare name with a `?` after it:
 
 ```lean
 slot_schema Stack where
@@ -660,9 +662,11 @@ slot_schema Stack where
 ```
 
 This is `Chain` with `next` owning. `slot_schema` makes `Stack.Store` an `OwnMap Stack.Kind`, the
-owning store (`FlatStore/MemPrim/Own.lean`). The `?` says that the field may be empty: a parent is
-made before its child, so an own field starts empty, and `new` takes no argument for it. An own
-field that always holds a child, `next : cell`, is not supported yet, and `slot_schema` says so.
+owning store (`FlatStore/MemPrim/Own.lean`). The `?` says that the field may be empty. `new` takes
+no argument for an own field, so a new object's own fields start empty. The allocations that fill
+an own field as they make an object are `newIntoNext`, `newOwningNext` and `pushNext`
+([the operations](#the-operations)). An own field that always holds a child, `next : cell`, is not
+supported yet, and `slot_schema` says so.
 
 **Two rules** make an own field safe to read without a check:
 
@@ -884,7 +888,7 @@ The laws of a push are under [a push in one pass](#a-push-in-one-pass).
 With the operations above, a new cell on top of `a`'s list takes three steps: `takeNext a` hands
 back the old head, `newIntoNext a 9` makes the new cell in `a.next`, and `putNext` puts the old
 head in the new cell's `next`. Between them they write `a.next` twice and the old head's `par`
-word twice. `pushNext` ends in the same store and writes each word once. From s1:
+word twice. `pushNext` does the same in one pass and writes each word once. From s1:
 
 ```lean
 let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
@@ -894,8 +898,13 @@ let r4 := Stack.cell.pushNext s1 a.ptr 9      -- s4, and r4.ptr is c
 
 - **Its one condition is that `a` is alive.** The field need not be empty: an old head goes under
   the new cell.
-- **It ends in the store the three steps end in** (`OwnMap.pushOwnW_eq`, for every schema), so
-  every law of a `take`, an allocation and a `put` carries over to a push.
+- **It is proved equal to an allocation, a `take` and `put`s.** `OwnMap.pushOwnW_eq` says, for
+  every schema, that the push is `OwnMap.pushRefW`: allocate, `take` the old head, `put` it under
+  the new cell, `put` the new cell in `a.next`. So every law of an allocation, a `take` and a
+  `put` carries over to a push.
+- **The three steps in their own order are checked by a test, not a proof.** `Test/Macro.lean`
+  builds a ring with a push and with `takeNext`, `newIntoNext` and `putNext`, and compares the two
+  stores field by field.
 - **Only a field that heads a list gets a push**: the kind it holds has exactly one own field, of
   that same kind, so there is one place for the old head to go. A tree node with own fields `left`
   and `right` has two, and gets no push; there, write the three steps.
@@ -920,8 +929,7 @@ sort and collapse into the ones `pushOwnW` makes. Three laws of `Mem` do that:
 
 Each is a line, because a memory is a quotient by what it reads. One more step is `allocW_post` in
 `Spec.lean`: a write added to the end of an allocation's run of writes is that write made after
-the allocation. `Test/Macro.lean` runs a push and the three steps on a ring, and compares the two
-stores field by field.
+the allocation.
 
 The laws of a push are all in `own_facts`:
 
@@ -1059,7 +1067,7 @@ one no user reaches. The last three are forms the macro does not accept.
 | data fields of a kind | at least one | rejected |
 | an own field | may be empty: `next : cell?` | `next : cell` is rejected |
 
-<details><summary>Why each size limit is where it is</summary>
+<details><summary>Why each limit is where it is</summary>
 
 - **Fields of one kind.** `slot_schema` proves `index_inj`, `index_disj` and `oindex_inj` by
   `cases f <;> cases g`. That is `n²` goals for `n` fields. Measured with one kind of `n` `UInt32`
@@ -1072,6 +1080,10 @@ one no user reaches. The last three are forms the macro does not accept.
 - **Words of one object.** `classOf` searches up to class 30, `49152` words wide, and
   `slotWidth_lt` asks for less than `2^16`. A wider kind gets a slot its fields do not fit.
 - **`Char`** has no codec yet: it needs a proof about valid code points.
+- **Data fields of a kind.** `slot_schema` checks for one before it declares the kind
+  (`FlatStore/Schema/Syntax.lean`). Its error says why: "a kind needs at least one field whose
+  value is stored, so that its slot holds a word". A kind of own fields alone is therefore
+  rejected, though its own fields take words of the slot too.
 
 </details>
 
@@ -1100,8 +1112,9 @@ practice only a field value gets there.
   argument goes to which field ([the laws](#the-laws-of-the-generated-constructors)). The walks
   along a list have no laws.
 - **Freeing an owner frees nothing else, and ownership is not a forest** ([Ownership](#ownership)).
-- **An address is a `Nat` in an allocation and in `getA`**, a tagged multiply and add with a
-  small-integer check. The other accesses compute theirs in a machine word.
+- **An address is a `Nat` in an allocation, in `getA`, in `childA` and in a push's read of the old
+  head**: a tagged multiply and add with a small-integer check. The other accesses compute theirs
+  in a machine word.
 
 <details><summary>What the bignum path and a <code>Nat</code> address cost</summary>
 
