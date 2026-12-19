@@ -1926,6 +1926,153 @@ theorem owf_free' {u : OwnStore K} (hw : OWf u) {k : K} (p : Ptr k) (h : u.owned
     OWf (u.free p) :=
   owf_free hw p (parW_eq_zero u p h)
 
+/-! ### The heap
+
+The heap is in the slot map `s`, and the back-pointer memories do not touch it. Its operations
+leave every class's table and every back-pointer memory alone, so they keep the invariant, and the
+owning operations below are built from writes to one class's table and to one back-pointer memory,
+neither of which is the heap's entry.
+-/
+
+/-- The heap with `v` at address `a`. -/
+@[inline] def heapWrite (u : OwnStore K) (a v : Nat) : OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ => ⟨s.heapWrite a v, pars⟩
+
+/-- A block of `n` words; see `Store.malloc`. -/
+@[inline] def malloc (u : OwnStore K) (n : Nat) : Nat × OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.malloc n with
+    | (a, s') => (a, ⟨s', pars⟩)
+
+/-- A block that holds `ws`; see `Store.mallocWrite`. -/
+@[inline] def mallocWrite (u : OwnStore K) (ws : Array Nat) : Nat × OwnStore K :=
+  match u with
+  | ⟨s, pars⟩ =>
+    match s.mallocWrite ws with
+    | (a, s') => (a, ⟨s', pars⟩)
+
+/-- Everything the invariant reads is the tables of the classes and the back-pointer memories. -/
+theorem owf_of_tabs {u u' : OwnStore K} (hs : ∀ c, u'.s.tab c = u.s.tab c)
+    (hp : u'.pars = u.pars) (h : OWf u) : OWf u' := by
+  have hal : ∀ {k : K} (x : Ptr k), u'.s.alive x = u.s.alive x := fun x => alive_of_tabs hs x
+  have how : ∀ {k : K} (x : Ptr k) (o : Own k), u'.ownW x o = u.ownW x o := by
+    intro k x o; simp only [ownW, hs]
+  have hpw : ∀ {k : K} (x : Ptr k), u'.parW x = u.parW x := by
+    intro k x; simp only [parW, par, hp]
+  refine ⟨⟨fun c => by rw [hs]; exact h.store.tabs c⟩, ?_, ?_⟩
+  · intro k x o hx
+    rw [hal] at hx
+    rw [how, hal, hpw]
+    exact h.own x o hx
+  · intro c s' hd
+    rw [hs] at hd
+    have := h.dead c s' hd
+    simpa only [par, hp] using this
+
+theorem owf_heapWrite {u : OwnStore K} (h : OWf u) (a v : Nat) : OWf (u.heapWrite a v) :=
+  owf_of_tabs (u := u) (fun c => tab_heapWrite u.s a v c) rfl h
+
+theorem owf_malloc {u : OwnStore K} (h : OWf u) (n : Nat) : OWf (u.malloc n).2 :=
+  owf_of_tabs (u := u) (fun c => tab_malloc u.s n c) rfl h
+
+theorem owf_mallocWrite {u : OwnStore K} (h : OWf u) (ws : Array Nat) : OWf (u.mallocWrite ws).2 :=
+  owf_of_tabs (u := u) (fun c => tab_mallocWrite u.s ws c) rfl h
+
+theorem malloc_fst (u : OwnStore K) (n : Nat) : (u.malloc n).1 = u.s.heapTop := by
+  cases u; exact MemPrim.malloc_fst _ n
+
+theorem mallocWrite_fst (u : OwnStore K) (ws : Array Nat) : (u.mallocWrite ws).1 = u.s.heapTop := by
+  cases u; exact MemPrim.mallocWrite_fst _ ws
+
+theorem heapTab_malloc (u : OwnStore K) (n : Nat) :
+    (u.malloc n).2.s = (u.s.malloc n).2 := by
+  cases u; rfl
+
+theorem heapTab_mallocWrite (u : OwnStore K) (ws : Array Nat) :
+    (u.mallocWrite ws).2.s = (u.s.mallocWrite ws).2 := by
+  cases u; rfl
+
+/-! The owning operations leave the heap's table alone. -/
+
+theorem heapTab_setOwnW (u : OwnStore K) {k : K} (x : Ptr k) (o : Own k) (v : Nat) :
+    (u.setOwnW x o v).s.heapTab = u.s.heapTab := by
+  cases u; exact heapTab_modifyTab _ _ _
+
+theorem heapTab_clearOwns (u : OwnStore K) {k : K} (x : Ptr k) :
+    (u.clearOwns x).s.heapTab = u.s.heapTab := by
+  cases u; exact heapTab_modifyTab _ _ _
+
+theorem heapTab_setPar (u : OwnStore K) (k' : K) (w v : Nat) :
+    (u.setPar k' w v).s.heapTab = u.s.heapTab := by
+  cases u; rfl
+
+theorem heapTab_allocW (u : OwnStore K) (k : K) (wr : Mem → Nat → Mem) :
+    (u.allocW k wr).2.s.heapTab = u.s.heapTab := by
+  obtain ⟨s, pars⟩ := u
+  have h := MemPrim.heapTab_allocW s k (fun m base => clearOwnsAt (wr m base) base (owns k))
+  show (match s.allocW k (fun m base => clearOwnsAt (wr m base) base (owns k)) with
+    | (p, s') => (p, (⟨s', pars⟩ : OwnStore K))).2.s.heapTab = _
+  revert h
+  cases s.allocW k (fun m base => clearOwnsAt (wr m base) base (owns k))
+  intro h; exact h
+
+theorem heapTab_alloc (u : OwnStore K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).2.s.heapTab = u.s.heapTab := by
+  cases u with
+  | mk s pars =>
+    show ((OwnStore.clearOwns ⟨(s.alloc k init).2, pars⟩ (s.alloc k init).1).setPar k _ 0).s.heapTab
+      = _
+    rw [heapTab_setPar, heapTab_clearOwns]
+    exact MemPrim.heapTab_alloc _ k init
+
+theorem heapTab_put (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o)) :
+    (u.put n o c).s.heapTab = u.s.heapTab := by
+  rw [put, heapTab_setPar, heapTab_setOwnW]
+
+theorem heapTab_take (u : OwnStore K) {k : K} (n : Ptr k) (o : Own k) :
+    (u.take n o).2.s.heapTab = u.s.heapTab := by
+  unfold take
+  dsimp only
+  split
+  · rfl
+  · rw [heapTab_setPar, heapTab_setOwnW]
+
+theorem heapTab_freeSlot (u : OwnStore K) {k : K} (p : Ptr k) :
+    (u.freeSlot p).s.heapTab = u.s.heapTab := by
+  cases u; exact MemPrim.heapTab_free _ p
+
+theorem heapTab_clearPars (u : OwnStore K) {k : K} (x : Ptr k) :
+    ∀ (os : List (Own k)), (clearPars u x os).s.heapTab = u.s.heapTab
+  | [] => rfl
+  | o :: os => by
+    simp only [clearPars]
+    rw [heapTab_clearPars]
+    split
+    · rfl
+    · exact heapTab_setPar _ _ _ _
+
+theorem heapTab_free (u : OwnStore K) {k : K} (p : Ptr k) :
+    (u.free p).s.heapTab = u.s.heapTab := by
+  unfold free
+  split
+  · rw [heapTab_freeSlot, heapTab_clearPars]
+  · rfl
+
+theorem heapTab_set (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (u.set p f v).s.heapTab = u.s.heapTab := by
+  cases u; exact MemPrim.heapTab_set _ p f v
+
+theorem heapTab_setA (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : (u.setA p f v h).s.heapTab = u.s.heapTab := by
+  cases u; exact MemPrim.heapTab_setA _ p f v h
+
+theorem heapTab_modify (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
+    (u.modify p f g).s.heapTab = u.s.heapTab := by
+  cases u; exact MemPrim.heapTab_modify _ p f g
+
+
 end OwnStore
 
 open OwnStore
@@ -3666,6 +3813,235 @@ theorem allocCW_eq_alloc (u : OwnMap K) (k : K) (wr cl : Mem → Nat → Mem)
     (hw : WritesFields (target o) wr) (hc : ClearsOwns (target o) cl) (hn) :
     (u.pushOwnCW n o o' htgt wr cl hw hc hn).store = (u.pushOwnW n o o' htgt wr hw hn).store :=
   mk_eq _ _ (congrArg Prod.snd (OwnStore.pushOwnCW_eq u.store n o o' wr cl hc))
+
+
+/-! ### The heap, in the owning slot map
+
+As in `MemMap`: `malloc` and `mallocWrite` give a block's address in `.ptr`, and the owning
+operations leave the heap alone, as the heap's operations leave every slot-map read alone. The
+`?` and `!` forms are the proved forms when their conditions hold, so the laws of the proved forms
+are theirs. -/
+
+/-- The first heap address no `malloc` has handed out; `1` to begin with. -/
+@[inline] def heapTop (u : OwnMap K) : Nat := u.store.s.heapTop
+
+/-- The heap word at address `a`; `0` where nothing was written. -/
+@[inline] def heapRead (u : OwnMap K) (a : Nat) : Nat := u.store.s.heapRead a
+
+/-- The heap with `v` at address `a`. -/
+@[inline] def heapWrite (u : OwnMap K) (a v : Nat) : OwnMap K :=
+  match u with
+  | ⟨st, h⟩ => ⟨st.heapWrite a v, OwnStore.owf_heapWrite h a v⟩
+
+/-- A block of `n` words: `.ptr` is its address, the old top. It writes nothing. -/
+@[inline] def malloc (u : OwnMap K) (n : Nat) : Alloced Nat (OwnMap K) :=
+  match u with
+  | ⟨st, h⟩ =>
+    let r := st.malloc n
+    ⟨r.1, ⟨r.2, OwnStore.owf_malloc h n⟩⟩
+
+/-- A block that holds `ws`, allocated and written in one pass; `.ptr` is its address. -/
+@[inline] def mallocWrite (u : OwnMap K) (ws : Array Nat) : Alloced Nat (OwnMap K) :=
+  match u with
+  | ⟨st, h⟩ =>
+    let r := st.mallocWrite ws
+    ⟨r.1, ⟨r.2, OwnStore.owf_mallocWrite h ws⟩⟩
+
+theorem malloc_ptr (u : OwnMap K) (n : Nat) : (u.malloc n).ptr = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact OwnStore.malloc_fst st n
+
+theorem heapTop_malloc (u : OwnMap K) (n : Nat) : (u.malloc n).store.heapTop = u.heapTop + n := by
+  obtain ⟨st, h⟩ := u
+  exact (congrArg Store.heapTop (OwnStore.heapTab_malloc st n)).trans (MemPrim.heapTop_malloc _ n)
+
+theorem heapRead_malloc (u : OwnMap K) (n a : Nat) :
+    (u.malloc n).store.heapRead a = u.heapRead a := by
+  obtain ⟨st, h⟩ := u
+  exact (congrArg (fun s : Store K => s.heapRead a) (OwnStore.heapTab_malloc st n)).trans
+    (MemPrim.heapRead_malloc _ n a)
+
+theorem mallocWrite_ptr (u : OwnMap K) (ws : Array Nat) : (u.mallocWrite ws).ptr = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact OwnStore.mallocWrite_fst st ws
+
+theorem heapTop_mallocWrite (u : OwnMap K) (ws : Array Nat) :
+    (u.mallocWrite ws).store.heapTop = u.heapTop + ws.size := by
+  obtain ⟨st, h⟩ := u
+  exact (congrArg Store.heapTop (OwnStore.heapTab_mallocWrite st ws)).trans
+    (MemPrim.heapTop_mallocWrite _ ws)
+
+theorem heapRead_mallocWrite (u : OwnMap K) (ws : Array Nat) (j : Nat) :
+    (u.mallocWrite ws).store.heapRead j =
+      if u.heapTop ≤ j ∧ j < u.heapTop + ws.size then ws.getD (j - u.heapTop) 0
+      else u.heapRead j := by
+  obtain ⟨st, h⟩ := u
+  exact (congrArg (fun s : Store K => s.heapRead j) (OwnStore.heapTab_mallocWrite st ws)).trans
+    (MemPrim.heapRead_mallocWrite _ ws j)
+
+theorem heapRead_mallocWrite_block (u : OwnMap K) (ws : Array Nat) {i : Nat} (h : i < ws.size) :
+    (u.mallocWrite ws).store.heapRead (u.heapTop + i) = ws[i] := by
+  rw [heapRead_mallocWrite, ite_eq_left ⟨by omega, by omega⟩, Nat.add_sub_cancel_left,
+    Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h]
+  rfl
+
+theorem heapRead_mallocWrite_of_lt (u : OwnMap K) (ws : Array Nat) {j : Nat} (h : j < u.heapTop) :
+    (u.mallocWrite ws).store.heapRead j = u.heapRead j := by
+  rw [heapRead_mallocWrite, ite_eq_right (by omega)]
+
+theorem heapTop_heapWrite (u : OwnMap K) (a v : Nat) : (u.heapWrite a v).heapTop = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact MemPrim.heapTop_heapWrite _ a v
+
+theorem heapRead_heapWrite (u : OwnMap K) (a v j : Nat) :
+    (u.heapWrite a v).heapRead j = if j = a then v else u.heapRead j := by
+  obtain ⟨st, h⟩ := u
+  exact MemPrim.heapRead_heapWrite _ a v j
+
+theorem heapRead_heapWrite_self (u : OwnMap K) (a v : Nat) : (u.heapWrite a v).heapRead a = v := by
+  obtain ⟨st, h⟩ := u
+  exact MemPrim.heapRead_heapWrite_self _ a v
+
+theorem heapRead_heapWrite_of_ne (u : OwnMap K) {a j : Nat} (v : Nat) (h : j ≠ a) :
+    (u.heapWrite a v).heapRead j = u.heapRead j := by
+  obtain ⟨st, h'⟩ := u
+  exact MemPrim.heapRead_heapWrite_of_ne _ v h
+
+/-- A block is disjoint from every block before it: a block taken from any later map starts at
+or after where this one ends. -/
+theorem malloc_disjoint (u u' : OwnMap K) (n m : Nat)
+    (h : (u.malloc n).store.heapTop ≤ u'.heapTop) : (u.malloc n).ptr + n ≤ (u'.malloc m).ptr := by
+  rw [malloc_ptr, malloc_ptr, heapTop_malloc] at *
+  omega
+
+theorem mallocWrite_disjoint (u u' : OwnMap K) (ws vs : Array Nat)
+    (h : (u.mallocWrite ws).store.heapTop ≤ u'.heapTop) :
+    (u.mallocWrite ws).ptr + ws.size ≤ (u'.mallocWrite vs).ptr := by
+  rw [mallocWrite_ptr, mallocWrite_ptr, heapTop_mallocWrite] at *
+  omega
+
+/-- The heap's operations leave every slot-map read alone. -/
+theorem alive_heapWrite (u : OwnMap K) (a v : Nat) {k : K} (p : Ptr k) :
+    (u.heapWrite a v).alive p = u.alive p :=
+  alive_of_tabs (st := u.store.s) (tab_heapWrite u.store.s a v) p
+
+theorem get_heapWrite (u : OwnMap K) (a v : Nat) {k : K} (p : Ptr k) (f : Field k) :
+    (u.heapWrite a v).get p f = u.get p f :=
+  get_of_tabs (tab_heapWrite u.store.s a v) p f
+
+theorem child_heapWrite (u : OwnMap K) (a v : Nat) {k : K} (x : Ptr k) (o : Own k) :
+    (u.heapWrite a v).child x o = u.child x o := by
+  obtain ⟨st, h⟩ := u
+  show OwnStore.child ⟨st.s.heapWrite a v, st.pars⟩ x o = OwnStore.child st x o
+  simp only [OwnStore.child, OwnStore.ownW, alive_of_tabs (tab_heapWrite st.s a v) x,
+    tab_heapWrite]
+
+theorem owned_heapWrite (u : OwnMap K) (a v : Nat) {k : K} (p : Ptr k) :
+    (u.heapWrite a v).owned p = u.owned p := rfl
+
+theorem alive_malloc (u : OwnMap K) (n : Nat) {k : K} (p : Ptr k) :
+    (u.malloc n).store.alive p = u.alive p := by
+  obtain ⟨st, h⟩ := u
+  exact alive_of_tabs (st := st.s) (st' := (st.s.malloc n).2) (fun c => tab_malloc st.s n c) p
+
+theorem get_malloc (u : OwnMap K) (n : Nat) {k : K} (p : Ptr k) (f : Field k) :
+    (u.malloc n).store.get p f = u.get p f := by
+  obtain ⟨st, h⟩ := u
+  exact get_of_tabs (st := st.s) (st' := (st.s.malloc n).2) (fun c => tab_malloc st.s n c) p f
+
+theorem alive_mallocWrite (u : OwnMap K) (ws : Array Nat) {k : K} (p : Ptr k) :
+    (u.mallocWrite ws).store.alive p = u.alive p := by
+  obtain ⟨st, h⟩ := u
+  exact alive_of_tabs (st := st.s) (st' := (st.s.mallocWrite ws).2) (fun c => tab_mallocWrite st.s ws c) p
+
+theorem get_mallocWrite (u : OwnMap K) (ws : Array Nat) {k : K} (p : Ptr k) (f : Field k) :
+    (u.mallocWrite ws).store.get p f = u.get p f := by
+  obtain ⟨st, h⟩ := u
+  exact get_of_tabs (st := st.s) (st' := (st.s.mallocWrite ws).2) (fun c => tab_mallocWrite st.s ws c) p f
+
+/-- The owning operations leave the heap alone: the top and every word. Each is one lemma about the
+heap's table, `heapTop` and `heapRead` its two projections. -/
+theorem heapTop_set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
+    (u.set p f v).heapTop = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_set st p f v)
+
+theorem heapRead_set (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) (a : Nat) :
+    (u.set p f v).heapRead a = u.heapRead a := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_set st p f v)
+
+theorem heapTop_setA (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) : (u.setA p f v h).heapTop = u.heapTop := by
+  obtain ⟨st, hw⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_setA st p f v h)
+
+theorem heapRead_setA (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
+    (h : u.alive p) (a : Nat) : (u.setA p f v h).heapRead a = u.heapRead a := by
+  obtain ⟨st, hw⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_setA st p f v h)
+
+theorem heapTop_modify (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
+    (u.modify p f g).heapTop = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_modify st p f g)
+
+theorem heapRead_modify (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f)
+    (a : Nat) : (u.modify p f g).heapRead a = u.heapRead a := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_modify st p f g)
+
+theorem heapTop_alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) :
+    (u.alloc k init).store.heapTop = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_allocW st k (fun m base => initFields (K := K) m base init (fields k)))
+
+theorem heapRead_alloc (u : OwnMap K) (k : K) (init : (f : Field k) → Ty f) (a : Nat) :
+    (u.alloc k init).store.heapRead a = u.heapRead a := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_allocW st k (fun m base => initFields (K := K) m base init (fields k)))
+
+theorem heapTop_allocW (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr) :
+    (u.allocW k wr h).store.heapTop = u.heapTop := by
+  obtain ⟨st, hw⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_allocW st k wr)
+
+theorem heapRead_allocW (u : OwnMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr)
+    (a : Nat) : (u.allocW k wr h).store.heapRead a = u.heapRead a := by
+  obtain ⟨st, hw⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_allocW st k wr)
+
+theorem heapTop_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (hn : u.alive n) (hc : u.alive c) (hc0 : u.owned c = false) (he : u.child n o = Ptr?.nil) :
+    (u.put n o c hn hc hc0 he).heapTop = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_put st n o c)
+
+theorem heapRead_put (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (c : Ptr (target o))
+    (hn : u.alive n) (hc : u.alive c) (hc0 : u.owned c = false) (he : u.child n o = Ptr?.nil)
+    (a : Nat) : (u.put n o c hn hc hc0 he).heapRead a = u.heapRead a := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_put st n o c)
+
+theorem heapTop_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) :
+    (u.take n o hn).store.heapTop = u.heapTop := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_take st n o)
+
+theorem heapRead_take (u : OwnMap K) {k : K} (n : Ptr k) (o : Own k) (hn : u.alive n) (a : Nat) :
+    (u.take n o hn).store.heapRead a = u.heapRead a := by
+  obtain ⟨st, h⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_take st n o)
+
+theorem heapTop_free (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = false) :
+    (u.free p h).heapTop = u.heapTop := by
+  obtain ⟨st, hw⟩ := u
+  exact congrArg Table.next (OwnStore.heapTab_free st p)
+
+theorem heapRead_free (u : OwnMap K) {k : K} (p : Ptr k) (h : u.owned p = false) (a : Nat) :
+    (u.free p h).heapRead a = u.heapRead a := by
+  obtain ⟨st, hw⟩ := u
+  exact congrArg (fun t => t.fld.read a) (OwnStore.heapTab_free st p)
 
 end OwnMap
 

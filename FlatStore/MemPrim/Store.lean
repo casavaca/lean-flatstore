@@ -56,13 +56,23 @@ def Table.withCapacity (objs w : Nat) : Table :=
     Table.withCapacity objs w = Table.empty := by
   simp [Table.withCapacity, Table.empty]
 
-/-- A slot map: one table per size class. The number of tables is in the type, so reading a class's
-table is an array read with no bounds check and no panic branch. -/
-structure Store (K : Type) [Schema K] where
-  tabs : Vector Table numCls
+/-- A class number is below `numCls + 1`: the index of a class's table in `Store.tabs`, which has
+one more entry than there are classes. -/
+theorem ixLt (c : Fin numCls) : c.val < numCls + 1 := Nat.lt_succ_of_lt c.isLt
 
-/-- A slot map with no objects. -/
-def Store.empty : Store K := ⟨Vector.replicate numCls Table.empty⟩
+/-- A slot map: one table per size class, and after them one entry that is the **heap** (see
+`Store.heapIx`). The number of entries is in the type, so reading a class's table is an array read
+with no bounds check and no panic branch.
+
+The heap is an entry of this vector, and not a field of the structure, because a structure with
+one field is erased by the compiler: `Store` is then a bare `Array Table` and an operation builds
+no store object. A second field was measured at +7.7% instructions on `gen`. -/
+structure Store (K : Type) [Schema K] where
+  tabs : Vector Table (numCls + 1)
+
+/-- A slot map with no objects. The heap entry is `Table.empty` too: its `fld` is the heap's
+memory, empty, and its `next` is the heap's top, `1`. -/
+def Store.empty : Store K := ⟨Vector.replicate (numCls + 1) Table.empty⟩
 
 instance : Inhabited (Store K) := ⟨Store.empty⟩
 
@@ -73,7 +83,7 @@ It is a *replacement* and not an enlargement: a capacity can only be asked for w
 born, so there is nothing this can do for a table that already holds objects. What it is for is
 `Store.withCapacity` below, which starts from `Store.empty`. -/
 def Store.reserve (st : Store K) (k : K) (n : Nat) : Store K :=
-  ⟨st.tabs.set (cls k).val (Table.withCapacity n (slotWidth k)) (cls k).isLt⟩
+  ⟨st.tabs.set (cls k).val (Table.withCapacity n (slotWidth k)) (ixLt (cls k))⟩
 
 @[simp] theorem Store.reserve_empty (k : K) (n : Nat) :
     (Store.empty : Store K).reserve k n = Store.empty := by
@@ -102,7 +112,7 @@ def Store.withCapacity (caps : List (K × Nat)) : Store K :=
   | nil => rfl
   | cons kn caps ih => rw [List.foldl_cons, Store.reserve_empty]; exact ih
 
-@[inline] def Store.tab (st : Store K) (c : Fin numCls) : Table := st.tabs[c.val]
+@[inline] def Store.tab (st : Store K) (c : Fin numCls) : Table := st.tabs[c.val]'(ixLt c)
 
 /-- The vector with `Table.empty` where the table of class `c` was.
 
@@ -141,12 +151,12 @@ parameter goes with it.
 comparison of two copies of a whole table field, and anything that tries to evaluate the condition
 — a `decide`, an `rfl` — evaluates the operations the table was built by instead of stopping.
 `clearTab_eq` is the equation, and nothing below needs any more than that. -/
-@[noinline] def clearTab (tabs : Vector Table numCls) (c : Fin numCls) (t : @& Table) :
-    Vector Table numCls :=
-  if t.next == t.next then tabs.set c.val Table.empty c.isLt else tabs
+@[noinline] def clearTab (tabs : Vector Table (numCls + 1)) (i : Nat) (h : i < numCls + 1)
+    (t : @& Table) : Vector Table (numCls + 1) :=
+  if t.next == t.next then tabs.set i Table.empty h else tabs
 
-theorem clearTab_eq (tabs : Vector Table numCls) (c : Fin numCls) (t : Table) :
-    clearTab tabs c t = tabs.set c.val Table.empty c.isLt := by
+theorem clearTab_eq (tabs : Vector Table (numCls + 1)) (i : Nat) (h : i < numCls + 1) (t : Table) :
+    clearTab tabs i h t = tabs.set i Table.empty h := by
   simp [clearTab]
 
 attribute [irreducible] clearTab
@@ -160,9 +170,9 @@ see `clearTab`. -/
 @[inline] def Store.modifyTab (st : Store K) (c : Fin numCls) (f : Table → Table) : Store K :=
   match st with
   | ⟨tabs⟩ =>
-    let t := tabs[c.val]
-    let tabs := clearTab tabs c t
-    ⟨tabs.set c.val (f t) c.isLt⟩
+    let t := tabs[c.val]'(ixLt c)
+    let tabs := clearTab tabs c.val (ixLt c) t
+    ⟨tabs.set c.val (f t) (ixLt c)⟩
 
 /-! ## Reading -/
 
@@ -788,12 +798,12 @@ theorem writesFields_of {K : Type} [Schema K] (k : K) (wr : Mem → Nat → Mem)
   match st with
   | ⟨tabs⟩ =>
     -- The table is taken out of the vector before it is written, so nothing is shared.
-    let t := tabs[(cls k).val]
-    let tabs := clearTab tabs (cls k) t
+    let t := tabs[(cls k).val]'(ixLt (cls k))
+    let tabs := clearTab tabs (cls k).val (ixLt (cls k)) t
     match claim t (kindIdx k) with
     | (r, s, ⟨hdr, fld, next, head⟩) =>
       (⟨r⟩, ⟨tabs.set (cls k).val
-        ⟨hdr, wr fld (baseOf (slotWidth k) s), next, head⟩ (cls k).isLt⟩)
+        ⟨hdr, wr fld (baseOf (slotWidth k) s), next, head⟩ (ixLt (cls k))⟩)
 
 /-- A new object of kind `k` with fields `init`. -/
 @[inline] def Store.alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
@@ -837,10 +847,10 @@ the loop runs on it, and it is put back once. -/
     (m : Nat) (out : Array (Ptr k)) : Array (Ptr k) × Store K :=
   match st with
   | ⟨tabs⟩ =>
-    let t := tabs[(cls k).val]
-    let tabs := clearTab tabs (cls k) t
+    let t := tabs[(cls k).val]'(ixLt (cls k))
+    let tabs := clearTab tabs (cls k).val (ixLt (cls k)) t
     match allocLoopW k wr m 0 t out with
-    | (t', out') => (out', ⟨tabs.set (cls k).val t' (cls k).isLt⟩)
+    | (t', out') => (out', ⟨tabs.set (cls k).val t' (ixLt (cls k))⟩)
 
 /-- Mark the slot dead and push it on the free list, linking the old head into its header. A slot
 at its last generation is retired instead and stays off the list. -/
@@ -854,6 +864,87 @@ at its last generation is retired instead and stays off the list. -/
 /-- Free the object `p`. Freeing a dead pointer changes nothing. -/
 @[inline] def Store.free (st : Store K) {k : K} (p : Ptr k) : Store K :=
   if st.alive p then st.modifyTab (cls k) (freeAt · p.raw) else st
+
+/-! ## The heap
+
+A store also holds a **heap**: a memory of words that the slots do not own and that only grows,
+for blocks of any length. A slot holds the address of a block in one of its words; the block is
+reached through the heap and never through the class's field memory. Nothing here frees: `malloc`
+is a bump allocator, and a block is never reused.
+
+The heap is the last entry of `Store.tabs`, at index `numCls` (`Store.heapIx`), and it is a
+`Table` used for two of its four fields: `fld` is the heap's memory and `next` is its **top**, the
+first address no `malloc` has handed out. Address `0` is never handed out, so a slot's word of `0`
+means *no block*: the top starts at `1`, as a table's `next` does. The entry's `hdr` and `freeHead`
+are unused.
+
+It is an entry of the vector, and not a field of `Store`, so that `Store` stays a structure with
+one field, which the compiler erases: a store is a bare `Array Table` and no operation builds a
+store object. A second field was measured at +7.7% instructions on `gen`.
+-/
+
+/-- The index of the heap in `Store.tabs`: the entry after the last class. -/
+abbrev Store.heapIx : Nat := numCls
+
+theorem Store.heapIx_lt : Store.heapIx < numCls + 1 := Nat.lt_succ_self _
+
+/-- The table that holds the heap: `fld` is its memory and `next` is its top. -/
+@[inline] def Store.heapTab (st : Store K) : Table := st.tabs[Store.heapIx]'Store.heapIx_lt
+
+/-- The first address of the heap that no `malloc` has handed out. -/
+@[inline] def Store.heapTop (st : Store K) : Nat := st.heapTab.next
+
+/-- The word at address `a` of the heap; `0` where nothing was written. -/
+@[inline] def Store.heapRead (st : Store K) (a : Nat) : Nat := st.heapTab.fld.read a
+
+/-- Replace the heap's table, taking it out of the vector first so that the write is in place:
+`modifyTab`, for the heap entry. -/
+@[inline] def Store.modifyHeap (st : Store K) (f : Table → Table) : Store K :=
+  match st with
+  | ⟨tabs⟩ =>
+    let t := tabs[Store.heapIx]'Store.heapIx_lt
+    let tabs := clearTab tabs Store.heapIx Store.heapIx_lt t
+    ⟨tabs.set Store.heapIx (f t) Store.heapIx_lt⟩
+
+/-- The heap with the word `v` at address `a`. Any address: the write grows the memory as `Mem.write`
+does, and does not move the top, so a write past the top is a write the next `malloc` will hand out
+as already written. -/
+@[inline] def Store.heapWrite (st : Store K) (a v : Nat) : Store K :=
+  st.modifyHeap fun t =>
+    match t with
+    | ⟨hdr, fld, next, head⟩ => ⟨hdr, fld.write a v, next, head⟩
+
+/-- A block of `n` words: its address is the old top and the new top is `n` words further on.
+Nothing is written: a block reads as zeros until it is written. -/
+@[inline] def Store.malloc (st : Store K) (n : Nat) : Nat × Store K :=
+  match st with
+  | ⟨tabs⟩ =>
+    let t := tabs[Store.heapIx]'Store.heapIx_lt
+    let tabs := clearTab tabs Store.heapIx Store.heapIx_lt t
+    match t with
+    | ⟨hdr, fld, next, head⟩ => (next, ⟨tabs.set Store.heapIx ⟨hdr, fld, next + n, head⟩ Store.heapIx_lt⟩)
+
+/-- Write `ws[i]` at `a + i` for `i` from `i` up to `i + n`, lowest address first, so that each
+write to a block `malloc` just handed out is an append. -/
+@[specialize] def writeWordsAux (ws : Array Nat) (a : Nat) : (n i : Nat) → Mem → Mem
+  | 0, _, m => m
+  | n + 1, i, m => writeWordsAux ws a n (i + 1) (m.write (a + i) (ws.getD i 0))
+
+/-- The memory with the words of `ws` at `a`, `a + 1`, …. -/
+@[inline] def writeWords (m : Mem) (a : Nat) (ws : Array Nat) : Mem :=
+  writeWordsAux ws a ws.size 0 m
+
+/-- A block that holds `ws`: `malloc ws.size` and write the words, in one pass over the heap's
+table. Its address is the old top. -/
+@[inline] def Store.mallocWrite (st : Store K) (ws : Array Nat) : Nat × Store K :=
+  match st with
+  | ⟨tabs⟩ =>
+    let t := tabs[Store.heapIx]'Store.heapIx_lt
+    let tabs := clearTab tabs Store.heapIx Store.heapIx_lt t
+    match t with
+    | ⟨hdr, fld, next, head⟩ =>
+      (next, ⟨tabs.set Store.heapIx ⟨hdr, writeWords fld next ws, next + ws.size, head⟩
+        Store.heapIx_lt⟩)
 
 end MemPrim
 end FlatStore
