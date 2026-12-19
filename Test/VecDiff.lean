@@ -5,7 +5,7 @@ import Test.Vec
 
 A random sequence of operations on the store `slot_schema` generates for `Test/Vec.lean`'s schema
 and, beside it, a plain model: for each object an optional record holding its `Array`s. After every
-operation every object's data field and three vectors are read back and compared with the model, so
+operation every object's data field and its vectors are read back and compared with the model, so
 a block that overlapped another, an old block that was reused, or a write that landed one word off
 fails at the operation that did it.
 
@@ -15,6 +15,16 @@ one object's field to another's. Those last two are the operations whose mechani
 see: whether a push went in where the block was or moved the vector to a bigger block, and that a
 move neither copies an element nor makes a block, show up only in the top, which is why the top is
 predicted below.
+
+## The nested field is here too, and its model is a plain `Array (Array UInt32)`
+
+`grid`'s `rows : Vec (Vec UInt32)` is laid out flat, as an offsets field and a data field, and the
+model of it is simply the rows. So this test is where the **round trip**
+`rowsToArray (setRows s p arrs) p = arrs` is checked — it is a fact about `rowStarts` and
+`Array.flatten` rather than about the store, and `Test/Vec.lean` says it is not a theorem — along
+with `pushRows`, `pushRowsElem`, `setRowsAt` and `moveRows`. The two blocks of a nested field count
+towards the top exactly as two plain fields' blocks do, which is what `liveClasses` says about it:
+nothing is special because there is no inner block.
 
 ## The model also predicts the top of the heap, so a leaked block fails
 
@@ -37,20 +47,43 @@ asking for a block before it hands the old one over, both fail here at the first
 does it.
 -/
 
-open FlatStore FlatStore.MemPrim VecFixture
+open FlatStore FlatStore.MemPrim VecFixture NestFixture
 
 structure BagM where
   tag : UInt32
   nums : Array UInt32
   pts : Array Pt
 
+/-- A grid's model: its data field, its plain vector field and its rows. The rows are what the two
+hidden fields — the offsets and the data — have to read back as. -/
+structure GridM where
+  label : UInt32
+  nums : Array UInt32
+  rows : Array (Array UInt32)
+
+/-- The two stores, each with its own objects, its own heap and its own high-water mark. The grids
+are a schema of their own because `VecChurn.lean` and `VecPush.lean` run on `V` and a kind added to
+it recompiles them; `Test/Vec.lean` says what that cost when measured. -/
 structure Sys where
   st : V.Store
   bags : Array (V.BagPtr × Option BagM)
   others : Array (V.OtherPtr × Option (Array UInt64))
+  nst : N.Store
+  grids : Array (N.GridPtr × Option GridM)
   /-- Per size class, the most blocks of that class the model ever had live at once — which is how
   many the allocator has ever made. `main` updates it after every step. -/
   hw : Array Nat
+  /-- The same for the grids' store. -/
+  hwN : Array Nat := #[]
+  /-- The configurations the step just taken passed through on its way, as overrides of one grid's
+  two fields for `gridClasses`. A plain field's operation needs none: it changes one block, and
+  that block is either the one the state before the step had or the one the state after it has. A
+  nested field's `setRows` and `pushRows` write **both** fields, so between the two writes the
+  offsets are already the new ones while the data is still the old, and a push walks the data up
+  one size class at a time; each of those is a configuration the heap really held, so each has to
+  be in the high-water mark or the predicted top comes out below the store's. `main` clears this
+  after it has folded them in. -/
+  mids : Array (Nat × Nat × Nat) := #[]
 
 /-- `a`, with zeros appended until it has at least `n` entries. -/
 def padTo (a : Array Nat) (n : Nat) : Array Nat :=
@@ -63,7 +96,9 @@ def bump (a : Array Nat) (c : Nat) : Array Nat :=
 
 /-- How many blocks of each class the model says are live. A live object's vector field always has
 a block, the empty array included: the block holds the length word. A dead one has none — which is
-the whole point. The element widths are the schema's: `UInt32` and `UInt64` one word, `Pt` two. -/
+the whole point. The element widths are the schema's: `UInt32` and `UInt64` one word, `Pt` two.
+
+-/
 def liveClasses (s : Sys) : Array Nat := Id.run do
   let mut a : Array Nat := #[]
   for (_, m?) in s.bags do
@@ -73,6 +108,24 @@ def liveClasses (s : Sys) : Array Nat := Id.run do
   for (_, m?) in s.others do
     if let some ys := m? then
       a := bump a (szCls (1 + ys.size * 1))
+  return a
+
+/-- The same for the grids' store. A grid is three blocks and nothing more: `nums`, the offsets —
+one word an entry, with the leading `0` — and the data, one word an element with every row's
+elements concatenated. There is no fourth block, and that is the whole point of the flat layout.
+
+`ov` overrides one grid's two nested fields with given **entry counts**, `(i, noff, ndat)`, which is
+how `step` writes down the configurations a nested operation passes through. -/
+def gridClasses (s : Sys) (ov : Option (Nat × Nat × Nat)) : Array Nat := Id.run do
+  let mut a : Array Nat := #[]
+  for i in [0:s.grids.size] do
+    if let some m := (s.grids[i]!).2 then
+      let (noff, ndat) := match ov with
+        | some (j, x, y) => if j == i then (x, y) else (m.rows.size + 1, m.rows.flatten.size)
+        | none => (m.rows.size + 1, m.rows.flatten.size)
+      a := bump a (szCls (1 + m.nums.size * 1))
+      a := bump a (szCls (1 + noff * 1))
+      a := bump a (szCls (1 + ndat * 1))
   return a
 
 /-- The running high-water mark, class by class. -/
@@ -102,6 +155,16 @@ def randArr {α : Type} (mk : Nat → α) (r : Nat) : Nat → Array α × Nat
 
 def mkPt (n : Nat) : Pt := ⟨n.toUInt32, (n >>> 7).toUInt32⟩
 
+/-- A random array of up to four rows, each of up to three elements — including empty rows, which
+are the ones that make two offsets equal. -/
+def randRows (r : Nat) : Nat → Array (Array UInt32) × Nat
+  | 0 => (#[], r)
+  | n + 1 =>
+    let r := next r
+    let (row, r) := randArr (·.toUInt32) r ((r >>> 33) % 4)
+    let (rest, r) := randRows r n
+    (rest.push row, r)
+
 def check (s : Sys) : Option String := Id.run do
   for (p, m?) in s.bags do
     match m? with
@@ -116,14 +179,32 @@ def check (s : Sys) : Option String := Id.run do
     match m? with
     | some ys => if V.other.ysToArray s.st p != ys then return some "ys"
     | none => if V.other.ysLength s.st p != 0 then return some "dead other"
+  for (p, m?) in s.grids do
+    match m? with
+    | some m =>
+      if N.grid.label s.nst p != m.label then return some "label"
+      if N.grid.rowsLength s.nst p != m.rows.size then return some "rowsLength"
+      if N.grid.rowsToArray s.nst p != m.rows then return some "rows"
+      -- Row by row as well as all at once: a row's own length and its own array, including the
+      -- row one past the last, which must read as empty.
+      for i in [0:m.rows.size + 1] do
+        let row := m.rows[i]?.getD #[]
+        if N.grid.rowsRowLength s.nst p i != row.size then return some s!"rowsRowLength {i}"
+        if N.grid.rowsRow s.nst p i != row then return some s!"rowsRow {i}"
+    | none =>
+      if N.grid.rowsLength s.nst p != 0 || N.grid.rowsToArray s.nst p != #[] then
+        return some "dead grid"
+      if N.grid.numsLength s.nst p != 0 then return some "dead grid nums"
   if s.st.heapTop != predTop s.hw then
     return some s!"heap top: store {s.st.heapTop}, model {predTop s.hw} (classes {s.hw})"
+  if s.nst.heapTop != predTop s.hwN then
+    return some s!"grid heap top: store {s.nst.heapTop}, model {predTop s.hwN} (classes {s.hwN})"
   return none
 
 /-- One random operation. -/
 def step (s : Sys) (r : Nat) : Sys × Nat :=
   let r := next r
-  let op := (r >>> 33) % 16
+  let op := (r >>> 33) % 26
   let r := next r
   let pick := r >>> 33
   let r := next r
@@ -133,10 +214,13 @@ def step (s : Sys) (r : Nat) : Sys × Nat :=
   let (a, r) := randArr (·.toUInt32) r len
   let (b, r) := randArr mkPt r ((r >>> 33) % 4)
   let (c, r) := randArr (·.toUInt64) r ((r >>> 33) % 4)
+  let (d, r) := randRows r ((r >>> 33) % 5)
   let nb := s.bags.size
   let no := s.others.size
+  let ng := s.grids.size
   let bi := if nb = 0 then 0 else pick % nb
   let oi := if no = 0 then 0 else pick % no
+  let gi := if ng = 0 then 0 else pick % ng
   match op with
   | 0 =>
     let t := (pick2 % 1000).toUInt32
@@ -269,7 +353,7 @@ def step (s : Sys) (r : Nat) : Sys × Nat :=
           | _, _ => ({ s with st := st }, r)
       else (s, r)
     else (s, r)
-  | _ =>
+  | 15 =>
     let oj := if no = 0 then 0 else pick2 % no
     if h : oi < s.others.size then
       if h2 : oj < s.others.size then
@@ -286,18 +370,147 @@ def step (s : Sys) (r : Nat) : Sys × Nat :=
           | _, _ => ({ s with st := st }, r)
       else (s, r)
     else (s, r)
+  -- The nested field. `new` and `free` first: a grid's two blocks arrive and go back together
+  -- with the object, which is the whole reason this layout needs nothing of the invariant.
+  | 16 =>
+    let t := (pick2 % 1000).toUInt32
+    let res := N.grid.new s.nst t a d
+    ({ s with nst := res.store, grids := s.grids.push (res.ptr, some ⟨t, a, d⟩) }, r)
+  | 17 =>
+    if h : gi < s.grids.size then
+      let (p, _) := s.grids[gi]
+      ({ s with nst := N.grid.free s.nst p, grids := s.grids.set! gi (p, none) }, r)
+    else (s, r)
+  -- The whole field at once: this is the round trip, offsets and all.
+  | 18 =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let gs := s.grids.set! gi (p, some { m with rows := d })
+        -- Between the two `vnew`s: the new offsets, the old data.
+        let mids := #[(gi, d.size + 1, m.rows.flatten.size)]
+        ({ s with nst := N.grid.setRows s.nst p d, grids := gs, mids := mids }, r)
+    else (s, r)
+  -- One element of one row, by its two indices.
+  | 19 =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let i := pick2 % (m.rows.size + 1)
+        let row := m.rows[i]?.getD #[]
+        let j := (pick2 >>> 7) % (row.size + 1)
+        match N.grid.setRowsAt? s.nst p i j 4242 with
+        | some st =>
+          if j < row.size then
+            let gs := s.grids.set! gi (p, some { m with rows := m.rows.set! i (row.set! j 4242) })
+            ({ s with nst := st, grids := gs }, r)
+          else
+            -- The store took an index the model says is past the row; let the check report it.
+            ({ s with nst := st }, r)
+        | none => (s, r)
+    else (s, r)
+  -- A whole row at the end, `a` being an array of up to four elements, the empty one included.
+  | 20 =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let gs := s.grids.set! gi (p, some { m with rows := m.rows.push a })
+        -- The offset goes in first, then the row's elements one push at a time, so the data is
+        -- of every length from the old one to the new one while the offsets are already new.
+        let n0 := m.rows.flatten.size
+        let mids := Array.ofFn (n := a.size + 1) fun t => (gi, m.rows.size + 2, n0 + t.val)
+        ({ s with nst := N.grid.pushRows s.nst p a, grids := gs, mids := mids }, r)
+    else (s, r)
+  -- One element onto the last row. With no row to append to the store leaves the field alone,
+  -- which is what the unchanged model asks of it.
+  | 21 =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let x : UInt32 := (pick2 % 1000).toUInt32
+        let st := N.grid.pushRowsElem s.nst p x
+        if hs : 0 < m.rows.size then
+          let last := m.rows.size - 1
+          let gs := s.grids.set! gi (p, some { m with rows := m.rows.set! last (m.rows[last]!.push x) })
+          ({ s with nst := st, grids := gs }, r)
+        else ({ s with nst := st }, r)
+    else (s, r)
+  -- The move, followed by an empty `setRows` of the field the rows left, for the reason op 14
+  -- gives: the move leaves that field with no block, which an `Array` per row cannot say.
+  | 22 =>
+    let gj := if ng = 0 then 0 else pick2 % ng
+    if h : gi < s.grids.size then
+      if h2 : gj < s.grids.size then
+        let (p, mp?) := s.grids[gi]'h
+        let (q, mq?) := s.grids[gj]'h2
+        match N.grid.moveRows? s.nst p q with
+        | none => (s, r)
+        | some st =>
+          match mp?, mq? with
+          | some mp, some mq =>
+            let grids := s.grids.set! gi (p, some { mp with rows := #[] })
+            let grids := grids.set! gj (q, some { mq with rows := mp.rows })
+            ({ s with nst := N.grid.setRows st p #[], grids := grids }, r)
+          | _, _ => ({ s with nst := st }, r)
+      else (s, r)
+    else (s, r)
+  | 23 =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let t := (pick2 % 1000).toUInt32
+        let gs := s.grids.set! gi (p, some { m with label := t })
+        ({ s with nst := N.grid.setLabel s.nst p t, grids := gs }, r)
+    else (s, r)
+  -- The plain vector field of a grid, written whole and pushed onto. These are what catch a nested
+  -- operation that writes into a neighbouring field's block.
+  | 24 =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let gs := s.grids.set! gi (p, some { m with nums := a })
+        ({ s with nst := N.grid.setNums s.nst p a, grids := gs }, r)
+    else (s, r)
+  | _ =>
+    if h : gi < s.grids.size then
+      let (p, m?) := s.grids[gi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        let x : UInt32 := (pick2 % 1000).toUInt32
+        let gs := s.grids.set! gi (p, some { m with nums := m.nums.push x })
+        ({ s with nst := N.grid.pushNums s.nst p x, grids := gs }, r)
+    else (s, r)
 
 def main (args : List String) : IO UInt32 := do
   let steps := (args.head?.bind String.toNat?).getD 20000
-  let mut s : Sys := { st := V.Store.empty, bags := #[], others := #[], hw := #[] }
+  let mut s : Sys :=
+    { st := V.Store.empty, bags := #[], others := #[], nst := N.Store.empty, grids := #[],
+      hw := #[] }
   let mut r := 12345
   for i in [0:steps] do
-    let (s', r') := step s r
-    s := { s' with hw := maxWith s'.hw (liveClasses s') }
+    let (s', r') := step { s with mids := #[] } r
+    let mut hwN := maxWith s'.hwN (gridClasses s' none)
+    for ov in s'.mids do
+      hwN := maxWith hwN (gridClasses s' (some ov))
+    s := { s' with hw := maxWith s'.hw (liveClasses s'), hwN := hwN }
     r := r'
     if let some e := check s then
       IO.eprintln s!"vecdiff: mismatch at step {i}: {e}"
       return 1
   IO.println s!"vecdiff: {steps} steps ok, {s.bags.size} bags, {s.others.size} others, \
-heap top {s.st.heapTop} = the model's, blocks per class {s.hw}"
+{s.grids.size} grids, heap top {s.st.heapTop} = the model's, blocks per class {s.hw}, \
+grid heap top {s.nst.heapTop} = the model's, blocks per class {s.hwN}"
   return 0

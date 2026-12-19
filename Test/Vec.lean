@@ -549,3 +549,233 @@ def twoWrites (s : V.Store) (p : V.BagPtr) (h0 : 0 < V.bag.numsLength s p)
 #print axioms FlatStore.MemPrim.MemMap.heapTop_vmove
 
 end VecFixture
+
+namespace NestFixture
+
+open FlatStore
+
+/-! # A vector of vectors: `rows : Vec (Vec UInt32)`
+
+A nested field is laid out **flat**: an offsets field of `UInt64` and a data field of `α` holding
+every row's elements concatenated, both of them ordinary vector fields of the kind. So there is no
+inner block to own and nothing new in the invariant — `N.grid.free` gives the two blocks back the
+way it gives any vector field's block back — and row `i` is the range `[off i, off (i+1))` of the
+data, counted in elements. The offsets carry the leading `0`, so a field that was never written
+reads as `0 - 1 = 0` rows.
+
+`nums` is here so that a plain vector field and a nested one share an object.
+
+This is a **schema of its own** rather than a kind of `V` above, and deliberately: `VecChurn.lean`
+and `VecPush.lean`, the two programs the plain-`Vec` instruction figures are read from, import this
+file and run on `V`, so a kind added to `V` recompiles them. Measured, as the slope between n = 1e6
+and n = 2e6, lowest of three `perf stat -e instructions:u` runs each: a `grid` kind inside `V` cost
+**+20.0 instructions per bag made and freed** in `vecchurn`, 4114.7311 against 4094.7311. With the
+nested fixture in a schema of its own the figure is **4094.7312**, and `VecChurn.c` and `VecPush.c`
+come out byte-identical to their old selves.
+-/
+
+slot_schema N where
+  grid where
+    label : UInt32
+    nums : Vec UInt32
+    rows : Vec (Vec UInt32)
+
+/-! ## Concrete runs
+
+`nums` and `rows` are both set by `new`, in the order the fields are written. -/
+
+def g1 : Alloced N.GridPtr N.Store :=
+  N.grid.new N.Store.empty 3 #[1, 2, 3] #[#[1, 2, 3], #[], #[9]]
+
+#guard N.grid.label g1.store g1.ptr == 3
+#guard N.grid.numsToArray g1.store g1.ptr == #[1, 2, 3]
+#guard N.grid.rowsLength g1.store g1.ptr == 3
+#guard N.grid.rowsToArray g1.store g1.ptr == #[#[1, 2, 3], #[], #[9]]
+#guard N.grid.rowsRow g1.store g1.ptr 0 == #[1, 2, 3]
+#guard N.grid.rowsRow g1.store g1.ptr 1 == #[]
+#guard N.grid.rowsRow g1.store g1.ptr 2 == #[9]
+-- The row lengths, and the start of each row in the data, in elements.
+#guard N.grid.rowsRowLength g1.store g1.ptr 0 == 3
+#guard N.grid.rowsRowLength g1.store g1.ptr 1 == 0
+#guard N.grid.rowsRowLength g1.store g1.ptr 2 == 1
+#guard N.grid.rowsRowStart g1.store g1.ptr 2 == 3
+-- A row past the last one has length `0`, which is what makes the readers total.
+#guard N.grid.rowsRowLength g1.store g1.ptr 3 == 0
+#guard N.grid.rowsRowLength g1.store g1.ptr 99 == 0
+#guard N.grid.rowsRow g1.store g1.ptr 3 == #[]
+
+-- The three forms of the element read, as a plain vector field has them.
+#guard N.grid.rowsGet? g1.store g1.ptr 0 1 == some 2
+#guard N.grid.rowsGet? g1.store g1.ptr 1 0 == none
+#guard N.grid.rowsGet? g1.store g1.ptr 2 0 == some 9
+#guard N.grid.rowsGet? g1.store g1.ptr 9 0 == none
+#guard N.grid.rowsGet! g1.store g1.ptr 2 0 == 9
+
+-- A field with no rows at all: no block, so the offsets read empty and there are `0` rows.
+def gEmpty : Alloced N.GridPtr N.Store := N.grid.new N.Store.empty 0 #[] #[]
+#guard N.grid.rowsLength gEmpty.store gEmpty.ptr == 0
+#guard N.grid.rowsToArray gEmpty.store gEmpty.ptr == #[]
+#guard N.grid.rowsRowLength gEmpty.store gEmpty.ptr 0 == 0
+
+-- Writing one element of one row, and replacing the whole field.
+#guard N.grid.rowsToArray (N.grid.setRowsAt! g1.store g1.ptr 0 1 42) g1.ptr ==
+  #[#[1, 42, 3], #[], #[9]]
+#guard (N.grid.setRowsAt? g1.store g1.ptr 1 0 42).isNone
+#guard (N.grid.setRowsAt? g1.store g1.ptr 0 2 42).isSome
+#guard N.grid.label (N.grid.setRowsAt! g1.store g1.ptr 0 1 42) g1.ptr == 3
+
+def g2 : N.Store := N.grid.setRows g1.store g1.ptr #[#[5, 5], #[6]]
+#guard N.grid.rowsToArray g2 g1.ptr == #[#[5, 5], #[6]]
+#guard N.grid.rowsLength g2 g1.ptr == 2
+#guard N.grid.label g2 g1.ptr == 3
+
+-- A whole row at the end: one more offset and the row's elements, so the rows before it stand.
+#guard N.grid.rowsToArray (N.grid.pushRows g2 g1.ptr #[7, 8, 9]) g1.ptr ==
+  #[#[5, 5], #[6], #[7, 8, 9]]
+#guard N.grid.rowsLength (N.grid.pushRows g2 g1.ptr #[7, 8, 9]) g1.ptr == 3
+-- Onto a field that has no offsets yet, which is where the leading `0` is written.
+#guard N.grid.rowsToArray (N.grid.pushRows gEmpty.store gEmpty.ptr #[1, 2]) gEmpty.ptr == #[#[1, 2]]
+-- An empty row is a row.
+#guard N.grid.rowsLength (N.grid.pushRows g2 g1.ptr #[]) g1.ptr == 3
+#guard N.grid.rowsToArray (N.grid.pushRows g2 g1.ptr #[]) g1.ptr == #[#[5, 5], #[6], #[]]
+
+-- One element onto the last row: a push on the data and one more in the last offset, O(1).
+#guard N.grid.rowsToArray (N.grid.pushRowsElem g2 g1.ptr 7) g1.ptr == #[#[5, 5], #[6, 7]]
+-- With no row to append to, nothing happens.
+#guard N.grid.rowsToArray (N.grid.pushRowsElem gEmpty.store gEmpty.ptr 7) gEmpty.ptr == #[]
+
+/-! ### A plain vector field beside the nested one
+
+The two fields a nested field is laid out as are ordinary vector fields, so `nums`'s operations
+leave them alone and theirs leave `nums` alone — the generated laws about a field that is not the
+one written are what say so, and these are the runs. -/
+
+#guard N.grid.numsToArray (N.grid.setRows g1.store g1.ptr #[#[7]]) g1.ptr == #[1, 2, 3]
+#guard N.grid.numsToArray (N.grid.pushRows g1.store g1.ptr #[9]) g1.ptr == #[1, 2, 3]
+#guard N.grid.numsToArray (N.grid.pushRowsElem g1.store g1.ptr 9) g1.ptr == #[1, 2, 3]
+#guard N.grid.rowsToArray (N.grid.setNums g1.store g1.ptr #[4, 4, 4]) g1.ptr ==
+  #[#[1, 2, 3], #[], #[9]]
+#guard N.grid.rowsToArray (N.grid.pushNums g1.store g1.ptr 4) g1.ptr == #[#[1, 2, 3], #[], #[9]]
+#guard N.grid.label (N.grid.setRows g1.store g1.ptr #[#[7]]) g1.ptr == 3
+
+/-! ### The blocks, and that all three go back
+
+`g1`'s `nums` holds `1 + 3` words, size class 2, so four words at address 1; its offsets hold
+`1 + 4` — the leading `0` and one per row — which is class 3, so eight words at 5; its data holds
+`1 + 4`, also class 3, so eight more at 13. The top is 21, and freeing the object puts all three
+blocks on their classes' lists, where a second grid of the same shape takes them straight back
+out. -/
+
+#guard N.Store.empty.heapTop == 1
+#guard g1.store.heapTop == 21
+#guard (N.grid.free g1.store g1.ptr).heapTop == 21
+#guard N.grid.rowsLength (N.grid.free g1.store g1.ptr) g1.ptr == 0
+#guard N.grid.rowsToArray (N.grid.free g1.store g1.ptr) g1.ptr == #[]
+#guard N.grid.numsLength (N.grid.free g1.store g1.ptr) g1.ptr == 0
+
+def gAgain : Alloced N.GridPtr N.Store :=
+  N.grid.new (N.grid.free g1.store g1.ptr) 4 #[7, 7, 7] #[#[4, 5, 6], #[], #[8]]
+#guard gAgain.store.heapTop == 21
+#guard N.grid.rowsToArray gAgain.store gAgain.ptr == #[#[4, 5, 6], #[], #[8]]
+#guard N.grid.numsToArray gAgain.store gAgain.ptr == #[7, 7, 7]
+
+/-- A grid made and freed, over and over, in a heap of twenty-one words. -/
+def gridChurn : Nat → N.Store → N.Store
+  | 0, s => s
+  | n + 1, s =>
+    let r := N.grid.new s 1 #[1, 2, 3] #[#[1, 2, 3], #[], #[9]]
+    gridChurn n (N.grid.free r.store r.ptr)
+
+#guard (gridChurn 200 N.Store.empty).heapTop == 21
+
+/-! ### Moving the whole nested field
+
+Both underlying vectors move by their addresses alone, so nothing is copied and the top does not
+move however many rows there are. `nums` stays where it is: a move names one field. -/
+
+def g3 : Alloced N.GridPtr N.Store := N.grid.new g1.store 8 #[5] #[]
+
+def gMoved : N.Store := N.grid.moveRows! g3.store g1.ptr g3.ptr
+
+#guard N.grid.rowsToArray gMoved g3.ptr == #[#[1, 2, 3], #[], #[9]]
+#guard N.grid.rowsLength gMoved g1.ptr == 0
+#guard N.grid.rowsToArray gMoved g1.ptr == #[]
+#guard gMoved.heapTop == g3.store.heapTop
+#guard N.grid.label gMoved g1.ptr == 3
+#guard N.grid.label gMoved g3.ptr == 8
+#guard N.grid.numsToArray gMoved g1.ptr == #[1, 2, 3]
+#guard N.grid.numsToArray gMoved g3.ptr == #[5]
+#guard (N.grid.moveRows? g3.store g1.ptr g1.ptr).isNone
+#guard (N.grid.moveRows? (N.grid.free g3.store g1.ptr) g1.ptr g3.ptr).isNone
+#guard (N.grid.moveRows? g3.store g1.ptr g3.ptr).isSome
+
+/-! ### Laws, restated
+
+Each is a plain vector field's law of one of the two fields, plus index arithmetic. The round trip
+`rowsToArray (setRows s p arrs) p = arrs` is **not** a theorem: it is a fact about `rowStarts` and
+`Array.flatten` rather than about the store, and `Test/VecDiff.lean` checks it against a model
+instead. -/
+
+example (s : N.Store) (p : N.GridPtr) (arrs : Array (Array UInt32)) (hp : N.grid.alive s p) :
+    N.grid.rowsLength (N.grid.setRows s p arrs) p = arrs.size :=
+  N.grid.rowsLength_setRows s p arrs hp
+
+example (s : N.Store) (p q : N.GridPtr) (arrs : Array (Array UInt32)) :
+    N.grid.label (N.grid.setRows s p arrs) q = N.grid.label s q :=
+  N.grid.label_setRows s p q arrs
+
+example (s : N.Store) (p q : N.GridPtr) (arrs : Array (Array UInt32)) :
+    (N.grid.setRows s p arrs).alive q = s.alive q :=
+  N.grid.alive_setRows s p arrs q
+
+example (s : N.Store) (p q : N.GridPtr) (hp : N.grid.alive s p) (hq : N.grid.alive s q)
+    (hne : q.raw ≠ p.raw) :
+    N.grid.rowsLength (N.grid.moveRows s p q hp hq hne) q = N.grid.rowsLength s p :=
+  N.grid.rowsLength_moveRows s p q hp hq hne
+
+example (s : N.Store) (p q : N.GridPtr) (hp : N.grid.alive s p) (hq : N.grid.alive s q)
+    (hne : q.raw ≠ p.raw) : N.grid.rowsLength (N.grid.moveRows s p q hp hq hne) p = 0 :=
+  N.grid.rowsLength_moveRows_src s p q hp hq hne
+
+example (s : N.Store) (p q : N.GridPtr) (hp : N.grid.alive s p) (hq : N.grid.alive s q)
+    (hne : q.raw ≠ p.raw) (x : N.GridPtr) :
+    (N.grid.moveRows s p q hp hq hne).alive x = s.alive x :=
+  N.grid.alive_moveRows s p q hp hq hne x
+
+/-- The offsets have one entry a row and one more; this is why the number of rows is
+`off.length - 1` and why a field with no block reads as no rows. -/
+example (arrs : Array (Array UInt32)) : (FlatStore.rowStarts arrs).size = arrs.size + 1 :=
+  FlatStore.rowStarts_size arrs
+
+
+/-! ## Axioms -/
+
+/-- info: 'NestFixture.N.grid.rowsLength_setRows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms N.grid.rowsLength_setRows
+
+/-- info: 'NestFixture.N.grid.label_setRows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms N.grid.label_setRows
+
+/-- info: 'NestFixture.N.grid.alive_setRows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms N.grid.alive_setRows
+
+/-- info: 'NestFixture.N.grid.rowsLength_moveRows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms N.grid.rowsLength_moveRows
+
+/-- info: 'NestFixture.N.grid.rowsLength_moveRows_src' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms N.grid.rowsLength_moveRows_src
+
+/-- info: 'NestFixture.N.grid.alive_moveRows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms N.grid.alive_moveRows
+
+/-- info: 'FlatStore.rowStarts_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.rowStarts_size
+
+end NestFixture
