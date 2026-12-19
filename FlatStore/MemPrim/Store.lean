@@ -1062,14 +1062,19 @@ that has no block. -/
 @[inline] def Store.vword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
   if st.alive p then (st.tab (cls k)).fld.read (slotBase (slotWidth k) p.raw + vindex v) else 0
 
+/-- Store `a` in the word of a vector field, with the object already known to be live: the write
+itself, with no test of its own. `setVword` is this behind the test, by `rfl`, and a caller that
+holds the liveness — because it has just read a block address out of the slot, say — may use this
+one and test once instead of twice. -/
+@[inline] def Store.setVwordU (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) : Store K :=
+  st.modifyTab (cls k) fun t =>
+    match t with
+    | ⟨hdr, fld, next, head⟩ =>
+      ⟨hdr, fld.write (slotBase (slotWidth k) p.raw + vindex v) a, next, head⟩
+
 /-- Store `a` in the word of a vector field of a live object. -/
 @[inline] def Store.setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) : Store K :=
-  if st.alive p then
-    st.modifyTab (cls k) fun t =>
-      match t with
-      | ⟨hdr, fld, next, head⟩ =>
-        ⟨hdr, fld.write (slotBase (slotWidth k) p.raw + vindex v) a, next, head⟩
-  else st
+  if st.alive p then st.setVwordU p v a else st
 
 /-- The length of a vector field: the first word of its block, `0` where there is none. -/
 @[inline] def Store.vlen (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
@@ -1117,11 +1122,24 @@ def blockWords {α : Type} (c : FieldCodec α) (arr : Array α) : Array Nat :=
     else 0
 
 /-- The vector field of a live object becomes empty and its block, if it had one, goes back to the
-heap. A dead object, and a field with no block, change nothing. -/
+heap. A dead object, and a field with no block, change nothing.
+
+The slot word is read **once** and the liveness tested **once**, in that read.
+`(st.setVword p v 0).vfree (st.vword p v) (st.vsize p v)` — which is what `vclear_eq` says this is,
+and the form every law reads — would be two reads of the slot word (the address, and the length
+through `vsize`) and three tests of the liveness, one in each read and one in the write. Here a
+field with **no** block is left where it is, since it has nothing to give back, and a field that
+**has** one belongs to a live object, so the write is the unchecked `setVwordU`.
+
+⚠️ **Every read of `st` is bound above the write, and must stay there** — that is what the `let n`
+is for. Put `st.heapRead a` under the write instead, as the second argument of `vfree`, and `st`
+stays alive across the write, so the write finds the heap's array shared and **copies** it rather
+than filling it in place: the same definition written that way is **+5461 instructions an object**
+on a two-vector `new`/`free` and **+1336 on a `setNums`**, measured both ways. -/
 @[inline] def Store.vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Store K :=
   let a := st.vword p v
-  let n := st.vsize p v
-  (st.setVword p v 0).vfree a n
+  let n := 1 + (if a = 0 then 0 else st.heapRead a) * (vcodec v).words
+  if a = 0 then st else (st.setVwordU p v 0).vfree a n
 
 /-- `vclear` of every vector field in `vs`. -/
 @[specialize] def Store.vclearList (st : Store K) {k : K} (p : Ptr k) : List (Vec k) → Store K
@@ -1181,19 +1199,28 @@ of a loop: +102 instructions an object on a two-vector `new`/`free`, measured. -
     | (a, st') => st'.setVword p v a
   else st
 
+/-- `vpushIn` with the block's address and the vector's length already read: the element goes after
+the last one and the length word becomes one more, in one pass over the heap's table.
+
+`vpush` has both numbers in hand when it takes the in-place branch — the address is what it tested
+against `0` and the length is what it computed the class from — so this is the form that runs and
+`vpushIn` is it applied to the two reads. Nothing is read here and nothing else is written, so this
+is only a push where there is room; `vpush` is what tests that. -/
+@[inline] def Store.vpushInAt (st : Store K) {k : K} (v : Vec k) (x : VecTy v) (a len : Nat) :
+    Store K :=
+  st.modifyHeap fun t =>
+    match t with
+    | ⟨hdr, fld, next, head⟩ =>
+      ⟨hdr, writeFnAux (elemWord (vcodec v) x) (a + (1 + len * (vcodec v).words))
+        (vcodec v).words 0 (fld.write a (len + 1)), next, head⟩
+
 /-- Append `x` to a vector field whose block has the room for it: the element goes after the last
 one and the length word becomes one more, in one pass over the heap's table. Nothing else is
 written, so this is only a push where `szCls` says the room is there — `vpush` is what tests
 that. -/
 @[inline] def Store.vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
     Store K :=
-  let a := st.vword p v
-  let len := st.vlen p v
-  st.modifyHeap fun t =>
-    match t with
-    | ⟨hdr, fld, next, head⟩ =>
-      ⟨hdr, writeFnAux (elemWord (vcodec v) x) (a + (1 + len * (vcodec v).words))
-        (vcodec v).words 0 (fld.write a (len + 1)), next, head⟩
+  st.vpushInAt v x (st.vword p v) (st.vlen p v)
 
 /-- The words of the block a push makes when the vector has to move: the length one more, then the
 old block's element words, then `x`'s. The old words are read from the store **before** anything is
@@ -1219,11 +1246,21 @@ most twice its words.
 A block carries no capacity word: the class is a function of the length word the block already
 holds, so `vlen`, `vget` and `vtoArray` read a pushed vector exactly as they read any other and
 every law about them is the law it was. A dead object changes nothing: its `vword` is `0`, and a
-`vnewWords` of a dead object is itself. -/
+`vnewWords` of a dead object is itself.
+
+The slot word is read **once** and the length word **once**, and both are handed to `vpushInAt`,
+which is why that form exists. The room is tested as `n0 + words ≤ 2 ^ szCls n0` rather than as
+`szCls (n0 + words) = szCls n0`: `szCls_add_eq_iff` says the two are the same condition, and this
+one is one `Nat.log2` instead of two. `1 <<< szCls n0` is `2 ^ szCls n0` (`Nat.one_shiftLeft`),
+written as the shift because that is the instruction. -/
 @[inline] def Store.vpush (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) : Store K :=
-  let n0 := st.vsize p v
-  if st.vword p v ≠ 0 ∧ szCls (n0 + (vcodec v).words) = szCls n0 then st.vpushIn p v x
-  else st.vnewWords p v (st.pushWords p v x)
+  let a := st.vword p v
+  if a = 0 then st.vnewWords p v (st.pushWords p v x)
+  else
+    let len := st.heapRead a
+    let n0 := 1 + len * (vcodec v).words
+    if n0 + (vcodec v).words ≤ 1 <<< szCls n0 then st.vpushInAt v x a len
+    else st.vnewWords p v (st.pushWords p v x)
 
 /-- What a `vmove` asks for: two live objects, two fields that are not the same field, and elements
 that are the same number of words wide in both. Each conjunct is decidable, and for a move of one

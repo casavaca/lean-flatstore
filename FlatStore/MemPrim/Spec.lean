@@ -1667,6 +1667,33 @@ theorem le_two_pow_szCls (n : Nat) : n ≤ 2 ^ szCls n := by
 
 theorem two_pow_szCls_pos (n : Nat) : 0 < 2 ^ szCls n := Nat.two_pow_pos _
 
+/-- `szCls n` is the **least** `c` whose room takes `n` words. `le_two_pow_szCls` is the half that
+says the room is there; this is the half that says no smaller class has it, and together they are
+what makes the class a function of the length alone. -/
+theorem szCls_le_iff (n c : Nat) : szCls n ≤ c ↔ n ≤ 2 ^ c := by
+  unfold szCls
+  split
+  · exact ⟨fun _ => Nat.le_trans (by omega) Nat.one_le_two_pow, fun _ => Nat.zero_le _⟩
+  · rename_i h
+    have hn : n - 1 ≠ 0 := by omega
+    constructor
+    · intro hc
+      have := (Nat.log2_lt hn).mp (show Nat.log2 (n - 1) < c by omega)
+      omega
+    · intro hc
+      have := (Nat.log2_lt hn).mpr (show n - 1 < 2 ^ c by omega)
+      omega
+
+theorem szCls_mono {m n : Nat} (h : m ≤ n) : szCls m ≤ szCls n :=
+  (szCls_le_iff _ _).mpr (Nat.le_trans h (le_two_pow_szCls n))
+
+/-- The push's test, in the form that runs. A block of `n` words has room for `d` more exactly when
+the block of `n + d` words is of the same class, so `vpush` tests the inequality — one `Nat.log2`
+— where the statements speak of the two classes being equal. -/
+theorem szCls_add_eq_iff (n d : Nat) : szCls (n + d) = szCls n ↔ n + d ≤ 2 ^ szCls n :=
+  ⟨fun h => h ▸ le_two_pow_szCls (n + d),
+   fun h => Nat.le_antisymm ((szCls_le_iff _ _).mpr h) (szCls_mono (Nat.le_add_right _ _))⟩
+
 theorem heapHead_modifyHeap (st : Store K) (f : Table → Table) (c : Nat) :
     (st.modifyHeap f).heapHead c = (f st.heapTab).hdr.read c := by
   simp only [Store.heapHead, heapTab_modifyHeap]
@@ -2510,7 +2537,7 @@ theorem VecWf.vset {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
 
 theorem hdr_setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) (c : Fin numCls) :
     ((st.setVword p v a).tab c).hdr = (st.tab c).hdr := by
-  unfold Store.setVword
+  unfold Store.setVword Store.setVwordU
   by_cases hp : st.alive p = true
   case neg => rw [ite_eq_right hp]
   rw [ite_eq_left hp]
@@ -2525,7 +2552,7 @@ theorem alive_setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) 
 
 theorem tab_setVword_next (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) :
     (st.setVword p v a).heapTab = st.heapTab := by
-  unfold Store.setVword
+  unfold Store.setVword Store.setVwordU
   split
   · exact heapTab_modifyTab _ _ _
   · rfl
@@ -2536,7 +2563,7 @@ theorem read_setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat)
     (hne : (kindIdx k', q.raw, j) ≠ (kindIdx k, p.raw, vindex v)) :
     ((st.setVword p v a).tab (cls k')).fld.read (slotBase (slotWidth k') q.raw + j) =
       (st.tab (cls k')).fld.read (slotBase (slotWidth k') q.raw + j) := by
-  unfold Store.setVword
+  unfold Store.setVword Store.setVwordU
   rw [ite_eq_left hp]
   by_cases hc : cls k' = cls k
   case neg => rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
@@ -2568,7 +2595,7 @@ theorem vword_setVword_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : 
     (hp : st.alive p) : (st.setVword p v a).vword p v = a := by
   unfold Store.vword
   rw [alive_setVword, ite_eq_left hp]
-  unfold Store.setVword
+  unfold Store.setVword Store.setVwordU
   rw [ite_eq_left hp, tab_modifyTab_self st (cls k) _]
   show (Mem.write _ _ _).read _ = _
   exact Mem.read_write_self _ _ _
@@ -2864,6 +2891,44 @@ theorem vword_setVword_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
 theorem heapTab_setVword_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
     (st.setVword p v 0).heapTab = st.heapTab := tab_setVword_next st p v 0
 
+/-- A field that holds a block belongs to a live object: a dead object's `vword` is `0`. This is
+what lets a caller that has just read a non-zero address write the slot with `setVwordU`. -/
+theorem alive_of_vword_ne_zero {st : Store K} {k : K} {p : Ptr k} {v : Vec k}
+    (h : st.vword p v ≠ 0) : st.alive p = true := by
+  by_cases hp : st.alive p = true
+  · exact hp
+  · exact absurd (show st.vword p v = 0 by unfold Store.vword; exact ite_eq_right hp) h
+
+/-- Putting back a table that was not changed changes nothing. -/
+theorem modifyTab_id_of (st : Store K) (c : Fin numCls) (g : Table → Table)
+    (h : g (st.tab c) = st.tab c) : st.modifyTab c g = st := by
+  rw [modifyTab_eq]
+  show (⟨st.tabs.set c.val (g (st.tab c)) (ixLt c)⟩ : Store K) = st
+  rw [h]
+  cases st with
+  | mk tabs => exact congrArg _ (Vector.set_getElem_self _)
+
+/-- Writing a word the slot already holds changes nothing. -/
+theorem setVwordU_of_read_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {a : Nat}
+    (h : (st.tab (cls k)).fld.read (slotBase (slotWidth k) p.raw + vindex v) = a) :
+    st.setVwordU p v a = st := by
+  refine modifyTab_id_of st (cls k) _ ?_
+  show (⟨(st.tab (cls k)).hdr,
+      (st.tab (cls k)).fld.write (slotBase (slotWidth k) p.raw + vindex v) a,
+      (st.tab (cls k)).next, (st.tab (cls k)).freeHead⟩ : Table) = st.tab (cls k)
+  rw [Mem.write_eq_self _ h]
+
+/-- Zeroing the word of a field that has no block changes nothing. -/
+theorem setVword_of_vword_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k)
+    (h : st.vword p v = 0) : st.setVword p v 0 = st := by
+  unfold Store.setVword
+  by_cases hp : st.alive p = true
+  · rw [ite_eq_left hp]
+    refine setVwordU_of_read_eq st p v ?_
+    unfold Store.vword at h
+    rwa [ite_eq_left hp] at h
+  · exact ite_eq_right hp
+
 /-- A field that still has a block after another's word was zeroed had the same one before. -/
 theorem setVword_zero_vword_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k' : K} (q : Ptr k')
     (w : Vec k') (hq : (st.setVword p v 0).vword q w ≠ 0) :
@@ -2929,11 +2994,25 @@ theorem mem_pushList {fl : Nat → List Nat} {C a d a' : Nat}
   · rw [ite_eq_right hd] at hm
     exact Or.inr hm
 
+/-- `vclear`, as every law below reads it: zero the slot word, and give the block the field held
+back to the heap. The definition that runs is the two branches of this — a field with no block is
+left where it is, and one with a block has a live object, so neither reads the slot a second time —
+and this is where the two are tied together. -/
 theorem vclear_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
-    st.vclear p v = (st.setVword p v 0).vfree (st.vword p v) (st.vsize p v) := rfl
+    st.vclear p v = (st.setVword p v 0).vfree (st.vword p v) (st.vsize p v) := by
+  show (if st.vword p v = 0 then st
+      else (st.setVwordU p v 0).vfree (st.vword p v)
+        (1 + (if st.vword p v = 0 then 0 else st.heapRead (st.vword p v)) * (vcodec v).words)) = _
+  by_cases ha : st.vword p v = 0
+  · rw [ite_eq_left ha, ha, vfree_zero, setVword_of_vword_zero st p v ha]
+  rw [ite_eq_right ha]
+  congr 1
+  show _ = (if st.alive p then _ else st)
+  rw [ite_eq_left (alive_of_vword_ne_zero ha)]
 
 theorem tab_vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (c : Fin numCls) :
-    (st.vclear p v).tab c = (st.setVword p v 0).tab c := tab_vfree _ _ _ _
+    (st.vclear p v).tab c = (st.setVword p v 0).tab c := by
+  rw [vclear_eq]; exact tab_vfree _ _ _ _
 
 theorem alive_vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k' : K} (q : Ptr k') :
     (st.vclear p v).alive q = st.alive q :=
@@ -3594,11 +3673,11 @@ theorem get_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
 /-- A push in place does not move the top: it writes inside a block that is already there. -/
 theorem heapTop_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
     (st.vpushIn p v x).heapTop = st.heapTop := by
-  simp only [Store.vpushIn, Store.heapTop, heapTab_modifyHeap]
+  simp only [Store.vpushIn, Store.vpushInAt, Store.heapTop, heapTab_modifyHeap]
 
 theorem heapHead_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (c : Nat) :
     (st.vpushIn p v x).heapHead c = st.heapHead c := by
-  simp only [Store.vpushIn, Store.heapHead, heapTab_modifyHeap]
+  simp only [Store.vpushIn, Store.vpushInAt, Store.heapHead, heapTab_modifyHeap]
 
 /-- What the heap reads after a push in place: `x`'s words after the last element, the new length
 at the block's first word, and every other word as it was. -/
@@ -3609,8 +3688,8 @@ theorem heapRead_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : Vec
         elemWord (vcodec v) x (j - (st.vword p v + st.vsize p v))
       else if j = st.vword p v then st.vlen p v + 1
       else st.heapRead j := by
-  simp only [Store.vpushIn, Store.heapRead, Store.vsize, heapTab_modifyHeap, read_writeFnAux,
-    Nat.add_zero, Mem.read_write]
+  simp only [Store.vpushIn, Store.vpushInAt, Store.heapRead, Store.vsize, heapTab_modifyHeap,
+    read_writeFnAux, Nat.add_zero, Mem.read_write]
   rfl
 
 theorem heapRead_vpushIn_len (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
@@ -3745,21 +3824,38 @@ theorem pushWords_elem (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy
     ite_eq_right (show ¬ (st.vsize p v + t < st.vsize p v) by omega)]
   simp only [elemWord, Nat.add_sub_cancel_left, dite_eq_left ht]
 
-/-! #### The two branches -/
+/-! #### The two branches
+
+`vpush`'s body reads the slot word once and the length word once and tests the room as an
+inequality, so these two equations are where that form is tied back to the two numbers the
+statements are about: `vlen_of_vword_ne_zero` for the length and `szCls_add_eq_iff` for the test.
+Everything below reads the branches only through them. -/
+
+/-- With a block there, the length is the block's first word — which is what `vpush` reads. -/
+theorem vlen_of_vword_ne_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k)
+    (ha : st.vword p v ≠ 0) : st.vlen p v = st.heapRead (st.vword p v) := by
+  simp only [Store.vlen, ite_eq_right ha]
 
 theorem vpush_eq_in (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
     (ha : st.vword p v ≠ 0)
     (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) :
     st.vpush p v x = st.vpushIn p v x := by
-  simp only [Store.vpush]
-  rw [ite_eq_left ⟨ha, hc⟩]
+  have hl : st.heapRead (st.vword p v) = st.vlen p v := (vlen_of_vword_ne_zero st p v ha).symm
+  have hs : 1 + st.vlen p v * (vcodec v).words = st.vsize p v := rfl
+  simp only [Store.vpush, Store.vpushIn, ite_eq_right ha, hl, hs, Nat.one_shiftLeft,
+    ite_eq_left ((szCls_add_eq_iff _ _).mp hc)]
 
 theorem vpush_eq_move (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
     (hn : ¬ (st.vword p v ≠ 0 ∧
       szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v))) :
     st.vpush p v x = st.vnewWords p v (st.pushWords p v x) := by
   simp only [Store.vpush]
-  rw [ite_eq_right hn]
+  by_cases ha : st.vword p v = 0
+  · rw [ite_eq_left ha]
+  have hl : st.heapRead (st.vword p v) = st.vlen p v := (vlen_of_vword_ne_zero st p v ha).symm
+  have hs : 1 + st.vlen p v * (vcodec v).words = st.vsize p v := rfl
+  simp only [ite_eq_right ha, hl, hs, Nat.one_shiftLeft]
+  rw [ite_eq_right fun h => hn ⟨ha, (szCls_add_eq_iff _ _).mpr h⟩]
 
 theorem VecWf.vpush {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
     VecWf (st.vpush p v x) := by
@@ -3980,7 +4076,7 @@ theorem allocSeqW_zeroW (k : K) (wr : Nat → Mem → Nat → Mem) (hwr : ∀ i,
 
 theorem wf_setVword {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) :
     Wf (st.setVword p v a) := by
-  unfold Store.setVword
+  unfold Store.setVword Store.setVwordU
   split
   · exact wf_modifyTab h _ _ (tabWf_of_hdr (h.tabs _) (by cases st.tab (cls k); rfl)
       (by cases st.tab (cls k); rfl) (by cases st.tab (cls k); rfl))
@@ -3990,7 +4086,8 @@ theorem wf_vmallocWrite {st : Store K} (h : Wf st) (ws : Array Nat) :
     Wf (st.vmallocWrite ws).2 := wf_vmallocFn h _ _
 
 theorem wf_vclear {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) :
-    Wf (st.vclear p v) := wf_vfree (wf_setVword h p v 0) _ _
+    Wf (st.vclear p v) := by
+  rw [vclear_eq]; exact wf_vfree (wf_setVword h p v 0) _ _
 
 theorem wf_vnewWords {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
     (ws : Array Nat) : Wf (st.vnewWords p v ws) := by
@@ -4004,7 +4101,7 @@ theorem wf_vnew {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
 
 theorem wf_vpushIn {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
     Wf (st.vpushIn p v x) := by
-  unfold Store.vpushIn
+  unfold Store.vpushIn Store.vpushInAt
   exact wf_modifyHeap h _
 
 theorem wf_vmove {st : Store K} (hw : Wf st) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
