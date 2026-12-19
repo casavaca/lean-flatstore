@@ -172,6 +172,14 @@ private inductive FieldForm where
   values of the type, with the kinds it names qualified. -/
   | vec (elem : Term)
 
+/-- A term with the parentheses around it peeled off, so that `(Vec α)` reads as `Vec α`. A
+vector's element type is written in brackets when it is an application, so this is what the
+element of `Vec (Vec α)` has to be looked at through. -/
+private partial def unparen (stx : Term) : Term :=
+  match stx with
+  | `(($x)) => unparen x
+  | _ => stx
+
 /-- Which of the two a field's type is. A bare kind name with a `?` after it is an own field; a
 bare kind name without one would be an own field that is never empty, which is not supported yet;
 anything else is a value, and the kinds its type names are qualified. -/
@@ -189,6 +197,17 @@ private def classifyField (schema : Name) (kinds : Array Name) (fieldName : Iden
         does not own what it points at, write `{fieldName.getId} : Ptr {n}`."
   if let `($f:ident $a:term) := ty then
     if f.getId == `Vec then
+      if let `($g:ident $_:term) := unparen a then
+        if g.getId == `Vec then
+          withRef a <| throwError "the vector field `{fieldName.getId}` has elements that are \
+            themselves vectors, which is not supported yet.\n\n\
+            An element of a vector field is a value of a type with a `Codec`, held in the words \
+            the codec gives; a vector is a block of the store's heap, which no `Codec` \
+            describes. Nesting needs the outer block's word to hold the inner block's address, \
+            and the invariant to keep the inner blocks apart from every other block and from the \
+            free lists; `TODO.md` says what that takes. Write the inner vectors as objects of a \
+            kind of their own, each with a `Vec α` field, and hold their handles here as \
+            `Vec (Ptr thatKind)`; such an object is not owned, so free it through its handle."
       return .vec ⟨← qualifyKinds schema kinds a⟩
   return .data ⟨← qualifyKinds schema kinds ty⟩
 

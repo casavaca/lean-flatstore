@@ -132,4 +132,23 @@ slot_schema VecNoCodec where
   node where
     xs : Vec String
 
+/-! A vector of vectors is caught where the inner `Vec` is written, and not by the missing
+`Codec`: the element of a nested field is a block of the heap, which no codec describes. -/
+
+/--
+error: the vector field `rows` has elements that are themselves vectors, which is not supported
+yet.
+
+An element of a vector field is a value of a type with a `Codec`, held in the words the codec
+gives; a vector is a block of the store's heap, which no `Codec` describes. Nesting needs the
+outer block's word to hold the inner block's address, and the invariant to keep the inner blocks
+apart from every other block and from the free lists; `TODO.md` says what that takes. Write the
+inner vectors as objects of a kind of their own, each with a `Vec α` field, and hold their handles
+here as `Vec (Ptr thatKind)`; such an object is not owned, so free it through its handle.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema VecOfVec where
+  node where
+    rows : Vec (Vec UInt32)
+
 end MacroErrors

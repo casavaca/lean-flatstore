@@ -8,6 +8,62 @@
   them with it needs an iterative walk (a long chain would overflow the stack as a recursion), makes
   `free` no longer constant time, and needs a termination argument; `put` currently allows a cycle
   of owners, so either `put` rejects cycles or the walk handles them.
+- **Vectors of vectors.** `slot_schema` reports `rows : Vec (Vec α)` as not supported yet, where the
+  inner `Vec` is written. The design below is settled and was run; what is missing is the proofs.
+
+  **The representation.** The slot's word holds the address of an *outer* block `[len, b0, b1, …]`,
+  one word an element, and each `bi` is the address of an *inner* block `[len_i, e0, …]` whose
+  elements are as wide as `α`'s codec; `0` is no block, in the outer word as in the slot. An inner
+  block is reached only through the one word of the outer block that holds it, no operation hands
+  that word to a caller and none copies it elsewhere, so the outer block is its sole owner and
+  freeing the field frees the inner blocks. **The depth is the type's, not the data's**: `Vec (Vec
+  α)` is two levels because `Vec` occurs twice in a finite Lean type, so the code that clears or
+  builds a field is a fixed nest of loops over the lengths — no recursion on data and no
+  termination argument. A third level is one more loop and one more index in the locator below.
+
+  **The invariant.** Every block of the heap is held at one *locator*: a slot word (a plain vector
+  field, or a nested field's outer block) or a word of an outer block (an inner block). Writing the
+  locators down as one type — `.vec p v`, `.outer p u`, `.inner p u i`, with `addr`, `end` and
+  `key`, where an inner locator past the outer vector's length has address `0` — turns the five
+  clauses that one clause per pair of sorts would need into three: a block is below the top, two
+  blocks at different keys do not overlap, and a block overlaps no free block. `VecWf` already says
+  that of a plain field against a plain field, so the new structure asks only that one of the two
+  locators is not a plain field's, and it goes beside `VecWf` rather than inside it, so no committed
+  statement changes. Its free-block clause quantifies over the family of lists the heap's class
+  heads thread: a store threads exactly one such family, because a head says whether its list is
+  empty and, when it is not, names its first block and the head of its tail.
+
+  **What each operation reduces to** is step 2a's three-way classification, unchanged. Clearing one
+  element is case (b), a tracked block relabelled free, plus a write inside the outer block, case
+  (c). Setting one element is (b) then (a) then (c). Building a whole field writes the outer block
+  into the slot **before** the inner blocks are made, so that at every step of the fill the blocks
+  made so far are reachable and the invariant holds of the store in hand, and an element not filled
+  yet reads `0`. Clearing a whole field zeroes each element's word as it frees its block, for the
+  same reason: it costs one heap write an element and keeps every intermediate store well-formed.
+
+  **The one fact the allocator has to give** is that the block a `vmalloc` hands out is apart from
+  every nested block: it is either the room above the old top, which every block ends below, or the
+  head of a class's free list, which every block is apart from. That is fifteen lines and it is what
+  makes an allocation for a plain field safe in a store that also has nested fields.
+
+  **What is left is the proofs.** The nested invariant has to be carried through every operation
+  that touches the heap or a slot word — counted in `FlatStore/MemPrim/Spec.lean`: 25 theorems build
+  a `VecWf` and 7 build a `FreeWf`, and the vector section is 2997 lines and 274 declarations — and
+  then through the nested operations themselves, whose fills and clears are inductions that carry
+  `Wf`, `VecWf` and the nested invariant together. A plain field's `vclear` was carried through the
+  new invariant as a check on that count and came out at 109 lines, on top of 76 of machinery the
+  other operations reuse. Keeping the nested blocks in a heap of their own,
+  a second heap table beside the first, would make the plain operations preserve the nested
+  invariant by congruence alone and drop the clauses that cross the two sorts; it costs a second top
+  and a second set of free lists.
+
+  **A user can nest by hand today**, and the error message says so: write the inner vectors as
+  objects of a kind of their own, each with a `Vec α` field, and hold their handles as
+  `Vec (Ptr thatKind)`. That works and costs a slot an inner vector and one more indirection and
+  liveness test a read; what it does not give is ownership — freeing the outer object leaves those
+  objects alive, so they are freed through their handles.
+
+  Vector elements that own objects (`Vec kind?`) wait on the owning-store design above.
 
 ## Performance
 
