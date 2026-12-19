@@ -70,9 +70,21 @@ no store object. A second field was measured at +7.7% instructions on `gen`. -/
 structure Store (K : Type) [Schema K] where
   tabs : Vector Table (numCls + 1)
 
-/-- A slot map with no objects. The heap entry is `Table.empty` too: its `fld` is the heap's
-memory, empty, and its `next` is the heap's top, `1`. -/
-def Store.empty : Store K := ⟨Vector.replicate (numCls + 1) Table.empty⟩
+/-- The index of the heap in `Store.tabs`: the entry after the last class. -/
+abbrev Store.heapIx : Nat := numCls
+
+theorem Store.heapIx_lt : Store.heapIx < numCls + 1 := Nat.lt_succ_self _
+
+/-- The table that holds a heap with no block: both memories empty and the top `1`.
+
+It is not `Table.empty`, whose header memory holds the retired header of slot `0`. The heap's
+header memory is its table of free-list heads (`Store.heapHead`), so a non-zero word `0` there
+would be read as a first free block of class `0` at an address no `vmalloc` ever handed out. -/
+def Table.heapEmpty : Table := ⟨Mem.empty, Mem.empty, 1, 0⟩
+
+/-- A slot map with no objects and a heap with no block. -/
+def Store.empty : Store K :=
+  ⟨(Vector.replicate (numCls + 1) Table.empty).set Store.heapIx Table.heapEmpty Store.heapIx_lt⟩
 
 instance : Inhabited (Store K) := ⟨Store.empty⟩
 
@@ -89,7 +101,9 @@ def Store.reserve (st : Store K) (k : K) (n : Nat) : Store K :=
     (Store.empty : Store K).reserve k n = Store.empty := by
   refine congrArg _ (Vector.ext fun i hi => ?_)
   simp only [Store.empty, Table.withCapacity_eq_empty, Vector.getElem_set, Vector.getElem_replicate]
-  split <;> rfl
+  have hc := (cls k).isLt
+  have hh : Store.heapIx = numCls := rfl
+  split <;> split <;> first | rfl | (exfalso; omega)
 
 /-- A slot map with no objects and room for the ones `caps` names: an entry `(k, n)` asks for room
 for `n` objects of kind `k`'s **size class**.
@@ -867,31 +881,34 @@ at its last generation is retired instead and stays off the list. -/
 
 /-! ## The heap
 
-A store also holds a **heap**: a memory of words that the slots do not own and that only grows,
-for blocks of any length. A slot holds the address of a block in one of its words; the block is
-reached through the heap and never through the class's field memory. Nothing here frees: `malloc`
-is a bump allocator, and a block is never reused.
+A store also holds a **heap**: a memory of words that the slots do not own, for blocks of any
+length. A slot holds the address of a block in one of its words; the block is reached through the
+heap and never through the class's field memory.
+
+There are two allocators over the one heap. `malloc` is a bump allocator: it hands out `n` words at
+the top, nothing frees them, and a block is never reused. `vmalloc` and `vfree`, below, are the
+size-class allocator the vector fields' blocks come from, which does take a block back.
 
 The heap is the last entry of `Store.tabs`, at index `numCls` (`Store.heapIx`), and it is a
-`Table` used for two of its four fields: `fld` is the heap's memory and `next` is its **top**, the
-first address no `malloc` has handed out. Address `0` is never handed out, so a slot's word of `0`
-means *no block*: the top starts at `1`, as a table's `next` does. The entry's `hdr` and `freeHead`
-are unused.
+`Table` with the fields used this way:
+
+* `fld` is the heap's memory. The first word of a block that is on a free list holds the link, the
+  next block on that list;
+* `next` is the **top**, the first address neither allocator has handed out. Address `0` is never
+  handed out, so a slot's word of `0` means *no block*: the top starts at `1`, as a table's `next`
+  does;
+* `hdr` is the table of free-list heads: word `c` is the first block of class `c`, `0` for none;
+* `freeHead` is unused.
 
 It is an entry of the vector, and not a field of `Store`, so that `Store` stays a structure with
 one field, which the compiler erases: a store is a bare `Array Table` and no operation builds a
 store object. A second field was measured at +7.7% instructions on `gen`.
 -/
 
-/-- The index of the heap in `Store.tabs`: the entry after the last class. -/
-abbrev Store.heapIx : Nat := numCls
-
-theorem Store.heapIx_lt : Store.heapIx < numCls + 1 := Nat.lt_succ_self _
-
 /-- The table that holds the heap: `fld` is its memory and `next` is its top. -/
 @[inline] def Store.heapTab (st : Store K) : Table := st.tabs[Store.heapIx]'Store.heapIx_lt
 
-/-- The first address of the heap that no `malloc` has handed out. -/
+/-- The first address of the heap that neither allocator has handed out. -/
 @[inline] def Store.heapTop (st : Store K) : Nat := st.heapTab.next
 
 /-- The word at address `a` of the heap; `0` where nothing was written. -/
@@ -946,6 +963,81 @@ table. Its address is the old top. -/
       (next, ⟨tabs.set Store.heapIx ⟨hdr, writeWords fld next ws, next + ws.size, head⟩
         Store.heapIx_lt⟩)
 
+/-! ### Blocks of a size class
+
+A vector field's block is allocated by a second allocator over the same heap, one that does take a
+block back: `vmalloc` and `vfree`, over **size classes**, the way the slot map's tables keep their
+free slots. A block of `n` words belongs to class `szCls n`, which has room for `2 ^ szCls n`
+words, and each class has a free list. `vmalloc n` takes the first block of its class's list when
+there is one, and grows the heap by `2 ^ szCls n` words when there is not; `vfree a n` puts the
+block at `a` back on the list of class `szCls n`. Nothing is moved and nothing is merged, so a
+block's address and its class are all there is to say about it.
+
+The lists live in the heap table's two fields the bump allocator does not use. `hdr` is the table
+of heads: word `c` is the first block of class `c`. A free block's first word holds the link in the
+encoding of a dead slot's header, `deadHdr link 0`, so that a class's list **is** a `FreeList` of
+`Spec.lean`'s inductive — the same one the free slots of a class's table are — and the one
+`linkOf` reads both.
+
+A block's class is a function of its length alone, so a block stores no capacity word: `vlen` and
+`vget` read `[len, e0, …]` and `Store.vend` computes the room from the length.
+-/
+
+/-- The size class of a block of `n` words: the least `c` with `n ≤ 2 ^ c`. -/
+def szCls (n : Nat) : Nat := if n ≤ 1 then 0 else Nat.log2 (n - 1) + 1
+
+/-- Write `w 0, w 1, …` at `a + i, a + i + 1, …`, `n` words. -/
+@[specialize] def writeFnAux (w : Nat → Nat) (a : Nat) : (n i : Nat) → Mem → Mem
+  | 0, _, m => m
+  | n + 1, i, m => writeFnAux w a n (i + 1) (m.write (a + i) (w i))
+
+/-- The first block on the free list of class `c`, `0` when the list is empty. -/
+@[inline] def Store.heapHead (st : Store K) (c : Nat) : Nat := st.heapTab.hdr.read c
+
+/-- `vmalloc` on the heap's table: the address of a block of class `szCls n`, and the table without
+it. The first block of the class's list if there is one — the list's head becomes that block's
+link — and otherwise the top, which moves `2 ^ szCls n` words on. Nothing is written but the
+head, so a block holds what it held before. -/
+@[inline] def Table.vmallocT (t : Table) (n : Nat) : Nat × Table :=
+  let c := szCls n
+  let h := t.hdr.read c
+  if h = 0 then (t.next, ⟨t.hdr, t.fld, t.next + 2 ^ c, t.freeHead⟩)
+  else (h, ⟨t.hdr.write c (linkOf (t.fld.read h)), t.fld, t.next, t.freeHead⟩)
+
+/-- `vmallocT`, and then the words `w 0, …, w (n - 1)` written at the block. -/
+@[inline] def Table.vmallocFnT (t : Table) (n : Nat) (w : Nat → Nat) : Nat × Table :=
+  match t.vmallocT n with
+  | (a, ⟨hdr, fld, next, head⟩) => (a, ⟨hdr, writeFnAux w a n 0 fld, next, head⟩)
+
+/-- `vfree` on the heap's table: the block at `a`, of `n` words, goes to the front of the free list
+of class `szCls n`, its first word becoming the link. The address `0` is no block and frees
+nothing. -/
+@[inline] def Table.vfreeT (t : Table) (a n : Nat) : Table :=
+  if a = 0 then t
+  else
+    let c := szCls n
+    ⟨t.hdr.write c a, t.fld.write a (deadHdr (t.hdr.read c) 0), t.next, t.freeHead⟩
+
+/-- A block of `n` words from the size-class allocator, holding `w 0, …, w (n - 1)`: its address, and the store, in one pass
+over the heap's table. -/
+@[inline] def Store.vmallocFn (st : Store K) (n : Nat) (w : Nat → Nat) : Nat × Store K :=
+  match st with
+  | ⟨tabs⟩ =>
+    let t := tabs[Store.heapIx]'Store.heapIx_lt
+    let tabs := clearTab tabs Store.heapIx Store.heapIx_lt t
+    match t.vmallocFnT n w with
+    | (a, t') => (a, ⟨tabs.set Store.heapIx t' Store.heapIx_lt⟩)
+
+/-- A block of the size-class allocator that holds `ws`. -/
+@[inline] def Store.vmallocWrite (st : Store K) (ws : Array Nat) : Nat × Store K :=
+  st.vmallocFn ws.size fun i => ws.getD i 0
+
+/-- Give the block at `a`, which was allocated for `n` words, back to the heap: it goes on the free
+list of its class and a later `vmalloc` of that class hands it out again. `0` is no block and this
+changes nothing. -/
+@[inline] def Store.vfree (st : Store K) (a n : Nat) : Store K :=
+  st.modifyHeap fun t => t.vfreeT a n
+
 /-! ## Vector fields
 
 A vector field of an object (`VecSchema`) holds the address of a block of the heap, `[len, e0, e1,
@@ -984,19 +1076,20 @@ that has no block. -/
   let a := st.vword p v
   if a = 0 then 0 else st.heapRead a
 
-/-- The address one past the last word of the block of a vector field, `1 + 0` where there is no
-block (it is only meaningful for a block). -/
+/-- The words of the vector in its block: the length and the elements. The block is the room its
+size class gives that many words. -/
+@[inline] def Store.vsize (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
+  1 + st.vlen p v * (vcodec v).words
+
+/-- The address one past the last word of the block of a vector field (it is only meaningful for a
+block): the block starts at the slot's word and has the room of its size class, which is a function
+of the length and so needs no capacity word of its own. -/
 @[inline] def Store.vend (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
-  st.vword p v + 1 + st.vlen p v * (vcodec v).words
+  st.vword p v + 2 ^ szCls (st.vsize p v)
 
 /-- Element `i` of a vector field, read from the block's words. -/
 @[inline] def Store.vget (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) : VecTy v :=
   (vcodec v).decN fun j => st.heapRead (st.vword p v + 1 + i * (vcodec v).words + j.val)
-
-/-- Write `w 0, w 1, …` at `a + i, a + i + 1, …`, `n` words. -/
-@[specialize] def writeFnAux (w : Nat → Nat) (a : Nat) : (n i : Nat) → Mem → Mem
-  | 0, _, m => m
-  | n + 1, i, m => writeFnAux w a n (i + 1) (m.write (a + i) (w i))
 
 /-- Element `i` of a vector field becomes `x`, when `i` is below the length; otherwise nothing
 changes. -/
@@ -1019,13 +1112,20 @@ def blockWords {α : Type} (c : FieldCodec α) (arr : Array α) : Array Nat :=
       c.encN arr[(t.val - 1) / c.words] ⟨(t.val - 1) % c.words, Nat.mod_lt _ h.1⟩
     else 0
 
-/-- The vector field of a live object becomes `arr`, in a block of its own at the top of the heap;
-the old block, if there was one, stays where it was (nothing frees). A dead object changes
-nothing. -/
+/-- The vector field of a live object becomes empty and its block, if it had one, goes back to the
+heap. A dead object, and a field with no block, change nothing. -/
+@[inline] def Store.vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Store K :=
+  let a := st.vword p v
+  let n := st.vsize p v
+  (st.setVword p v 0).vfree a n
+
+/-- The vector field of a live object becomes `arr`, in a block of its own; the old block, if there
+was one, goes back to the heap first, so a vector replaced by one of the same size class keeps its
+place. A dead object changes nothing. -/
 @[inline] def Store.vnew (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v)) :
     Store K :=
   if st.alive p then
-    match st.mallocWrite (blockWords (vcodec v) arr) with
+    match (st.vclear p v).vmallocWrite (blockWords (vcodec v) arr) with
     | (a, st') => st'.setVword p v a
   else st
 

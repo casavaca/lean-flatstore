@@ -68,7 +68,8 @@ def s4 : V.Store := V.bag.setPtsAt! s3 r1.ptr 0 ⟨100, 200⟩
 #guard V.bag.numsToArray s4 r1.ptr == #[10, 99, 30]
 #guard V.bag.tag s4 r1.ptr == 7
 
--- Replacing a vector makes a new block; the other vectors are unchanged and the old block leaks.
+-- Replacing a vector makes a new block and gives the old one back to the heap; the other vectors
+-- are unchanged.
 def s5 : V.Store := V.bag.setNums s4 r1.ptr #[1, 2, 3, 4, 5]
 #guard V.bag.numsToArray s5 r1.ptr == #[1, 2, 3, 4, 5]
 #guard V.bag.ptsToArray s5 r1.ptr == #[⟨100, 200⟩, ⟨3, 4⟩]
