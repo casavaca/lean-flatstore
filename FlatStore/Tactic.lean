@@ -17,6 +17,10 @@ unfolded to the operations that made it and the laws apply to it.
 law at a time; the fact that is left at the bottom is the one the caller holds, which `assumption`
 finds. A generated schema adds its accessors to the set, so a goal written in `OwnGraph.node.alive`
 becomes one about `OwnMap.alive` before the laws run.
+
+What is left can also be the caller's fact and a little arithmetic rather than the fact itself: a
+`push` makes the length `n + 1`, so an index below `n` is below the length by one step of `omega`,
+which is the last tactic tried and runs only where the others have failed.
 -/
 
 namespace FlatStore
@@ -34,9 +38,9 @@ macro_rules
   | `(tactic| own_tactic) =>
     `(tactic| first
         | (simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *] <;>
-            first | rfl | assumption | decide)
+            first | rfl | assumption | decide | omega)
         | (simp_all +zetaDelta (maxDischargeDepth := 12) only [own_facts] <;>
-            first | rfl | assumption | decide)
+            first | rfl | assumption | decide | omega)
         | assumption
         | decide
         | fail "own_tactic could not prove this condition of the operation.\n\n\

@@ -9,6 +9,13 @@ operation every object's data field and three vectors are read back and compared
 a block that overlapped another, an old block that was reused, or a write that landed one word off
 fails at the operation that did it.
 
+The operations are `new` and `free` of each kind, a write to one element, a write to the whole
+vector, a write to the data field, a **push** of one element, and a **move** of a whole vector from
+one object's field to another's. Those last two are the operations whose mechanics the model cannot
+see: whether a push went in where the block was or moved the vector to a bigger block, and that a
+move neither copies an element nor makes a block, show up only in the top, which is why the top is
+predicted below.
+
 ## The model also predicts the top of the heap, so a leaked block fails
 
 A block that is never given back cannot be seen by reading the vectors — it is simply heap the
@@ -22,8 +29,8 @@ vector field or on that class's free list, because a block never changes class a
 so the list is empty exactly when every block of the class is live, and that is exactly when
 `vmalloc` grows the heap by one more `2 ^ c`. So the number of class-`c` blocks the allocator ever
 made is the high-water mark of the live ones, which the model counts from its own arrays after
-every operation — no intermediate state of an operation passes it, because `vnew` frees before it
-allocates and `new` allocates one block at a time.
+every operation — no intermediate state of an operation passes it, because `vnew` and a push that
+has to move both free before they allocate, and `new` allocates one block at a time.
 
 A leak makes the store's top run ahead of the model's; `free` not giving a block back, or `vnew`
 asking for a block before it hands the old one over, both fail here at the first operation that
@@ -116,7 +123,7 @@ def check (s : Sys) : Option String := Id.run do
 /-- One random operation. -/
 def step (s : Sys) (r : Nat) : Sys × Nat :=
   let r := next r
-  let op := (r >>> 33) % 11
+  let op := (r >>> 33) % 16
   let r := next r
   let pick := r >>> 33
   let r := next r
@@ -199,7 +206,7 @@ def step (s : Sys) (r : Nat) : Sys × Nat :=
         let t := (pick2 % 1000).toUInt32
         ({ s with st := V.bag.setTag s.st p t, bags := s.bags.set! bi (p, some { m with tag := t }) }, r)
     else (s, r)
-  | _ =>
+  | 10 =>
     if h : oi < s.others.size then
       let (p, m?) := s.others[oi]
       match m? with
@@ -212,6 +219,72 @@ def step (s : Sys) (r : Nat) : Sys × Nat :=
             ({ s with st := st, others := s.others.set! oi (p, some (ys.set! i 77)) }, r)
           else (s, r)
         | none => (s, r)
+    else (s, r)
+  -- The three pushes. A push onto a dead object changes nothing, which is what the `none` branch
+  -- leaves; a push onto a live one is the model's `Array.push`, whatever the block does.
+  | 11 | 12 =>
+    if h : bi < s.bags.size then
+      let (p, m?) := s.bags[bi]
+      match m? with
+      | none => (s, r)
+      | some m =>
+        if op = 11 then
+          let x : UInt32 := (pick2 % 1000).toUInt32
+          let m' := { m with nums := m.nums.push x }
+          ({ s with st := V.bag.pushNums s.st p x, bags := s.bags.set! bi (p, some m') }, r)
+        else
+          let y : Pt := mkPt pick2
+          let m' := { m with pts := m.pts.push y }
+          ({ s with st := V.bag.pushPts s.st p y, bags := s.bags.set! bi (p, some m') }, r)
+    else (s, r)
+  | 13 =>
+    if h : oi < s.others.size then
+      let (p, m?) := s.others[oi]
+      match m? with
+      | none => (s, r)
+      | some ys =>
+        let z : UInt64 := (pick2 % 1000).toUInt64
+        ({ s with st := V.other.pushYs s.st p z, others := s.others.set! oi (p, some (ys.push z)) },
+          r)
+    else (s, r)
+  -- The two moves, each followed by an empty `setNums`/`setYs` of the field the vector left.
+  -- The move itself leaves that field with **no block**, which the model — an `Array` per field —
+  -- has no way to say: an empty array is a block of one word, the length. Setting it empty is what
+  -- brings the two back into step, and it also exercises the block the move gave back, since an
+  -- empty vector takes a class-0 block.
+  | 14 =>
+    let bj := if nb = 0 then 0 else pick2 % nb
+    if h : bi < s.bags.size then
+      if h2 : bj < s.bags.size then
+        let (p, mp?) := s.bags[bi]'h
+        let (q, mq?) := s.bags[bj]'h2
+        match V.bag.moveNums? s.st p q with
+        | none => (s, r)
+        | some st =>
+          match mp?, mq? with
+          | some mp, some mq =>
+            let bags := s.bags.set! bi (p, some { mp with nums := #[] })
+            let bags := bags.set! bj (q, some { mq with nums := mp.nums })
+            ({ s with st := V.bag.setNums st p #[], bags := bags }, r)
+          | _, _ => ({ s with st := st }, r)
+      else (s, r)
+    else (s, r)
+  | _ =>
+    let oj := if no = 0 then 0 else pick2 % no
+    if h : oi < s.others.size then
+      if h2 : oj < s.others.size then
+        let (p, mp?) := s.others[oi]'h
+        let (q, mq?) := s.others[oj]'h2
+        match V.other.moveYs? s.st p q with
+        | none => (s, r)
+        | some st =>
+          match mp?, mq? with
+          | some mp, some _ =>
+            let others := s.others.set! oi (p, some #[])
+            let others := others.set! oj (q, some mp)
+            ({ s with st := V.other.setYs st p #[], others := others }, r)
+          | _, _ => ({ s with st := st }, r)
+      else (s, r)
     else (s, r)
 
 def main (args : List String) : IO UInt32 := do

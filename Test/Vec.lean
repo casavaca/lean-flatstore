@@ -138,6 +138,97 @@ def grown : Nat → V.Store → V.Store
 
 #guard (grown 10 V.Store.empty).heapTop == 1 + 10 * (4 + 8)
 
+/-! ## Pushing one element
+
+A block's room is its size class's, so a push either fits where the block is or moves the vector to
+a block of the next class up — at least double the room — giving the old block back. `r1`'s two
+fields show both: `nums` holds `1 + 3` words in a class-2 block of four, so it is full and a push
+moves it to a class-3 block of eight at the top; `pts` holds `1 + 2 * 2` in a class-3 block of
+eight, so a push writes the element where the block already is and the top does not move. -/
+
+#guard V.bag.numsToArray (V.bag.pushNums r1.store r1.ptr 7) r1.ptr == #[10, 20, 30, 7]
+#guard V.bag.numsLength (V.bag.pushNums r1.store r1.ptr 7) r1.ptr == 4
+#guard (V.bag.pushNums r1.store r1.ptr 7).heapTop == 21
+#guard V.bag.ptsToArray (V.bag.pushNums r1.store r1.ptr 7) r1.ptr == #[⟨1, 2⟩, ⟨3, 4⟩]
+#guard V.bag.tag (V.bag.pushNums r1.store r1.ptr 7) r1.ptr == 7
+
+-- A second push into the class-3 block it has just moved to fits, so the top stays at 21.
+#guard (V.bag.pushNums (V.bag.pushNums r1.store r1.ptr 7) r1.ptr 8).heapTop == 21
+#guard V.bag.numsToArray (V.bag.pushNums (V.bag.pushNums r1.store r1.ptr 7) r1.ptr 8) r1.ptr ==
+  #[10, 20, 30, 7, 8]
+
+-- `pts` has the room, so its push moves nothing.
+#guard V.bag.ptsToArray (V.bag.pushPts r1.store r1.ptr ⟨9, 9⟩) r1.ptr ==
+  #[⟨1, 2⟩, ⟨3, 4⟩, ⟨9, 9⟩]
+#guard (V.bag.pushPts r1.store r1.ptr ⟨9, 9⟩).heapTop == 13
+#guard V.bag.numsToArray (V.bag.pushPts r1.store r1.ptr ⟨9, 9⟩) r1.ptr == #[10, 20, 30]
+
+-- Another object of another kind keeps its vector.
+#guard V.other.ysToArray (V.bag.pushNums r2.store r1.ptr 7) r2.ptr == #[5, 6]
+
+-- A dead object's vector cannot be pushed: nothing changes, the top included.
+#guard V.bag.numsLength (V.bag.pushNums freed1 r1.ptr 5) r1.ptr == 0
+#guard (V.bag.pushNums freed1 r1.ptr 5).heapTop == 13
+
+/-- `n` pushes onto an empty `nums`, with the top after each. The vector starts as the one-word
+block an empty `setNums` leaves, at 13, so the top starts at 14. -/
+def pushes (n : Nat) : V.Store × Array Nat := Id.run do
+  let mut s := V.bag.setNums r1.store r1.ptr #[]
+  let mut tops : Array Nat := #[]
+  for i in [0:n] do
+    s := V.bag.pushNums s r1.ptr i.toUInt32
+    tops := tops.push s.heapTop
+  return (s, tops)
+
+#guard (V.bag.setNums r1.store r1.ptr #[]).heapTop == 14
+#guard V.bag.numsToArray (pushes 20).1 r1.ptr == Array.ofFn (n := 20) fun i => i.val.toUInt32
+#guard V.bag.ptsToArray (pushes 20).1 r1.ptr == #[⟨1, 2⟩, ⟨3, 4⟩]
+
+-- The top after each of twenty pushes. It moves only where the vector crosses a size class — five
+-- times in twenty pushes — and the third push lands in the class-2 block that the empty `setNums`
+-- gave back, so the top does not move there either. Twenty-one words of vector live in a heap of
+-- seventy-two, which is the room of the classes the vector has passed through.
+#guard (pushes 20).2 ==
+  #[16, 16, 16, 24, 24, 24, 24, 40, 40, 40, 40, 40, 40, 40, 40, 72, 72, 72, 72, 72]
+
+/-! ## Moving a vector from one object to another
+
+A move writes two slot words and gives the arriving field's own block back; no block is made and no
+element is copied, so the top does not move however long the vector is. `r8`'s `nums` holds
+`1 + 5` words in a class-3 block of eight at 13 and its `pts` holds `1 + 1 * 2` in a class-2 block
+of four at 21, so the store's top is 25 before the move and 25 after it. -/
+
+def r8 : Alloced V.BagPtr V.Store := V.bag.new r1.store 9 #[1, 2, 3, 4, 5] #[⟨7, 7⟩]
+
+#guard r8.store.heapTop == 25
+
+/-- `r8`'s `nums` moves into `r1`'s: `r1`'s own four-word block goes back to its class's list, the
+address moves, and `r8`'s field is left empty. -/
+def moved : V.Store := V.bag.moveNums! r8.store r8.ptr r1.ptr
+
+#guard V.bag.numsToArray moved r1.ptr == #[1, 2, 3, 4, 5]
+#guard V.bag.numsLength moved r8.ptr == 0
+#guard moved.heapTop == 25
+-- Nothing else moved: the other field of either object, and the data fields.
+#guard V.bag.ptsToArray moved r1.ptr == #[⟨1, 2⟩, ⟨3, 4⟩]
+#guard V.bag.ptsToArray moved r8.ptr == #[⟨7, 7⟩]
+#guard V.bag.tag moved r1.ptr == 7
+#guard V.bag.tag moved r8.ptr == 9
+
+-- The block `r1` gave back is the one a three-element vector takes next, so the top still stands.
+#guard (V.bag.setNums moved r8.ptr #[8, 9, 10]).heapTop == 25
+#guard V.bag.numsToArray (V.bag.setNums moved r8.ptr #[8, 9, 10]) r8.ptr == #[8, 9, 10]
+#guard V.bag.numsToArray (V.bag.setNums moved r8.ptr #[8, 9, 10]) r1.ptr == #[1, 2, 3, 4, 5]
+
+-- A field of two-word elements moves the same way: it is the address that moves.
+#guard V.bag.ptsToArray (V.bag.movePts! r8.store r8.ptr r1.ptr) r1.ptr == #[⟨7, 7⟩]
+#guard V.bag.ptsLength (V.bag.movePts! r8.store r8.ptr r1.ptr) r8.ptr == 0
+
+-- What the `?` form answers: one object twice is no move, and a dead object is no move.
+#guard (V.bag.moveNums? r8.store r1.ptr r1.ptr).isNone
+#guard (V.bag.moveNums? (V.bag.free r8.store r1.ptr) r8.ptr r1.ptr).isNone
+#guard (V.bag.moveNums? r8.store r8.ptr r1.ptr).isSome
+
 /-! ## Laws, restated -/
 
 example (s : V.Store) (p : V.BagPtr) (i : Nat) (x : UInt32) (h : i < V.bag.numsLength s p) :
@@ -241,6 +332,96 @@ example (s : V.Store) (p : V.BagPtr) (a b : Array UInt32) (hp : V.bag.alive s p)
     (V.bag.setNums (V.bag.setNums s p a) p b).heapTop = (V.bag.setNums s p a).heapTop :=
   MemMap.heapTop_vnew_vnew s p V.BagVec.nums a b hp hc
 
+/-! ### The laws about pushing -/
+
+example (s : V.Store) (p : V.BagPtr) (x : UInt32) (hp : V.bag.alive s p) :
+    V.bag.numsLength (V.bag.pushNums s p x) p = V.bag.numsLength s p + 1 :=
+  V.bag.numsLength_pushNums s p x hp
+
+example (s : V.Store) (p : V.BagPtr) (x : UInt32) (hp : V.bag.alive s p) :
+    V.bag.numsGet (V.bag.pushNums s p x) p (V.bag.numsLength s p) = x :=
+  V.bag.numsGet_pushNums_last s p x hp
+
+example (s : V.Store) (p : V.BagPtr) (x : UInt32) (hp : V.bag.alive s p) (i : Nat)
+    (hi : i < V.bag.numsLength s p) :
+    V.bag.numsGet (V.bag.pushNums s p x) p i = V.bag.numsGet s p i hi :=
+  V.bag.numsGet_pushNums_old s p x hp i hi
+
+example (s : V.Store) (p : V.BagPtr) (x : UInt32) (hp : V.bag.alive s p) :
+    V.bag.numsToArray (V.bag.pushNums s p x) p = (V.bag.numsToArray s p).push x :=
+  V.bag.numsToArray_pushNums s p x hp
+
+/-- Another object of this kind, the other field of this one, and an object of another kind: each
+keeps its length. -/
+example (s : V.Store) (p q : V.BagPtr) (x : UInt32) (hne : q.raw ≠ p.raw) :
+    V.bag.numsLength (V.bag.pushNums s p x) q = V.bag.numsLength s q :=
+  V.bag.numsLength_pushNums_obj s p q x hne
+
+example (s : V.Store) (p q : V.BagPtr) (x : UInt32) :
+    V.bag.ptsLength (V.bag.pushNums s p x) q = V.bag.ptsLength s q :=
+  V.bag.ptsLength_pushNums s p x q
+
+example (s : V.Store) (p : V.BagPtr) (q : V.OtherPtr) (x : UInt32) :
+    V.other.ysLength (V.bag.pushNums s p x) q = V.other.ysLength s q :=
+  V.other.ysLength_pushNums s p x q
+
+example (s : V.Store) (p q : V.BagPtr) (x : UInt32) :
+    V.bag.tag (V.bag.pushNums s p x) q = V.bag.tag s q :=
+  V.bag.tag_pushNums s p q x
+
+/-! ### The laws about moving -/
+
+example (s : V.Store) (p q : V.BagPtr) (hp : V.bag.alive s p) (hq : V.bag.alive s q)
+    (hne : q.raw ≠ p.raw) :
+    V.bag.numsLength (V.bag.moveNums s p q hp hq hne) q = V.bag.numsLength s p :=
+  V.bag.numsLength_moveNums s p q hp hq hne
+
+example (s : V.Store) (p q : V.BagPtr) (hp : V.bag.alive s p) (hq : V.bag.alive s q)
+    (hne : q.raw ≠ p.raw) : V.bag.numsLength (V.bag.moveNums s p q hp hq hne) p = 0 :=
+  V.bag.numsLength_moveNums_src s p q hp hq hne
+
+example (s : V.Store) (p q : V.BagPtr) (hp : V.bag.alive s p) (hq : V.bag.alive s q)
+    (hne : q.raw ≠ p.raw) (i : Nat) (hi : i < V.bag.numsLength s p) :
+    V.bag.numsGet (V.bag.moveNums s p q hp hq hne) q i = V.bag.numsGet s p i hi :=
+  V.bag.numsGet_moveNums s p q hp hq hne i hi
+
+example (s : V.Store) (p q : V.BagPtr) (hp : V.bag.alive s p) (hq : V.bag.alive s q)
+    (hne : q.raw ≠ p.raw) :
+    V.bag.numsToArray (V.bag.moveNums s p q hp hq hne) q = V.bag.numsToArray s p :=
+  V.bag.numsToArray_moveNums s p q hp hq hne
+
+/-- The other field of either object, and the data fields, are as they were. -/
+example (s : V.Store) (p q x : V.BagPtr) (hp : V.bag.alive s p) (hq : V.bag.alive s q)
+    (hne : q.raw ≠ p.raw) :
+    V.bag.ptsLength (V.bag.moveNums s p q hp hq hne) x = V.bag.ptsLength s x :=
+  V.bag.ptsLength_moveNums s p q hp hq hne x
+
+example (s : V.Store) (p q : V.BagPtr) (x : V.OtherPtr) (hp : V.bag.alive s p)
+    (hq : V.bag.alive s q) (hne : q.raw ≠ p.raw) :
+    V.other.ysLength (V.bag.moveNums s p q hp hq hne) x = V.other.ysLength s x :=
+  V.other.ysLength_moveNums s p q hp hq hne x
+
+example (s : V.Store) (p q x : V.BagPtr) (hp : V.bag.alive s p) (hq : V.bag.alive s q)
+    (hne : q.raw ≠ p.raw) : V.bag.tag (V.bag.moveNums s p q hp hq hne) x = V.bag.tag s x :=
+  V.bag.tag_moveNums s p q hp hq hne x
+
+open FlatStore.MemPrim in
+/-- **A move does not move the top**, stated on `MemMap`: the generated `moveNums` is a
+`MemMap.vmove`, and the heap is the store's. -/
+example (s : V.Store) (p q : V.BagPtr) (v : V.BagVec) (h : s.Movable p v q v) :
+    (s.vmove p v q v h).heapTop = s.heapTop :=
+  MemMap.heapTop_vmove s p v q v h
+
+open FlatStore.MemPrim FlatStore.VecSchema in
+/-- **A push into a block that has the room does not move the top.** As with
+`heapTop_vnew_vnew`, the `setNums` is what gives the field a block, and the condition is that the
+length one more is of the same size class. -/
+example (s : V.Store) (p : V.BagPtr) (a : Array UInt32) (x : UInt32) (hp : V.bag.alive s p)
+    (hc : szCls (1 + (a.size + 1) * (vcodec (k := V.Kind.bag) V.BagVec.nums).words) =
+      szCls (1 + a.size * (vcodec (k := V.Kind.bag) V.BagVec.nums).words)) :
+    (V.bag.pushNums (V.bag.setNums s p a) p x).heapTop = (V.bag.setNums s p a).heapTop :=
+  MemMap.heapTop_vpush_of_class_eq s p V.BagVec.nums a x hp hc
+
 open FlatStore.MemPrim in
 /-- Emptying a vector field by hand: the block goes back and the field has none, where
 `setNums p #[]` would leave a block of one word, the length. -/
@@ -322,5 +503,49 @@ def twoWrites (s : V.Store) (p : V.BagPtr) (h0 : 0 < V.bag.numsLength s p)
 /-- info: 'FlatStore.MemPrim.MemMap.vlen_vclear_self' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms FlatStore.MemPrim.MemMap.vlen_vclear_self
+
+/-- info: 'VecFixture.V.bag.numsLength_pushNums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsLength_pushNums
+
+/-- info: 'VecFixture.V.bag.numsGet_pushNums_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsGet_pushNums_last
+
+/-- info: 'VecFixture.V.bag.numsGet_pushNums_old' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsGet_pushNums_old
+
+/-- info: 'VecFixture.V.bag.numsToArray_pushNums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsToArray_pushNums
+
+/-- info: 'VecFixture.V.bag.ptsLength_pushNums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.ptsLength_pushNums
+
+/-- info: 'FlatStore.MemPrim.MemMap.heapTop_vpush_of_class_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.heapTop_vpush_of_class_eq
+
+/-- info: 'VecFixture.V.bag.numsLength_moveNums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsLength_moveNums
+
+/-- info: 'VecFixture.V.bag.numsLength_moveNums_src' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsLength_moveNums_src
+
+/-- info: 'VecFixture.V.bag.numsToArray_moveNums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsToArray_moveNums
+
+/-- info: 'VecFixture.V.bag.numsGet_moveNums' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms V.bag.numsGet_moveNums
+
+/-- info: 'FlatStore.MemPrim.MemMap.heapTop_vmove' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.heapTop_vmove
 
 end VecFixture

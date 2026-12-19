@@ -108,9 +108,14 @@ private def setterName (field : Name) : Name :=
 private def modifierName (field : Name) : Name :=
   Name.mkSimple ("modify" ++ field.getString!.capitalize)
 
-/-- `pushHead` from `head`: the head insertion on an own field that heads a list. -/
+/-- `pushHead` from `head`: the head insertion on an own field that heads a list; `pushXs` from
+`xs`: one element at the end of a vector field. -/
 private def pushName (field : Name) : Name :=
   Name.mkSimple ("push" ++ field.getString!.capitalize)
+
+/-- `moveXs` from `xs`: the vector moves from one object's field to another's. -/
+private def moveName (field : Name) : Name :=
+  Name.mkSimple ("move" ++ field.getString!.capitalize)
 
 /-- The name a generated declaration written as `n` gets: `n` in the current namespace, or `n`
 without its `_root_` when it is written with one. This is where `elabCommand` puts `def n`. -/
@@ -815,6 +820,328 @@ schema's store is. -/
 private def storeBase (owning : Bool) : Name :=
   if owning then `_root_.FlatStore.MemPrim.OwnMap else `_root_.FlatStore.MemPrim.MemMap
 
+/-- The laws about the vector fields of one kind: what each operation on a vector leaves of the
+other fields, of the other objects and of the data, and what the vector itself reads back as.
+
+It is its own function because `elabStore` is one of the largest definitions in the library and the
+compiler has a budget for a definition's size; this is the part of it that grows with the number of
+vector fields a schema has, squared. -/
+private def elabVecLaws (schema : Name) (kindTypeId storeId : Ident) (specs : Array KindSpec)
+    (fieldTypeIds : Array Ident) (spec : KindSpec) (ft : Ident) : CommandElabM Unit := do
+  let ns := kindNamespace schema spec.name
+  let ptrId := mkIdent (ptrTypeName schema spec.name)
+  let aliveId := mkIdent (ns ++ `alive)
+  -- Another vector field than the one written: its length, and its elements below the length,
+  -- are as they were. A field of another kind, or another field of this kind, has a key that
+  -- differs from this field's, which is what the generic laws ask.
+  for f in spec.vecs do
+    let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
+    let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
+    let lenId := mkIdent (ns ++ lengthName f.name)
+    let setAtId := mkIdent (ns ++ setAtName f.name)
+    let setAllId := mkIdent (ns ++ setterName f.name)
+    let pushId := mkIdent (ns ++ pushName f.name)
+    let moveId := mkIdent (ns ++ moveName f.name)
+    let capF := f.name.getString!.capitalize
+    let mm (n : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ n)
+    for (spec2, _) in specs.zip fieldTypeIds do
+      let ns2 := kindNamespace schema spec2.name
+      let ptr2Id := mkIdent (ptrTypeName schema spec2.name)
+      for g in spec2.vecs do
+        if spec2.name == spec.name && g.name == f.name then continue
+        let wPat := mkIdent (vecTypeName schema spec2.name ++ g.name)
+        let len2Id := mkIdent (ns2 ++ lengthName g.name)
+        let vget2Id := mkIdent (ns2 ++ vgetName g.name)
+        let capG := g.name.getString!
+        -- The two keys differ: by kind number when the kinds differ, else by slot word.
+        let kind1Id := mkIdent (kindCtorName schema spec.name)
+        let kind2Id := mkIdent (kindCtorName schema spec2.name)
+        let keyNe ← if spec2.name != spec.name then
+            `(fun e => (by decide : ¬ (_root_.FlatStore.Schema.kindIdx $kind2Id =
+              _root_.FlatStore.Schema.kindIdx $kind1Id)) (congrArg Prod.fst e))
+          else
+            `(fun e => (by decide :
+              ¬ (_root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kind1Id) $wPat =
+                _root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kind1Id) $vPat))
+              (congrArg (fun t => t.2.2) e))
+        let lenSetAtN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_set" ++ capF ++ "At"))
+        let lenSetN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_set" ++ capF))
+        elabCommand (← `(command|
+          @[simp] theorem $lenSetAtN
+              (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
+              (q : $ptr2Id) :
+              $len2Id ($setAtId s p i x h) q = $len2Id s q :=
+            $(mm `vlen_vset) s p $vPat i x h q $wPat))
+        elabCommand (← `(command|
+          theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_set" ++ capF ++ "At")))
+              (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
+              (q : $ptr2Id) (j : Nat) (hj : j < $len2Id s q) :
+              $vget2Id ($setAtId s p i x h) q j (by rw [$lenSetAtN s p i x h q]; exact hj) =
+                $vget2Id s q j hj :=
+            $(mm `vget_vset_other) s p $vPat i x h q $wPat j hj $keyNe))
+        elabCommand (← `(command|
+          theorem $lenSetN
+              (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (q : $ptr2Id) :
+              $len2Id ($setAllId s p arr) q = $len2Id s q :=
+            $(mm `vlen_vnew_other) s p $vPat arr q $wPat $keyNe))
+        elabCommand (← `(command|
+          theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_set" ++ capF)))
+              (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (q : $ptr2Id) (j : Nat)
+              (hj : j < $len2Id s q) :
+              $vget2Id ($setAllId s p arr) q j (by rw [$lenSetN s p arr q]; exact hj) =
+                $vget2Id s q j hj :=
+            $(mm `vget_vnew_other) s p $vPat arr q $wPat j hj $keyNe))
+        let lenPushN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_push" ++ capF))
+        elabCommand (← `(command|
+          theorem $lenPushN
+              (s : $storeId) (p : $ptrId) (x : $elemStx) (q : $ptr2Id) :
+              $len2Id ($pushId s p x) q = $len2Id s q :=
+            $(mm `vlen_vpush_other) s p $vPat x q $wPat $keyNe))
+        elabCommand (← `(command|
+          theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_push" ++ capF)))
+              (s : $storeId) (p : $ptrId) (x : $elemStx) (q : $ptr2Id) (j : Nat)
+              (hj : j < $len2Id s q) :
+              $vget2Id ($pushId s p x) q j (by rw [$lenPushN s p x q]; exact hj) =
+                $vget2Id s q j hj :=
+            $(mm `vget_vpush_other) s p $vPat x q $wPat j hj $keyNe))
+        let lenMoveN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_move" ++ capF))
+        elabCommand (← `(command|
+          theorem $lenMoveN
+              (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+              (hne : q.raw ≠ p.raw) (x : $ptr2Id) :
+              $len2Id ($moveId s p q hp hq hne) x = $len2Id s x :=
+            $(mm `vlen_vmove_other) s p $vPat q $vPat
+              ⟨hp, hq, rfl, _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $vPat (Or.inr hne) $vPat⟩
+              x $wPat $keyNe $keyNe))
+        elabCommand (← `(command|
+          theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_move" ++ capF)))
+              (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+              (hne : q.raw ≠ p.raw) (x : $ptr2Id) (j : Nat) (hj : j < $len2Id s x) :
+              $vget2Id ($moveId s p q hp hq hne) x j
+                  (by rw [$lenMoveN s p q hp hq hne x]; exact hj) = $vget2Id s x j hj :=
+            $(mm `vget_vmove_other) s p $vPat q $vPat
+              ⟨hp, hq, rfl, _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $vPat (Or.inr hne) $vPat⟩
+              x $wPat j hj $keyNe $keyNe))
+  -- Two vector fields of a kind are different, as a rewrite `own_tactic` finds: the side
+  -- condition of the laws about a field that is not the one written.
+  for f in spec.vecs do
+    for g in spec.vecs do
+      if f.name != g.name then
+        let vf := mkIdent (vecTypeName schema spec.name ++ f.name)
+        let vg := mkIdent (vecTypeName schema spec.name ++ g.name)
+        let kind1Id := mkIdent (kindCtorName schema spec.name)
+        elabCommand (← `(command|
+          @[own_facts] theorem $(mkIdent (ns ++ Name.mkSimple ("vec_" ++ f.name.getString! ++ "_ne_" ++ g.name.getString!)))
+              : (@Eq (_root_.FlatStore.VecSchema.Vec (K := $kindTypeId) $kind1Id) $vf $vg) = False :=
+            eq_false (fun h => nomatch h)))
+  -- The vector fields' laws: what each operation on a vector leaves, for every store.
+  for f in spec.vecs do
+    let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
+    let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
+    let lenId := mkIdent (ns ++ lengthName f.name)
+    let vgetId := mkIdent (ns ++ vgetName f.name)
+    let setAtId := mkIdent (ns ++ setAtName f.name)
+    let setAllId := mkIdent (ns ++ setterName f.name)
+    let pushId := mkIdent (ns ++ pushName f.name)
+    let moveId := mkIdent (ns ++ moveName f.name)
+    let toArrId := mkIdent (ns ++ toArrayName f.name)
+    let nm (suffix : String) := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ suffix))
+    let capF := f.name.getString!.capitalize
+    let mm (n : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ n)
+    -- Writing an element.
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF ++ "At")))
+          (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
+          (q : $ptrId) : $lenId ($setAtId s p i x h) q = $lenId s q :=
+        $(mm `vlen_vset) s p $vPat i x h q $vPat))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_self")))
+          (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p) :
+          $vgetId ($setAtId s p i x h) p i = x :=
+        $(mm `vget_vset_self) s p $vPat i x h))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_idx")))
+          (s : $storeId) (p : $ptrId) (i j : Nat) (x : $elemStx) (h : i < $lenId s p)
+          (hj : j < $lenId s p) (hij : j ≠ i) :
+          $vgetId ($setAtId s p i x h) p j = $vgetId s p j hj :=
+        $(mm `vget_vset_idx) s p $vPat i j x h hj hij))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_obj")))
+          (s : $storeId) (p q : $ptrId) (i j : Nat) (x : $elemStx) (h : i < $lenId s p)
+          (hj : j < $lenId s q) (hne : q.raw ≠ p.raw) :
+          $vgetId ($setAtId s p i x h) q j = $vgetId s q j hj :=
+        $(mm `vget_vset_other) s p $vPat i x h q $vPat j hj
+          (fun e => hne (congrArg (fun t => t.2.1) e))))
+    -- Replacing the vector.
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF)))
+          (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) :
+          $lenId ($setAllId s p arr) p = arr.size :=
+        $(mm `vlen_vnew_self) s p $vPat arr hp))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "_self")))
+          (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) (i : Nat)
+          (hi : i < arr.size) :
+          $vgetId ($setAllId s p arr) p i
+            (by unfold $lenId:ident $setAllId:ident
+                rw [$(mm `vlen_vnew_self) s p $vPat arr hp]; exact hi) = arr[i] :=
+        $(mm `vget_vnew_self) s p $vPat arr hp i hi))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "ToArray_set" ++ capF)))
+          (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) :
+          $toArrId ($setAllId s p arr) p = arr :=
+        $(mm `vtoArray_vnew_self) s p $vPat arr hp))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF ++ "_obj")))
+          (s : $storeId) (p q : $ptrId) (arr : Array $elemStx) (hne : q.raw ≠ p.raw) :
+          $lenId ($setAllId s p arr) q = $lenId s q :=
+        $(mm `vlen_vnew_other) s p $vPat arr q $vPat (fun e => hne (congrArg (fun t => t.2.1) e))))
+    -- Appending one element: the length is one more, the element appended is the last one, and
+    -- every element that was there is where it was.
+    let lenPushId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_push" ++ capF))
+    elabCommand (← `(command|
+      @[simp] theorem $lenPushId
+          (s : $storeId) (p : $ptrId) (x : $elemStx) (hp : $aliveId s p) :
+          $lenId ($pushId s p x) p = $lenId s p + 1 :=
+        $(mm `vlen_vpush_self) s p $vPat x hp))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_push" ++ capF ++ "_last")))
+          (s : $storeId) (p : $ptrId) (x : $elemStx) (hp : $aliveId s p) :
+          $vgetId ($pushId s p x) p ($lenId s p)
+            (by unfold $lenId:ident $pushId:ident
+                rw [$(mm `vlen_vpush_self) s p $vPat x hp]; omega) = x :=
+        $(mm `vget_vpush_last) s p $vPat x hp))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_push" ++ capF ++ "_old")))
+          (s : $storeId) (p : $ptrId) (x : $elemStx) (hp : $aliveId s p) (i : Nat)
+          (hi : i < $lenId s p) :
+          $vgetId ($pushId s p x) p i (by rw [$lenPushId s p x hp]; omega) =
+            $vgetId s p i hi :=
+        $(mm `vget_vpush_old) s p $vPat x hp i hi))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "ToArray_push" ++ capF)))
+          (s : $storeId) (p : $ptrId) (x : $elemStx) (hp : $aliveId s p) :
+          $toArrId ($pushId s p x) p = ($toArrId s p).push x :=
+        $(mm `vtoArray_vpush) s p $vPat x hp))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_push" ++ capF ++ "_obj")))
+          (s : $storeId) (p q : $ptrId) (x : $elemStx) (hne : q.raw ≠ p.raw) :
+          $lenId ($pushId s p x) q = $lenId s q :=
+        $(mm `vlen_vpush_other) s p $vPat x q $vPat (fun e => hne (congrArg (fun t => t.2.1) e))))
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_push" ++ capF)))
+          {k' : $kindTypeId} (s : $storeId) (p : $ptrId) (x : $elemStx) (q : Ptr k') :
+          ($pushId s p x).alive q = s.alive q :=
+        $(mm `alive_vpush) s p $vPat x q))
+    -- Moving the vector: the length and the elements arrive, the field they left is empty, and
+    -- the heap's top does not move because no block was made or given back.
+    let movePf ← `(term|
+      ⟨hp, hq, rfl, _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $vPat (Or.inr hne) $vPat⟩)
+    let lenMoveId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_move" ++ capF))
+    elabCommand (← `(command|
+      @[simp] theorem $lenMoveId
+          (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+          (hne : q.raw ≠ p.raw) : $lenId ($moveId s p q hp hq hne) q = $lenId s p :=
+        $(mm `vlen_vmove_tgt) s p $vPat q $vPat $movePf))
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_move" ++ capF ++ "_src")))
+          (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+          (hne : q.raw ≠ p.raw) : $lenId ($moveId s p q hp hq hne) p = 0 :=
+        $(mm `vlen_vmove_src) s p $vPat q $vPat $movePf))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_move" ++ capF)))
+          (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+          (hne : q.raw ≠ p.raw) (i : Nat) (hi : i < $lenId s p) :
+          $vgetId ($moveId s p q hp hq hne) q i
+              (by rw [$lenMoveId s p q hp hq hne]; exact hi) = $vgetId s p i hi :=
+        $(mm `vget_vmove_self) s p q $vPat $movePf i hi))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "ToArray_move" ++ capF)))
+          (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+          (hne : q.raw ≠ p.raw) : $toArrId ($moveId s p q hp hq hne) q = $toArrId s p :=
+        $(mm `vtoArray_vmove_self) s p q $vPat $movePf))
+    elabCommand (← `(command|
+      theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_move" ++ capF ++ "_obj")))
+          (s : $storeId) (p q x : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+          (hne : q.raw ≠ p.raw) (h1 : x.raw ≠ p.raw) (h2 : x.raw ≠ q.raw) :
+          $lenId ($moveId s p q hp hq hne) x = $lenId s x :=
+        $(mm `vlen_vmove_other) s p $vPat q $vPat $movePf x $vPat
+          (fun e => h1 (congrArg (fun t => t.2.1) e))
+          (fun e => h2 (congrArg (fun t => t.2.1) e))))
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_move" ++ capF)))
+          {k' : $kindTypeId} (s : $storeId) (p q : $ptrId) (hp : $aliveId s p)
+          (hq : $aliveId s q) (hne : q.raw ≠ p.raw) (x : Ptr k') :
+          ($moveId s p q hp hq hne).alive x = s.alive x :=
+        $(mm `alive_vmove) s p $vPat q $vPat $movePf x))
+    -- A vector's operations leave the liveness and every data field alone.
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capF)))
+          {k' : $kindTypeId} (s : $storeId) (p : $ptrId)
+          (arr : Array $elemStx) (q : Ptr k') :
+          ($setAllId s p arr).alive q = s.alive q :=
+        $(mm `alive_vnew) s p $vPat arr q))
+    elabCommand (← `(command|
+      @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capF ++ "At")))
+          {k' : $kindTypeId} (s : $storeId) (p : $ptrId) (i : Nat)
+          (x : $elemStx) (h : i < $lenId s p) (q : Ptr k') :
+          ($setAtId s p i x h).alive q = s.alive q :=
+        $(mm `alive_vset) s p $vPat i x h q))
+    for g in spec.fields do
+      let gGet := mkIdent (ns ++ g.name)
+      let gTy ← liftTermElabM do PrettyPrinter.delab g.type
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capF)))
+            (s : $storeId) (p q : $ptrId) (arr : Array $elemStx) :
+            ($gGet ($setAllId s p arr) q : $gTy) = $gGet s q :=
+          $(mm `get_vnew) s p $vPat arr q $(mkIdent (ft.getId ++ g.name))))
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capF ++ "At")))
+            (s : $storeId) (p q : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p) :
+            ($gGet ($setAtId s p i x h) q : $gTy) = $gGet s q :=
+          $(mm `get_vset) s p $vPat i x h q $(mkIdent (ft.getId ++ g.name))))
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_push" ++ capF)))
+            (s : $storeId) (p q : $ptrId) (x : $elemStx) :
+            ($gGet ($pushId s p x) q : $gTy) = $gGet s q :=
+          $(mm `get_vpush) s p $vPat x q $(mkIdent (ft.getId ++ g.name))))
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_move" ++ capF)))
+            (s : $storeId) (p q : $ptrId) (hp : $aliveId s p) (hq : $aliveId s q)
+            (hne : q.raw ≠ p.raw) (x : $ptrId) :
+            ($gGet ($moveId s p q hp hq hne) x : $gTy) = $gGet s x :=
+          $(mm `get_vmove) s p $vPat q $vPat
+            ⟨hp, hq, rfl, _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $vPat (Or.inr hne) $vPat⟩
+            x $(mkIdent (ft.getId ++ g.name))))
+    -- What a vector reads in a new object.
+    let newId := mkIdent (ns ++ `new)
+    let (binders0, args0, _) ← withFreshMacroScope do
+      newLawInit ft (spec.fields.map fun f => (f.name, f.type))
+    let (vbinders, vargs) ← vecBinders spec true
+    let binders := binders0 ++ vbinders
+    let args := args0 ++ vargs.map (⟨·.raw⟩)
+    let myArr := vargs[(spec.vecs.findIdx? (·.name == f.name)).get!]!
+    elabCommand (← `(command|
+      @[simp, own_facts] theorem $(nm "Length_new") (s : $storeId) $binders* :
+          $lenId ($newId s $args*).store ($newId s $args*).ptr = ($myArr).size := by
+        unfold $newId:ident $lenId:ident
+        try dsimp only
+        simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
+    let getNewId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_new"))
+    let ii := mkIdent (← MonadQuotation.addMacroScope `i)
+    let hi := mkIdent (← MonadQuotation.addMacroScope `hi)
+    elabCommand (← `(command|
+      @[own_facts] theorem $getNewId (s : $storeId) $binders* ($ii : Nat) ($hi : $ii < ($myArr).size) :
+          $vgetId ($newId s $args*).store ($newId s $args*).ptr $ii
+            (by unfold $lenId:ident $newId:ident
+                try dsimp only
+                simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *] <;> omega) =
+            ($myArr)[$ii] := by
+        unfold $newId:ident $vgetId:ident
+        try dsimp only
+        simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
+
+
 /-- The store: the generic `Mem`-based slot map itself, with the typed operations as the generic
 ones at a concrete kind and field.
 
@@ -1075,6 +1402,10 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       let setAtQId := mkIdent (ns ++ Name.mkSimple ((setAtName f.name).getString! ++ "?"))
       let setAtBId := mkIdent (ns ++ Name.mkSimple ((setAtName f.name).getString! ++ "!"))
       let setAllId := mkIdent (ns ++ setterName f.name)
+      let pushId := mkIdent (ns ++ pushName f.name)
+      let moveId := mkIdent (ns ++ moveName f.name)
+      let moveQId := mkIdent (ns ++ Name.mkSimple ((moveName f.name).getString! ++ "?"))
+      let moveBId := mkIdent (ns ++ Name.mkSimple ((moveName f.name).getString! ++ "!"))
       let toArrId := mkIdent (ns ++ toArrayName f.name)
       elabCommand (← `(command|
         @[own_facts, reducible, inline] def $lenId (s : $storeId) (p : $ptrId) : Nat :=
@@ -1100,6 +1431,32 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       elabCommand (← `(command|
         @[own_facts, inline] def $setAllId (s : $storeId) (p : $ptrId) (arr : Array $elemStx) :
             $storeId := s.vnew p $vPat arr))
+      -- Appending one element has no condition of its own — a dead object changes nothing, as
+      -- `setXs` leaves one alone — so there is no `?` or `!` form, only this one.
+      elabCommand (← `(command|
+        @[own_facts, inline] def $pushId (s : $storeId) (p : $ptrId) (x : $elemStx) :
+            $storeId := s.vpush p $vPat x))
+      -- Moving the vector to another object's field of the same name: the address moves and
+      -- nothing is copied. Two live objects and two different ones is a condition, so this one
+      -- does have the three forms, the proofs in `autoParam` position as `put`'s are.
+      elabCommand (← `(command|
+        @[own_facts, inline] def $moveId (s : $storeId) (p q : $ptrId)
+            (hp : $aliveId s p := by own_tactic) (hq : $aliveId s q := by own_tactic)
+            (hne : q.raw ≠ p.raw := by own_tactic) : $storeId :=
+          s.vmove p $vPat q $vPat
+            ⟨hp, hq, rfl, _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $vPat (Or.inr hne) $vPat⟩))
+      elabCommand (← `(command|
+        @[inline] def $moveQId (s : $storeId) (p q : $ptrId) : Option $storeId :=
+          if h : $aliveId s p ∧ $aliveId s q ∧ q.raw ≠ p.raw then
+            some ($moveId s p q h.1 h.2.1 h.2.2)
+          else none))
+      elabCommand (← `(command|
+        @[inline] def $moveBId (s : $storeId) (p q : $ptrId) : $storeId :=
+          if h : $aliveId s p ∧ $aliveId s q ∧ q.raw ≠ p.raw then
+            $moveId s p q h.1 h.2.1 h.2.2
+          else
+            have : Inhabited $storeId := ⟨s⟩
+            panic! "a dead object, or one object twice"))
       elabCommand (← `(command|
         @[inline] def $toArrId (s : $storeId) (p : $ptrId) : Array $elemStx :=
           s.vtoArray p $vPat))
@@ -1279,190 +1636,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         theorem $freeDeadName (s : $storeId) (p : $ptrId) :
             $aliveId ($freeId s p) p = false :=
           (_root_.FlatStore.MemPrim.MemMap.free_dead s p).1))
-    -- Another vector field than the one written: its length, and its elements below the length,
-    -- are as they were. A field of another kind, or another field of this kind, has a key that
-    -- differs from this field's, which is what the generic laws ask.
-    for f in spec.vecs do
-      let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
-      let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
-      let lenId := mkIdent (ns ++ lengthName f.name)
-      let setAtId := mkIdent (ns ++ setAtName f.name)
-      let setAllId := mkIdent (ns ++ setterName f.name)
-      let capF := f.name.getString!.capitalize
-      let mm (n : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ n)
-      for (spec2, _) in specs.zip fieldTypeIds do
-        let ns2 := kindNamespace schema spec2.name
-        let ptr2Id := mkIdent (ptrTypeName schema spec2.name)
-        for g in spec2.vecs do
-          if spec2.name == spec.name && g.name == f.name then continue
-          let wPat := mkIdent (vecTypeName schema spec2.name ++ g.name)
-          let len2Id := mkIdent (ns2 ++ lengthName g.name)
-          let vget2Id := mkIdent (ns2 ++ vgetName g.name)
-          let capG := g.name.getString!
-          -- The two keys differ: by kind number when the kinds differ, else by slot word.
-          let kind1Id := mkIdent (kindCtorName schema spec.name)
-          let kind2Id := mkIdent (kindCtorName schema spec2.name)
-          let keyNe ← if spec2.name != spec.name then
-              `(fun e => (by decide : ¬ (_root_.FlatStore.Schema.kindIdx $kind2Id =
-                _root_.FlatStore.Schema.kindIdx $kind1Id)) (congrArg Prod.fst e))
-            else
-              `(fun e => (by decide :
-                ¬ (_root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kind1Id) $wPat =
-                  _root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kind1Id) $vPat))
-                (congrArg (fun t => t.2.2) e))
-          let lenSetAtN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_set" ++ capF ++ "At"))
-          let lenSetN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_set" ++ capF))
-          elabCommand (← `(command|
-            @[simp] theorem $lenSetAtN
-                (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
-                (q : $ptr2Id) :
-                $len2Id ($setAtId s p i x h) q = $len2Id s q :=
-              $(mm `vlen_vset) s p $vPat i x h q $wPat))
-          elabCommand (← `(command|
-            theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_set" ++ capF ++ "At")))
-                (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
-                (q : $ptr2Id) (j : Nat) (hj : j < $len2Id s q) :
-                $vget2Id ($setAtId s p i x h) q j (by rw [$lenSetAtN s p i x h q]; exact hj) =
-                  $vget2Id s q j hj :=
-              $(mm `vget_vset_other) s p $vPat i x h q $wPat j hj $keyNe))
-          elabCommand (← `(command|
-            theorem $lenSetN
-                (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (q : $ptr2Id) :
-                $len2Id ($setAllId s p arr) q = $len2Id s q :=
-              $(mm `vlen_vnew_other) s p $vPat arr q $wPat $keyNe))
-          elabCommand (← `(command|
-            theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_set" ++ capF)))
-                (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (q : $ptr2Id) (j : Nat)
-                (hj : j < $len2Id s q) :
-                $vget2Id ($setAllId s p arr) q j (by rw [$lenSetN s p arr q]; exact hj) =
-                  $vget2Id s q j hj :=
-              $(mm `vget_vnew_other) s p $vPat arr q $wPat j hj $keyNe))
-    -- Two vector fields of a kind are different, as a rewrite `own_tactic` finds: the side
-    -- condition of the laws about a field that is not the one written.
-    for f in spec.vecs do
-      for g in spec.vecs do
-        if f.name != g.name then
-          let vf := mkIdent (vecTypeName schema spec.name ++ f.name)
-          let vg := mkIdent (vecTypeName schema spec.name ++ g.name)
-          let kind1Id := mkIdent (kindCtorName schema spec.name)
-          elabCommand (← `(command|
-            @[own_facts] theorem $(mkIdent (ns ++ Name.mkSimple ("vec_" ++ f.name.getString! ++ "_ne_" ++ g.name.getString!)))
-                : (@Eq (_root_.FlatStore.VecSchema.Vec (K := $kindTypeId) $kind1Id) $vf $vg) = False :=
-              eq_false (fun h => nomatch h)))
-    -- The vector fields' laws: what each operation on a vector leaves, for every store.
-    for f in spec.vecs do
-      let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
-      let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
-      let lenId := mkIdent (ns ++ lengthName f.name)
-      let vgetId := mkIdent (ns ++ vgetName f.name)
-      let setAtId := mkIdent (ns ++ setAtName f.name)
-      let setAllId := mkIdent (ns ++ setterName f.name)
-      let toArrId := mkIdent (ns ++ toArrayName f.name)
-      let nm (suffix : String) := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ suffix))
-      let capF := f.name.getString!.capitalize
-      let mm (n : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ n)
-      -- Writing an element.
-      elabCommand (← `(command|
-        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF ++ "At")))
-            (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
-            (q : $ptrId) : $lenId ($setAtId s p i x h) q = $lenId s q :=
-          $(mm `vlen_vset) s p $vPat i x h q $vPat))
-      elabCommand (← `(command|
-        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_self")))
-            (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p) :
-            $vgetId ($setAtId s p i x h) p i = x :=
-          $(mm `vget_vset_self) s p $vPat i x h))
-      elabCommand (← `(command|
-        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_idx")))
-            (s : $storeId) (p : $ptrId) (i j : Nat) (x : $elemStx) (h : i < $lenId s p)
-            (hj : j < $lenId s p) (hij : j ≠ i) :
-            $vgetId ($setAtId s p i x h) p j = $vgetId s p j hj :=
-          $(mm `vget_vset_idx) s p $vPat i j x h hj hij))
-      elabCommand (← `(command|
-        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_obj")))
-            (s : $storeId) (p q : $ptrId) (i j : Nat) (x : $elemStx) (h : i < $lenId s p)
-            (hj : j < $lenId s q) (hne : q.raw ≠ p.raw) :
-            $vgetId ($setAtId s p i x h) q j = $vgetId s q j hj :=
-          $(mm `vget_vset_other) s p $vPat i x h q $vPat j hj
-            (fun e => hne (congrArg (fun t => t.2.1) e))))
-      -- Replacing the vector.
-      elabCommand (← `(command|
-        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF)))
-            (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) :
-            $lenId ($setAllId s p arr) p = arr.size :=
-          $(mm `vlen_vnew_self) s p $vPat arr hp))
-      elabCommand (← `(command|
-        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "_self")))
-            (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) (i : Nat)
-            (hi : i < arr.size) :
-            $vgetId ($setAllId s p arr) p i
-              (by unfold $lenId:ident $setAllId:ident
-                  rw [$(mm `vlen_vnew_self) s p $vPat arr hp]; exact hi) = arr[i] :=
-          $(mm `vget_vnew_self) s p $vPat arr hp i hi))
-      elabCommand (← `(command|
-        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "ToArray_set" ++ capF)))
-            (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) :
-            $toArrId ($setAllId s p arr) p = arr :=
-          $(mm `vtoArray_vnew_self) s p $vPat arr hp))
-      elabCommand (← `(command|
-        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF ++ "_obj")))
-            (s : $storeId) (p q : $ptrId) (arr : Array $elemStx) (hne : q.raw ≠ p.raw) :
-            $lenId ($setAllId s p arr) q = $lenId s q :=
-          $(mm `vlen_vnew_other) s p $vPat arr q $vPat (fun e => hne (congrArg (fun t => t.2.1) e))))
-      -- A vector's operations leave the liveness and every data field alone.
-      elabCommand (← `(command|
-        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capF)))
-            {k' : $kindTypeId} (s : $storeId) (p : $ptrId)
-            (arr : Array $elemStx) (q : Ptr k') :
-            ($setAllId s p arr).alive q = s.alive q :=
-          $(mm `alive_vnew) s p $vPat arr q))
-      elabCommand (← `(command|
-        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capF ++ "At")))
-            {k' : $kindTypeId} (s : $storeId) (p : $ptrId) (i : Nat)
-            (x : $elemStx) (h : i < $lenId s p) (q : Ptr k') :
-            ($setAtId s p i x h).alive q = s.alive q :=
-          $(mm `alive_vset) s p $vPat i x h q))
-      for g in spec.fields do
-        let gGet := mkIdent (ns ++ g.name)
-        let gTy ← liftTermElabM do PrettyPrinter.delab g.type
-        elabCommand (← `(command|
-          @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capF)))
-              (s : $storeId) (p q : $ptrId) (arr : Array $elemStx) :
-              ($gGet ($setAllId s p arr) q : $gTy) = $gGet s q :=
-            $(mm `get_vnew) s p $vPat arr q $(mkIdent (ft.getId ++ g.name))))
-        elabCommand (← `(command|
-          @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capF ++ "At")))
-              (s : $storeId) (p q : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p) :
-              ($gGet ($setAtId s p i x h) q : $gTy) = $gGet s q :=
-            $(mm `get_vset) s p $vPat i x h q $(mkIdent (ft.getId ++ g.name))))
-      -- What a vector reads in a new object.
-      let newId := mkIdent (ns ++ `new)
-      let (binders0, args0, _) ← withFreshMacroScope do
-        newLawInit ft (spec.fields.map fun f => (f.name, f.type))
-      let (vbinders, vargs) ← vecBinders spec true
-      let binders := binders0 ++ vbinders
-      let args := args0 ++ vargs.map (⟨·.raw⟩)
-      let myArr := vargs[(spec.vecs.findIdx? (·.name == f.name)).get!]!
-      elabCommand (← `(command|
-        @[simp, own_facts] theorem $(nm "Length_new") (s : $storeId) $binders* :
-            $lenId ($newId s $args*).store ($newId s $args*).ptr = ($myArr).size := by
-          unfold $newId:ident $lenId:ident
-          try dsimp only
-          simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
-      let getNewId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_new"))
-      let ii := mkIdent (← MonadQuotation.addMacroScope `i)
-      let hi := mkIdent (← MonadQuotation.addMacroScope `hi)
-      elabCommand (← `(command|
-        @[own_facts] theorem $getNewId (s : $storeId) $binders* ($ii : Nat) ($hi : $ii < ($myArr).size) :
-            $vgetId ($newId s $args*).store ($newId s $args*).ptr $ii
-              (by unfold $lenId:ident $newId:ident
-                  try dsimp only
-                  simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *] <;> omega) =
-              ($myArr)[$ii] := by
-          unfold $newId:ident $vgetId:ident
-          try dsimp only
-          simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
-
+    elabVecLaws schema kindTypeId storeId specs fieldTypeIds spec ft
     -- A write to one data field leaves every other data field of the kind alone.
     for f in spec.fields do
       for g in spec.fields do

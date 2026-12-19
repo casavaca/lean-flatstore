@@ -1104,6 +1104,10 @@ changes. -/
           a (vcodec v).words 0 fld, next, head⟩
   else st
 
+/-- The word `j` of an element's words: `x`'s words, and `0` past them. -/
+@[inline] def elemWord {α : Type} (c : FieldCodec α) (x : α) (j : Nat) : Nat :=
+  if h : j < c.words then c.encN x ⟨j, h⟩ else 0
+
 /-- The words of the block of `arr`: its length, then each element's words. -/
 def blockWords {α : Type} (c : FieldCodec α) (arr : Array α) : Array Nat :=
   Array.ofFn (n := 1 + arr.size * c.words) fun t =>
@@ -1146,14 +1150,107 @@ dead object's `vword` reads `0` and there would be nothing left to give back. -/
 @[inline] def Store.freeObj (st : Store K) {k : K} (p : Ptr k) : Store K :=
   (st.vclearAll p).free p
 
+/-- The vector field of a live object becomes the vector whose block words are `ws`: the old block,
+if there was one, goes back to the heap first, and a block of the class of `ws.size` takes the
+words, so a vector replaced by one of the same size class keeps its place. A dead object changes
+nothing.
+
+`ws` is a block's words, `[len, e0, e1, …]`: the first is the length and the rest are that many
+elements, which `Spec.lean`'s `IsBlock ws (vcodec v).words` states and which every law below asks
+for. `vnew` is this with the words of an array, and `vpush`'s moving branch with the words of the
+old block and one element more. -/
+@[inline] def Store.vnewWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat) :
+    Store K :=
+  if st.alive p then
+    match (st.vclear p v).vmallocWrite ws with
+    | (a, st') => st'.setVword p v a
+  else st
+
 /-- The vector field of a live object becomes `arr`, in a block of its own; the old block, if there
 was one, goes back to the heap first, so a vector replaced by one of the same size class keeps its
-place. A dead object changes nothing. -/
+place. A dead object changes nothing.
+
+This is `vnewWords` of the words of `arr`, and `vnew_eq_vnewWords` says so by `rfl`, which is how
+every law about it is a law about `vnewWords`. It is **written out** rather than called, because
+writing it as the call costs the compiler the chance to hoist `blockWords` of a literal array out
+of a loop: +102 instructions an object on a two-vector `new`/`free`, measured. -/
 @[inline] def Store.vnew (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v)) :
     Store K :=
   if st.alive p then
     match (st.vclear p v).vmallocWrite (blockWords (vcodec v) arr) with
     | (a, st') => st'.setVword p v a
+  else st
+
+/-- Append `x` to a vector field whose block has the room for it: the element goes after the last
+one and the length word becomes one more, in one pass over the heap's table. Nothing else is
+written, so this is only a push where `szCls` says the room is there — `vpush` is what tests
+that. -/
+@[inline] def Store.vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    Store K :=
+  let a := st.vword p v
+  let len := st.vlen p v
+  st.modifyHeap fun t =>
+    match t with
+    | ⟨hdr, fld, next, head⟩ =>
+      ⟨hdr, writeFnAux (elemWord (vcodec v) x) (a + (1 + len * (vcodec v).words))
+        (vcodec v).words 0 (fld.write a (len + 1)), next, head⟩
+
+/-- The words of the block a push makes when the vector has to move: the length one more, then the
+old block's element words, then `x`'s. The old words are read from the store **before** anything is
+freed, which is what lets the block the push gives back be one the push itself may take. -/
+def Store.pushWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) : Array Nat :=
+  let a := st.vword p v
+  let n0 := st.vsize p v
+  Array.ofFn (n := n0 + (vcodec v).words) fun i =>
+    if i.val = 0 then st.vlen p v + 1
+    else if i.val < n0 then st.heapRead (a + i.val)
+    else elemWord (vcodec v) x (i.val - n0)
+
+/-- Append `x` to a vector field of a live object.
+
+A block's room is its size class's, `2 ^ szCls (1 + len * words)`, and the words in use are
+`1 + len * words`, so there may already be room for one element more. There is exactly when the
+length one more is of the same size class, which is exactly when `vend` does not move, and then the
+element and the new length word are written where the block is. Otherwise the vector moves to a
+block of the next class up — at least double the room — and the old block goes back to the heap, so
+a vector grown one element at a time is copied a logarithmic number of times and the heap holds at
+most twice its words.
+
+A block carries no capacity word: the class is a function of the length word the block already
+holds, so `vlen`, `vget` and `vtoArray` read a pushed vector exactly as they read any other and
+every law about them is the law it was. A dead object changes nothing: its `vword` is `0`, and a
+`vnewWords` of a dead object is itself. -/
+@[inline] def Store.vpush (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) : Store K :=
+  let n0 := st.vsize p v
+  if st.vword p v ≠ 0 ∧ szCls (n0 + (vcodec v).words) = szCls n0 then st.vpushIn p v x
+  else st.vnewWords p v (st.pushWords p v x)
+
+/-- What a `vmove` asks for: two live objects, two fields that are not the same field, and elements
+that are the same number of words wide in both. Each conjunct is decidable, and for a move of one
+field between two objects of a kind the last three are `rfl`, `rfl` and the two slots' words. -/
+abbrev VMovable (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k') :
+    Prop :=
+  st.alive p ∧ st.alive q ∧ (vcodec w).words = (vcodec v).words ∧
+    (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)
+
+/-- Move the vector of `p`'s field `v` into `q`'s field `w`: `q`'s own block, if it had one, goes
+back to the heap, `q` comes to hold the address `p` held, and `p` holds none. No block is made and
+no word of one is copied, so the top does not move and the cost does not depend on the length.
+
+This is the one operation in which a block changes the field that owns it. Nothing happens unless
+both objects are live, the two fields are not the same field, and an element is the same number of
+words in both: a block holds `[len, e0, …]` and nothing else, so the room it was taken for is read
+back from the length word only where the elements of the field it arrives at are as wide as those
+of the field it left.
+
+The element type of the two fields need not be the same type, only the same width, so what the
+elements read back as is a law about the same field of two objects (`vget_vmove_self`); what holds
+for any two fields is the length, the address, and the invariant. -/
+@[inline] def Store.vmove (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') : Store K :=
+  if VMovable st p v q w then
+    let a := st.vword p v
+    ((st.vclear q w).setVword p v 0).setVword q w a
   else st
 
 /-- The whole vector field as an array. -/

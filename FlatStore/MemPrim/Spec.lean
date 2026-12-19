@@ -2056,11 +2056,11 @@ theorem vecWf_empty : VecWf (Store.empty (K := K)) := by
 /-- The free lists survive a step that leaves the heap's list heads alone, only grows the top, and
 leaves the word at every free block's address as it was. Those three are what a `FreeList` and the
 bounds read, so nothing else about the step matters. -/
-theorem FreeWf.step {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st fl)
+theorem FreeWf.stepE {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st fl)
     (hhdr : ∀ c, st'.heapHead c = st.heapHead c) (hTop : st.heapTop ≤ st'.heapTop)
     (hrd : ∀ {c a : Nat}, a ∈ fl c → st'.heapRead a = st.heapRead a)
     (hw : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st.vword p v = st'.vword p v)
-    (hl : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vlen p v = st.vlen p v) :
+    (he : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vend p v = st.vend p v) :
     FreeWf st' fl := by
   refine ⟨fun c => ?_, h.nodup, fun hm => ⟨(h.mem hm).1, Nat.le_trans (h.mem hm).2 hTop⟩, ?_,
     h.apart⟩
@@ -2068,10 +2068,19 @@ theorem FreeWf.step {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st fl
     exact (h.list c).of_read_eq fun s hs => hrd hs
   intro k p v c a hv hm
   · have hv' : st.vword p v ≠ 0 := by rw [hw p v hv]; exact hv
-    have he : st'.vend p v = st.vend p v := by
-      simp only [Store.vend, Store.vsize, hl p v hv, hw p v hv]
-    rw [he, ← hw p v hv]
+    rw [he p v hv, ← hw p v hv]
     exact h.live p v hv' hm
+
+/-- `FreeWf.stepE` for a step after which every field reads the length it read: then a block's end
+is where it was, which is all the `live` clause asks. -/
+theorem FreeWf.step {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st fl)
+    (hhdr : ∀ c, st'.heapHead c = st.heapHead c) (hTop : st.heapTop ≤ st'.heapTop)
+    (hrd : ∀ {c a : Nat}, a ∈ fl c → st'.heapRead a = st.heapRead a)
+    (hw : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st.vword p v = st'.vword p v)
+    (hl : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vlen p v = st.vlen p v) :
+    FreeWf st' fl :=
+  h.stepE hhdr hTop hrd hw fun p v hv => by
+    simp only [Store.vend, Store.vsize, hl p v hv, hw p v hv]
 
 /-- `FreeWf.step` for a step that does not touch the heap's table at all. -/
 theorem FreeWf.congr {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st fl)
@@ -2083,19 +2092,29 @@ theorem FreeWf.congr {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st f
     (by simp only [Store.heapTop, hh]; exact Nat.le_refl _)
     (fun _ => by simp only [Store.heapRead, hh]) hw hl
 
-theorem VecWf.congr {st st' : Store K} (h : VecWf st) (hTop : st.heapTop ≤ st'.heapTop)
+/-- The invariant survives a step that moves no block and moves no block's end. `fit` and `disj`
+read `vword` and `vend` and nothing else, so a field whose block holds one element more — which is
+what a push in place leaves — is covered too, as long as the class's room still ends where it did.
+-/
+theorem VecWf.congrE {st st' : Store K} (h : VecWf st) (hTop : st.heapTop ≤ st'.heapTop)
     (hw : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st.vword p v = st'.vword p v)
-    (hl : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vlen p v = st.vlen p v)
+    (he : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vend p v = st.vend p v)
     (hfree : ∃ fl, FreeWf st' fl) : VecWf st' := by
-  have he : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vend p v = st.vend p v := by
-    intro k p v hv
-    simp only [Store.vend, Store.vsize, hl p v hv, hw p v hv]
   refine ⟨Nat.le_trans h.pos hTop, fun p v hv => ?_, fun p q v w hk hp hq => ?_, hfree⟩
   · rw [he p v hv]
     exact Nat.le_trans (h.fit p v (by rw [hw p v hv]; exact hv)) hTop
   · have := h.disj p q v w hk (by rw [hw p v hp]; exact hp) (by rw [hw q w hq]; exact hq)
     rw [he p v hp, he q w hq, ← hw p v hp, ← hw q w hq]
     exact this
+
+/-- `congrE` for a step after which every field reads the length it read: then a block's end is
+where it was, and this is the congruence most steps use. -/
+theorem VecWf.congr {st st' : Store K} (h : VecWf st) (hTop : st.heapTop ≤ st'.heapTop)
+    (hw : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st.vword p v = st'.vword p v)
+    (hl : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vlen p v = st.vlen p v)
+    (hfree : ∃ fl, FreeWf st' fl) : VecWf st' :=
+  h.congrE hTop hw (fun p v hv => by
+    simp only [Store.vend, Store.vsize, hl p v hv, hw p v hv]) hfree
 
 /-- `congr` for a step that does not touch the heap's table: the free lists come along with no
 argument of their own. -/
@@ -2845,19 +2864,31 @@ theorem vword_setVword_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
 theorem heapTab_setVword_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
     (st.setVword p v 0).heapTab = st.heapTab := tab_setVword_next st p v 0
 
+/-- A field that still has a block after another's word was zeroed had the same one before. -/
+theorem setVword_zero_vword_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k' : K} (q : Ptr k')
+    (w : Vec k') (hq : (st.setVword p v 0).vword q w ≠ 0) :
+    st.vword q w = (st.setVword p v 0).vword q w := by
+  by_cases hk : (kindIdx k', q.raw, vindex w) = (kindIdx k, p.raw, vindex v)
+  · exact absurd ((key_eq_vword hk (st.setVword p v 0)).trans (vword_setVword_zero st p v)) hq
+  · exact (vword_setVword_other st p v 0 q w hk).symm
+
+theorem setVword_zero_vlen_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k' : K} (q : Ptr k')
+    (w : Vec k') (hq : (st.setVword p v 0).vword q w ≠ 0) :
+    (st.setVword p v 0).vlen q w = st.vlen q w := by
+  simp only [Store.vlen, ← setVword_zero_vword_eq st p v q w hq, Store.heapRead,
+    heapTab_setVword_zero]
+
+theorem FreeWf.setVword_zero {st : Store K} {fl : Nat → List Nat} (hf : FreeWf st fl) {k : K}
+    (p : Ptr k) (v : Vec k) : FreeWf (st.setVword p v 0) fl :=
+  hf.congr (heapTab_setVword_zero st p v) (setVword_zero_vword_eq st p v)
+    (setVword_zero_vlen_eq st p v)
+
 /-- Emptying a vector field keeps the invariant: nothing but that field's word changes, and it
 becomes `0`, which is no block. -/
 theorem VecWf.setVword_zero {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) :
-    VecWf (st.setVword p v 0) := by
-  have hw : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.setVword p v 0).vword q w ≠ 0 →
-      st.vword q w = (st.setVword p v 0).vword q w := by
-    intro k' q w hq
-    by_cases hk : (kindIdx k', q.raw, vindex w) = (kindIdx k, p.raw, vindex v)
-    · exact absurd ((key_eq_vword hk (st.setVword p v 0)).trans (vword_setVword_zero st p v)) hq
-    · exact (vword_setVword_other st p v 0 q w hk).symm
-  exact h.congrHeap (heapTab_setVword_zero st p v) hw
-    (fun q w hq => by
-      simp only [Store.vlen, ← hw q w hq, Store.heapRead, heapTab_setVword_zero])
+    VecWf (st.setVword p v 0) :=
+  h.congrHeap (heapTab_setVword_zero st p v) (setVword_zero_vword_eq st p v)
+    (setVword_zero_vlen_eq st p v)
 
 /-- Where `vfree` puts a block: at the front of its class's list, with the old head as its link.
 The block must not be on a list already — for a block a vector field holds, that is what the
@@ -2960,32 +2991,49 @@ theorem vlen_vclear_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v :
   simp only [Store.vend] at this
   omega
 
-theorem VecWf.vclear {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) :
-    VecWf (st.vclear p v) := by
-  have h1 : VecWf (st.setVword p v 0) := h.setVword_zero p v
-  by_cases ha : st.vword p v = 0
-  case pos => rw [vclear_eq, ha, vfree_zero]; exact h1
-  obtain ⟨fl, hf⟩ := h.freeEx
+/-- A field with a block after a `vclear` is not the field cleared, which had its word set to
+`0`. -/
+theorem vclear_key_ne {st : Store K} {k : K} (p : Ptr k) (v : Vec k) {k' : K} (q : Ptr k')
+    (w : Vec k') (hq : (st.vclear p v).vword q w ≠ 0) :
+    (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v) := by
+  intro hk
+  exact hq ((key_eq_vword hk (st.vclear p v)).trans (vword_vclear_self st p v))
+
+/-- Every field that has a block after a `vclear` had the same one before it. -/
+theorem vclear_vword_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k' : K}
+    (q : Ptr k') (w : Vec k') (hq : (st.vclear p v).vword q w ≠ 0) :
+    st.vword q w = (st.vclear p v).vword q w :=
+  (vword_vclear_other st p v q w (vclear_key_ne p v q w hq)).symm
+
+/-- A block a vector field holds is on no free list: the invariant keeps a live block apart from
+every free one, and a block does not sit apart from itself. -/
+theorem FreeWf.not_mem {st : Store K} {fl : Nat → List Nat} (hf : FreeWf st fl) {k : K}
+    (p : Ptr k) (v : Vec k) (ha : st.vword p v ≠ 0) (c : Nat) : st.vword p v ∉ fl c := by
+  intro hm
+  have h1 := Nat.two_pow_pos c
+  have h2 := two_pow_szCls_pos (st.vsize p v)
+  have h3 := hf.live p v ha hm
+  simp only [Store.vend] at h3
+  omega
+
+/-- The free lists after a `vclear` that gives a block back: the block at the front of its class's
+list, and every other list as it was.
+
+`VecWf.vclear` is this and the congruence. The witness is written out rather than left inside
+`VecWf`'s existential because `vmove` has to know which lists the block it moves is *not* on, and
+after a `vclear` of the field it moves to, that is this list and no other. -/
+theorem FreeWf.vclear {st : Store K} {fl : Nat → List Nat} (h : VecWf st) (hf : FreeWf st fl)
+    {k : K} (p : Ptr k) (v : Vec k) (ha : st.vword p v ≠ 0) :
+    FreeWf (st.vclear p v)
+      (fun c => if c = szCls (st.vsize p v) then st.vword p v :: fl c else fl c) := by
   have hfit := h.fit p v ha
   have hpc := two_pow_szCls_pos (st.vsize p v)
-  -- The block is on no list already: a live block is apart from every free one.
-  have hnotin : ∀ c, st.vword p v ∉ fl c := by
-    intro c hm
-    have := Nat.two_pow_pos c
-    have := hf.live p v ha hm
-    simp only [Store.vend] at this
-    omega
-  -- Every other field's block keeps its address, and does not start where the link was written.
+  have hnotin : ∀ c, st.vword p v ∉ fl c := hf.not_mem p v ha
   have hw : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vclear p v).vword q w ≠ 0 →
-      st.vword q w = (st.vclear p v).vword q w := by
-    intro k' q w hq
-    by_cases hk : (kindIdx k', q.raw, vindex w) = (kindIdx k, p.raw, vindex v)
-    · exact absurd ((key_eq_vword hk (st.vclear p v)).trans (vword_vclear_self st p v)) hq
-    · exact (vword_vclear_other st p v q w hk).symm
+      st.vword q w = (st.vclear p v).vword q w := fun q w hq => vclear_vword_eq st p v q w hq
   have hkey : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vclear p v).vword q w ≠ 0 →
-      (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v) := by
-    intro k' q w hq hk
-    exact hq ((key_eq_vword hk (st.vclear p v)).trans (vword_vclear_self st p v))
+      (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v) :=
+    fun q w hq => vclear_key_ne p v q w hq
   have hl : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vclear p v).vword q w ≠ 0 →
       (st.vclear p v).vlen q w = st.vlen q w :=
     fun q w hq => vlen_vclear_other h p v q w (hkey q w hq)
@@ -2994,8 +3042,7 @@ theorem VecWf.vclear {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec 
     intro k' q w hq
     simp only [Store.vend, Store.vsize, hl q w hq, ← hw q w hq]
   have hTop := heapTop_vclear st p v
-  refine h.congr (by omega) hw hl
-    ⟨fun c => if c = szCls (st.vsize p v) then st.vword p v :: fl c else fl c, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · -- The lists, with the block at the front of its class's.
     rw [vclear_eq]
     refine freeList_vfree (fun c => ?_) ha (fun c => hnotin c)
@@ -3031,6 +3078,37 @@ theorem VecWf.vclear {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec 
       simp only [Store.vend] at this ⊢
       omega
     · exact hf.apart hm1 hm2 hcc
+
+/-- The free lists after *any* `vclear`: the lists it had, and at most the block it gave back,
+which is on the list of its own class. This is the form `vmove` reads, which needs no more than
+"the block I am moving is on none of these". -/
+theorem FreeWf.vclear' {st : Store K} {fl : Nat → List Nat} (h : VecWf st) (hf : FreeWf st fl)
+    {k : K} (p : Ptr k) (v : Vec k) :
+    ∃ fl', FreeWf (st.vclear p v) fl' ∧
+      ∀ {c a : Nat}, a ∈ fl' c → a ∈ fl c ∨ (a = st.vword p v ∧ c = szCls (st.vsize p v)) := by
+  by_cases ha : st.vword p v = 0
+  · refine ⟨fl, ?_, fun hm => Or.inl hm⟩
+    rw [vclear_eq, ha, vfree_zero]
+    exact hf.setVword_zero p v
+  · refine ⟨_, hf.vclear h p v ha, fun hm => ?_⟩
+    rcases mem_pushList hm with ⟨hc, he⟩ | hm'
+    · exact Or.inr ⟨he, hc⟩
+    · exact Or.inl hm'
+
+theorem VecWf.vclear {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) :
+    VecWf (st.vclear p v) := by
+  have h1 : VecWf (st.setVword p v 0) := h.setVword_zero p v
+  by_cases ha : st.vword p v = 0
+  case pos => rw [vclear_eq, ha, vfree_zero]; exact h1
+  obtain ⟨fl, hf⟩ := h.freeEx
+  have hw : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vclear p v).vword q w ≠ 0 →
+      st.vword q w = (st.vclear p v).vword q w := fun q w hq => vclear_vword_eq st p v q w hq
+  have hkey : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vclear p v).vword q w ≠ 0 →
+      (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v) :=
+    fun q w hq => vclear_key_ne p v q w hq
+  have hTop := heapTop_vclear st p v
+  exact h.congr (by omega) hw
+    (fun q w hq => vlen_vclear_other h p v q w (hkey q w hq)) ⟨_, hf.vclear h p v ha⟩
 
 /-! #### Every vector field of one object
 
@@ -3214,155 +3292,259 @@ theorem vkey_ne_of_ptr_ne {k k' : K} {p : Ptr k} {q : Ptr k'} (w : Vec k')
   simp only [Prod.mk.injEq] at e
   exact hne.elim (· e.1) (· e.2.1)
 
-/-- The block `vnew` gives the field: `vclear` first, and then a block of the size-class
+/-- `ws` are a block's words: the first is the length and the rest are exactly that many elements,
+each `wd` words wide.
+
+This is what ties the room a block is taken for — the class of `ws.size` — to the room `vend`
+reads back, which is computed from the length word the block holds. Every law about `vnewWords`
+that mentions `vend` asks for it, and `blockWords` and `vpush`'s `pushWords` both satisfy it. -/
+def IsBlock (ws : Array Nat) (wd : Nat) : Prop := ws.size = 1 + ws.getD 0 0 * wd
+
+theorem IsBlock.size_pos {ws : Array Nat} {wd : Nat} (h : IsBlock ws wd) : 0 < ws.size := by
+  rw [h]; omega
+
+theorem getD_zero {ws : Array Nat} (h : 0 < ws.size) : ws.getD 0 0 = ws[0]'h := by
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_eq_getElem h]
+  rfl
+
+theorem isBlock_blockWords {α : Type} (c : FieldCodec α) (arr : Array α) :
+    IsBlock (blockWords c arr) c.words := by
+  have h : 0 < (blockWords c arr).size := by rw [size_blockWords]; omega
+  show (blockWords c arr).size = 1 + (blockWords c arr).getD 0 0 * c.words
+  rw [getD_zero h, blockWords_zero c arr h, size_blockWords]
+
+/-- The block `vnewWords` gives the field: `vclear` first, and then a block of the size-class
 allocator, which may be the one `vclear` just gave back. -/
+def vnewBlockW (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat) : Nat × Store K :=
+  (st.vclear p v).vmallocWrite ws
+
+/-- The block `vnew` gives the field: the one `vnewBlockW` gives for the words of `arr`. -/
 def vnewBlock (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v)) :
     Nat × Store K :=
-  (st.vclear p v).vmallocWrite (blockWords (vcodec v) arr)
+  vnewBlockW st p v (blockWords (vcodec v) arr)
+
+theorem vnewWords_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
+    (hp : st.alive p) :
+    st.vnewWords p v ws = (vnewBlockW st p v ws).2.setVword p v (vnewBlockW st p v ws).1 := by
+  unfold Store.vnewWords vnewBlockW
+  rw [ite_eq_left hp]
+
+/-- `vnew` is `vnewWords` of the words of `arr`; `Store.lean` writes the body out for the
+compiler's sake, and this is the equation that makes every law below a law about `vnewWords`. -/
+theorem vnew_eq_vnewWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) : st.vnew p v arr = st.vnewWords p v (blockWords (vcodec v) arr) := rfl
 
 theorem vnew_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
     (hp : st.alive p) :
-    st.vnew p v arr = (vnewBlock st p v arr).2.setVword p v (vnewBlock st p v arr).1 := by
-  unfold Store.vnew vnewBlock
-  rw [ite_eq_left hp]
+    st.vnew p v arr = (vnewBlock st p v arr).2.setVword p v (vnewBlock st p v arr).1 :=
+  vnewWords_eq st p v _ hp
+
+section VnewFacts
+variable {st : Store K} {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
+
+theorem alive_vnewWords {k' : K} (q : Ptr k') : (st.vnewWords p v ws).alive q = st.alive q := by
+  by_cases hp : st.alive p = true
+  · rw [vnewWords_eq st p v ws hp, alive_setVword]
+    exact (alive_of_tabs (tab_vmallocWrite _ _) q).trans (alive_vclear st p v q)
+  · unfold Store.vnewWords; rw [ite_eq_right hp]
+
+theorem get_vnewWords {k' : K} (q : Ptr k') (g : Field k') :
+    (st.vnewWords p v ws).get q g = st.get q g := by
+  by_cases hp : st.alive p = true
+  · rw [vnewWords_eq st p v ws hp, get_setVword]
+    exact (get_of_tabs (tab_vmallocWrite _ _) q g).trans (get_vclear st p v q g)
+  · unfold Store.vnewWords; rw [ite_eq_right hp]
+
+theorem tab_vnewWords (c : Fin numCls) :
+    (st.vnewWords p v ws).tab c = st.tab c ∨ st.alive p = true := by
+  by_cases hp : st.alive p = true
+  · exact Or.inr hp
+  · left; unfold Store.vnewWords; rw [ite_eq_right hp]
+
+end VnewFacts
 
 section VnewFacts
 variable {st : Store K} {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
 
-theorem alive_vnew {k' : K} (q : Ptr k') : (st.vnew p v arr).alive q = st.alive q := by
-  by_cases hp : st.alive p = true
-  · rw [vnew_eq st p v arr hp, alive_setVword]
-    exact (alive_of_tabs (tab_vmallocWrite _ _) q).trans (alive_vclear st p v q)
-  · unfold Store.vnew; rw [ite_eq_right hp]
+theorem alive_vnew {k' : K} (q : Ptr k') : (st.vnew p v arr).alive q = st.alive q :=
+  alive_vnewWords p v _ q
 
 theorem get_vnew {k' : K} (q : Ptr k') (g : Field k') :
-    (st.vnew p v arr).get q g = st.get q g := by
-  by_cases hp : st.alive p = true
-  · rw [vnew_eq st p v arr hp, get_setVword]
-    exact (get_of_tabs (tab_vmallocWrite _ _) q g).trans (get_vclear st p v q g)
-  · unfold Store.vnew; rw [ite_eq_right hp]
+    (st.vnew p v arr).get q g = st.get q g := get_vnewWords p v _ q g
 
-theorem tab_vnew (c : Fin numCls) : (st.vnew p v arr).tab c = st.tab c ∨ st.alive p = true := by
-  by_cases hp : st.alive p = true
-  · exact Or.inr hp
-  · left; unfold Store.vnew; rw [ite_eq_right hp]
+theorem tab_vnew (c : Fin numCls) : (st.vnew p v arr).tab c = st.tab c ∨ st.alive p = true :=
+  tab_vnewWords p v _ c
 
 end VnewFacts
 
-theorem heapTop_vnew (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
-    (hp : st.alive p) : (st.vnew p v arr).heapTop = (vnewBlock st p v arr).2.heapTop := by
-  rw [vnew_eq st p v arr hp]
+theorem heapTop_vnewWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
+    (hp : st.alive p) : (st.vnewWords p v ws).heapTop = (vnewBlockW st p v ws).2.heapTop := by
+  rw [vnewWords_eq st p v ws hp]
   simp only [Store.heapTop, tab_setVword_next]
+
+theorem heapRead_vnewWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
+    (hp : st.alive p) (j : Nat) :
+    (st.vnewWords p v ws).heapRead j = (vnewBlockW st p v ws).2.heapRead j := by
+  rw [vnewWords_eq st p v ws hp]
+  simp only [Store.heapRead, tab_setVword_next]
+
+theorem vword_vnewWords_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
+    (hp : st.alive p) : (st.vnewWords p v ws).vword p v = (vnewBlockW st p v ws).1 := by
+  rw [vnewWords_eq st p v ws hp]
+  refine vword_setVword_self _ p v _ ?_
+  exact ((alive_of_tabs (tab_vmallocWrite _ _) p).trans (alive_vclear st p v p)).trans hp
+
+theorem vword_vnewWords_other (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
+    {k' : K} (q : Ptr k') (w : Vec k')
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vnewWords p v ws).vword q w = st.vword q w := by
+  by_cases hp : st.alive p = true
+  · rw [vnewWords_eq st p v ws hp, vword_setVword_other _ p v _ q w hne]
+    exact (vword_of_tabs (tab_vmallocWrite _ _) q w).trans (vword_vclear_other st p v q w hne)
+  · unfold Store.vnewWords; rw [ite_eq_right hp]
+
+theorem heapTop_vnew (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
+    (hp : st.alive p) : (st.vnew p v arr).heapTop = (vnewBlock st p v arr).2.heapTop :=
+  heapTop_vnewWords st p v _ hp
 
 theorem heapRead_vnew (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
     (hp : st.alive p) (j : Nat) :
-    (st.vnew p v arr).heapRead j = (vnewBlock st p v arr).2.heapRead j := by
-  rw [vnew_eq st p v arr hp]
-  simp only [Store.heapRead, tab_setVword_next]
+    (st.vnew p v arr).heapRead j = (vnewBlock st p v arr).2.heapRead j :=
+  heapRead_vnewWords st p v _ hp j
 
 theorem vword_vnew_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
-    (hp : st.alive p) : (st.vnew p v arr).vword p v = (vnewBlock st p v arr).1 := by
-  rw [vnew_eq st p v arr hp]
-  refine vword_setVword_self _ p v _ ?_
-  exact ((alive_of_tabs (tab_vmallocWrite _ _) p).trans (alive_vclear st p v p)).trans hp
+    (hp : st.alive p) : (st.vnew p v arr).vword p v = (vnewBlock st p v arr).1 :=
+  vword_vnewWords_self st p v _ hp
 
 theorem vword_vnew_other (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
     {k' : K} (q : Ptr k') (w : Vec k')
     (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
-    (st.vnew p v arr).vword q w = st.vword q w := by
-  by_cases hp : st.alive p = true
-  · rw [vnew_eq st p v arr hp, vword_setVword_other _ p v _ q w hne]
-    exact (vword_of_tabs (tab_vmallocWrite _ _) q w).trans (vword_vclear_other st p v q w hne)
-  · unfold Store.vnew; rw [ite_eq_right hp]
+    (st.vnew p v arr).vword q w = st.vword q w :=
+  vword_vnewWords_other st p v _ q w hne
 
-/-- The block `vnew` makes, with everything the invariant says about it. The store it is handed out
-from is `st.vclear p v` — the old block is already back on its list, which is what lets a vector
-replaced by one of its own class land in the same place. -/
+/-- The block a new vector is given, with everything the invariant says about it. The store it is
+handed out from is `st.vclear p v` — the old block is already back on its list, which is what lets
+a vector replaced by one of its own class land in the same place. -/
+theorem vnewWords_handout {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) :
+    ∃ fl, Handout (st.vclear p v) (vnewBlockW st p v ws).2 fl (vnewBlockW st p v ws).1
+      (2 ^ szCls ws.size) :=
+  (h.vclear p v).freeEx.elim fun _ hf => vmallocFn_handout (h.vclear p v) hf _ _
+
 theorem vnew_handout {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) :
     ∃ fl, Handout (st.vclear p v) (vnewBlock st p v arr).2 fl (vnewBlock st p v arr).1
       (2 ^ szCls (blockWords (vcodec v) arr).size) :=
-  (h.vclear p v).freeEx.elim fun _ hf => vmallocFn_handout (h.vclear p v) hf _ _
+  vnewWords_handout h p v _
 
-/-- Word `i` of the block `vnew` made. -/
+/-- Word `i` of the block the new vector was given. -/
+theorem heapRead_vnewWords_block (st : Store K) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) {i : Nat} (hi : i < ws.size) :
+    (st.vnewWords p v ws).heapRead ((vnewBlockW st p v ws).1 + i) = ws[i] := by
+  rw [heapRead_vnewWords st p v ws hp]
+  exact heapRead_vmallocWrite_block (st.vclear p v) ws hi
+
 theorem heapRead_vnew_block (st : Store K) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) {i : Nat}
     (hi : i < (blockWords (vcodec v) arr).size) :
     (st.vnew p v arr).heapRead ((vnewBlock st p v arr).1 + i) =
-      (blockWords (vcodec v) arr)[i] := by
-  rw [heapRead_vnew st p v arr hp]
-  exact heapRead_vmallocWrite_block (st.vclear p v) (blockWords (vcodec v) arr) hi
+      (blockWords (vcodec v) arr)[i] :=
+  heapRead_vnewWords_block st p v _ hp hi
+
+/-- The length a new vector reads back: the first of the words it was given. -/
+theorem vlen_vnewWords_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) (hs : 0 < ws.size) :
+    (st.vnewWords p v ws).vlen p v = ws[0]'hs := by
+  obtain ⟨fl, hd⟩ := vnewWords_handout h p v ws
+  have hr := heapRead_vnewWords_block st p v ws hp hs
+  rw [Nat.add_zero] at hr
+  simp only [Store.vlen, vword_vnewWords_self st p v ws hp, ite_eq_right hd.ne_zero]
+  exact hr
 
 theorem vlen_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) : (st.vnew p v arr).vlen p v = arr.size := by
-  obtain ⟨fl, hd⟩ := vnew_handout h p v arr
   have hb : 0 < (blockWords (vcodec v) arr).size := by rw [size_blockWords]; omega
-  have hr := heapRead_vnew_block st p v arr hp hb
-  rw [Nat.add_zero, blockWords_zero _ _ hb] at hr
-  simp only [Store.vlen, vword_vnew_self st p v arr hp, ite_eq_right hd.ne_zero]
-  exact hr
+  rw [show st.vnew p v arr = st.vnewWords p v (blockWords (vcodec v) arr) from rfl,
+    vlen_vnewWords_self h p v _ hp hb, blockWords_zero _ _ hb]
 
 /-- A vector that has just been replaced has a block, whatever its length: the block holds the
 length word even when there is no element. -/
-theorem vword_vnew_ne_zero {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
-    (arr : Array (VecTy v)) (hp : st.alive p) : (st.vnew p v arr).vword p v ≠ 0 := by
-  obtain ⟨_, hd⟩ := vnew_handout h p v arr
-  rw [vword_vnew_self st p v arr hp]
+theorem vword_vnewWords_ne_zero {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) : (st.vnewWords p v ws).vword p v ≠ 0 := by
+  obtain ⟨_, hd⟩ := vnewWords_handout h p v ws
+  rw [vword_vnewWords_self st p v ws hp]
   exact hd.ne_zero
 
-/-- The new block's room: the class of the words it holds, which is what `vend` computes. -/
+theorem vword_vnew_ne_zero {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) (hp : st.alive p) : (st.vnew p v arr).vword p v ≠ 0 :=
+  vword_vnewWords_ne_zero h p v _ hp
+
+/-- The new block's room: the class of the words it holds, which is what `vend` computes — and
+which is the same number only because `ws` is a block's words, length first. -/
+theorem vend_vnewWords_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) (hb : IsBlock ws (vcodec v).words) :
+    (st.vnewWords p v ws).vend p v = (vnewBlockW st p v ws).1 + 2 ^ szCls ws.size := by
+  have hs := hb.size_pos
+  simp only [Store.vend, Store.vsize, vlen_vnewWords_self h p v ws hp hs,
+    vword_vnewWords_self st p v ws hp]
+  rw [show 1 + ws[0]'hs * (vcodec v).words = ws.size by rw [hb, getD_zero hs]]
+
 theorem vend_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) :
     (st.vnew p v arr).vend p v =
-      (vnewBlock st p v arr).1 + 2 ^ szCls (blockWords (vcodec v) arr).size := by
-  simp only [Store.vend, Store.vsize, vlen_vnew_self h p v arr hp,
-    vword_vnew_self st p v arr hp, size_blockWords]
+      (vnewBlock st p v arr).1 + 2 ^ szCls (blockWords (vcodec v) arr).size :=
+  vend_vnewWords_self h p v _ hp (isBlock_blockWords _ _)
 
 /-- A vector replaced by one of its own size class lands in the block it just gave back, so the
-heap does not grow. This is what `vnew`'s order buys: `vclear` puts the old block at the front of
-its class's list, and the `vmalloc` that follows asks that same list for a block.
+heap does not grow. This is what the order buys: `vclear` puts the old block at the front of its
+class's list, and the `vmalloc` that follows asks that same list for a block.
 
 `hc` is "the same size class"; `h0` is "the field had a block", which a field of a live object has
 after any `new` or `setXs`, empty array included — an empty vector is a block of one word. -/
+theorem heapTop_vnewWords_of_class_eq {st : Store K} {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) (h0 : st.vword p v ≠ 0)
+    (hc : szCls ws.size = szCls (st.vsize p v)) :
+    (st.vnewWords p v ws).heapTop = st.heapTop := by
+  -- The class's list is not empty after `vclear`: its head *is* the block just given back.
+  have hhd : (st.vclear p v).heapHead (szCls ws.size) ≠ 0 := by
+    rw [vclear_eq, (vfree_eq (st.setVword p v 0) (st.vsize p v) h0).2.1, ite_eq_left hc]
+    exact h0
+  rw [heapTop_vnewWords st p v ws hp]
+  show ((st.vclear p v).vmallocWrite ws).2.heapTop = st.heapTop
+  rw [vmallocWrite_eq, (vmallocFn_reuse _ _ _ hhd).2.1, heapTop_vclear]
+
 theorem heapTop_vnew_of_class_eq {st : Store K} {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) (h0 : st.vword p v ≠ 0)
     (hc : szCls (blockWords (vcodec v) arr).size = szCls (st.vsize p v)) :
-    (st.vnew p v arr).heapTop = st.heapTop := by
-  -- The class's list is not empty after `vclear`: its head *is* the block just given back.
-  have hhd : (st.vclear p v).heapHead (szCls (blockWords (vcodec v) arr).size) ≠ 0 := by
-    rw [vclear_eq, (vfree_eq (st.setVword p v 0) (st.vsize p v) h0).2.1, ite_eq_left hc]
-    exact h0
-  rw [heapTop_vnew st p v arr hp]
-  show ((st.vclear p v).vmallocWrite (blockWords (vcodec v) arr)).2.heapTop = st.heapTop
-  rw [vmallocWrite_eq, (vmallocFn_reuse _ _ _ hhd).2.1, heapTop_vclear]
+    (st.vnew p v arr).heapTop = st.heapTop :=
+  heapTop_vnewWords_of_class_eq p v _ hp h0 hc
 
-theorem VecWf.vnew {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
-    (arr : Array (VecTy v)) : VecWf (st.vnew p v arr) := by
+theorem VecWf.vnewWords {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hb : IsBlock ws (vcodec v).words) : VecWf (st.vnewWords p v ws) := by
   by_cases hp : st.alive p = true
-  case neg => unfold Store.vnew; rw [ite_eq_right hp]; exact h
+  case neg => unfold Store.vnewWords; rw [ite_eq_right hp]; exact h
   have hcl : VecWf (st.vclear p v) := h.vclear p v
   obtain ⟨fl, hf⟩ := hcl.freeEx
-  obtain ⟨fl', hd⟩ := vmallocFn_handout hcl hf (blockWords (vcodec v) arr).size
-    (fun i => (blockWords (vcodec v) arr).getD i 0)
-  -- `vnewBlock` is that `vmallocFn`, and writing its address into the slot leaves the heap alone.
-  have hblk : vnewBlock st p v arr = (st.vclear p v).vmallocFn
-      (blockWords (vcodec v) arr).size (fun i => (blockWords (vcodec v) arr).getD i 0) := rfl
+  obtain ⟨fl', hd⟩ := vmallocFn_handout hcl hf ws.size (fun i => ws.getD i 0)
+  -- `vnewBlockW` is that `vmallocFn`, and writing its address into the slot leaves the heap alone.
+  have hblk : vnewBlockW st p v ws =
+      (st.vclear p v).vmallocFn ws.size (fun i => ws.getD i 0) := rfl
   rw [← hblk] at hd
-  have hcong : (st.vnew p v arr).heapTab = (vnewBlock st p v arr).2.heapTab := by
-    rw [vnew_eq st p v arr hp]; exact tab_setVword_next _ _ _ _
-  refine hcl.fresh p v (hd.congr hcong) (vword_vnew_self st p v arr hp)
-    (vend_vnew_self h p v arr hp)
-    (fun q w hne => (vword_vnew_other st p v arr q w hne).trans
+  have hcong : (st.vnewWords p v ws).heapTab = (vnewBlockW st p v ws).2.heapTab := by
+    rw [vnewWords_eq st p v ws hp]; exact tab_setVword_next _ _ _ _
+  refine hcl.fresh p v (hd.congr hcong) (vword_vnewWords_self st p v ws hp)
+    (vend_vnewWords_self h p v ws hp hb)
+    (fun q w hne => (vword_vnewWords_other st p v ws q w hne).trans
       (vword_vclear_other st p v q w hne).symm)
     (fun {k'} q w hne => ?_)
   · -- Another field's vector reads as it did before the block was made.
-    have h0 : (st.vclear p v).vword q w = (st.vnew p v arr).vword q w :=
-      ((vword_vnew_other st p v arr q w hne).trans
+    have h0 : (st.vclear p v).vword q w = (st.vnewWords p v ws).vword q w :=
+      ((vword_vnewWords_other st p v ws q w hne).trans
         (vword_vclear_other st p v q w hne).symm).symm
     simp only [Store.vlen, h0]
-    by_cases hz : (st.vnew p v arr).vword q w = 0
+    by_cases hz : (st.vnewWords p v ws).vword q w = 0
     · simp [hz]
-    rw [ite_eq_right hz, ite_eq_right hz, heapRead_vnew st p v arr hp]
+    rw [ite_eq_right hz, ite_eq_right hz, heapRead_vnewWords st p v ws hp]
     refine hd.reads _ ?_
     have hv : (st.vclear p v).vword q w ≠ 0 := by rw [h0]; exact hz
     have hsp := two_pow_szCls_pos (st.vsize p v)
@@ -3372,6 +3554,389 @@ theorem VecWf.vnew {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
       simp only [Store.vend]; omega
     simp only [Store.vend] at hdl hlt ⊢
     omega
+
+theorem VecWf.vnew {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) : VecWf (st.vnew p v arr) :=
+  h.vnewWords p v _ (isBlock_blockWords _ _)
+
+/-! ### Appending one element
+
+`vpush` is one of two steps, and `szCls (vsize + words) = szCls vsize` picks between them.
+
+**In place** is case (c) of the classification — a write inside a range the invariant already
+tracks — with one wrinkle: one of the words written is the **length**, so `vsize`, and with it
+`vend`, is computed from a different number afterwards. That condition is exactly the statement
+that `vend` comes out where it was (`vend_vpushIn_self`), so `fit` and `disj` read what they read
+before and `VecWf.congrE` carries them over; both the length word and the element's words lie
+inside `[vword, vend)`, which is what keeps every other block and every free block clear of them.
+
+**Moving** is `vnewWords` of `pushWords` — the old block's words with the length one more and the
+new element after the last — so it is `vclear` and then a `Handout`, both of them above. The old
+words are read from the store before `vclear` gives the block back, which is what lets the block
+the push gives back be a block the push itself takes.
+-/
+
+theorem tab_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (c : Fin numCls) :
+    (st.vpushIn p v x).tab c = st.tab c := tab_modifyHeap _ _ _
+
+theorem vword_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) {k' : K}
+    (q : Ptr k') (w : Vec k') : (st.vpushIn p v x).vword q w = st.vword q w :=
+  vword_of_tabs (tab_vpushIn st p v x) q w
+
+theorem alive_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) {k' : K}
+    (q : Ptr k') : (st.vpushIn p v x).alive q = st.alive q :=
+  alive_of_tabs (tab_vpushIn st p v x) q
+
+theorem get_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) {k' : K}
+    (q : Ptr k') (g : Field k') : (st.vpushIn p v x).get q g = st.get q g :=
+  get_of_tabs (tab_vpushIn st p v x) q g
+
+/-- A push in place does not move the top: it writes inside a block that is already there. -/
+theorem heapTop_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    (st.vpushIn p v x).heapTop = st.heapTop := by
+  simp only [Store.vpushIn, Store.heapTop, heapTab_modifyHeap]
+
+theorem heapHead_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (c : Nat) :
+    (st.vpushIn p v x).heapHead c = st.heapHead c := by
+  simp only [Store.vpushIn, Store.heapHead, heapTab_modifyHeap]
+
+/-- What the heap reads after a push in place: `x`'s words after the last element, the new length
+at the block's first word, and every other word as it was. -/
+theorem heapRead_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (j : Nat) :
+    (st.vpushIn p v x).heapRead j =
+      if st.vword p v + st.vsize p v ≤ j ∧
+          j < st.vword p v + st.vsize p v + (vcodec v).words then
+        elemWord (vcodec v) x (j - (st.vword p v + st.vsize p v))
+      else if j = st.vword p v then st.vlen p v + 1
+      else st.heapRead j := by
+  simp only [Store.vpushIn, Store.heapRead, Store.vsize, heapTab_modifyHeap, read_writeFnAux,
+    Nat.add_zero, Mem.read_write]
+  rfl
+
+theorem heapRead_vpushIn_len (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    (st.vpushIn p v x).heapRead (st.vword p v) = st.vlen p v + 1 := by
+  have hn : 0 < st.vsize p v := by simp only [Store.vsize]; omega
+  rw [heapRead_vpushIn, ite_eq_right (by omega), ite_eq_left rfl]
+
+theorem heapRead_vpushIn_elem (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    {t : Nat} (ht : t < (vcodec v).words) :
+    (st.vpushIn p v x).heapRead (st.vword p v + st.vsize p v + t) =
+      (vcodec v).encN x ⟨t, ht⟩ := by
+  rw [heapRead_vpushIn, ite_eq_left ⟨by omega, by omega⟩]
+  simp only [elemWord, Nat.add_sub_cancel_left, dite_eq_left ht]
+
+/-- Outside the block's first word and the words of the element appended, nothing changed. -/
+theorem heapRead_vpushIn_of_out (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    {j : Nat} (h1 : j ≠ st.vword p v)
+    (h2 : j < st.vword p v + st.vsize p v ∨
+      st.vword p v + st.vsize p v + (vcodec v).words ≤ j) :
+    (st.vpushIn p v x).heapRead j = st.heapRead j := by
+  rw [heapRead_vpushIn, ite_eq_right (by omega), ite_eq_right h1]
+
+theorem vlen_vpushIn_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (ha : st.vword p v ≠ 0) : (st.vpushIn p v x).vlen p v = st.vlen p v + 1 := by
+  have he : (st.vpushIn p v x).vlen p v = (st.vpushIn p v x).heapRead (st.vword p v) := by
+    simp only [Store.vlen, vword_vpushIn, ite_eq_right ha]
+  rw [he, heapRead_vpushIn_len]
+
+theorem vsize_vpushIn_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (ha : st.vword p v ≠ 0) :
+    (st.vpushIn p v x).vsize p v = st.vsize p v + (vcodec v).words := by
+  simp only [Store.vsize, vlen_vpushIn_self st p v x ha, Nat.succ_mul]
+  omega
+
+/-- **The condition is that the block's end does not move.** `vend` is the class's room above the
+block, and the class is read off the length word the push has just raised; the room is the same
+room exactly when the class is the same class, which is the test `vpush` makes. -/
+theorem vend_vpushIn_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (ha : st.vword p v ≠ 0)
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) :
+    (st.vpushIn p v x).vend p v = st.vend p v := by
+  simp only [Store.vend, vword_vpushIn, vsize_vpushIn_self st p v x ha, hc]
+
+/-- The words a push in place writes are inside the block's room: that is what `hc` buys. -/
+theorem vpushIn_in_block {st : Store K} {k : K} {p : Ptr k} {v : Vec k}
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) :
+    st.vword p v + st.vsize p v + (vcodec v).words ≤ st.vend p v := by
+  have hr := le_two_pow_szCls (st.vsize p v + (vcodec v).words)
+  rw [hc] at hr
+  simp only [Store.vend]
+  omega
+
+theorem vlen_vpushIn_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (x : VecTy v) (ha : st.vword p v ≠ 0)
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) {k' : K} (q : Ptr k')
+    (w : Vec k') (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vpushIn p v x).vlen q w = st.vlen q w := by
+  simp only [Store.vlen, vword_vpushIn]
+  by_cases h0 : st.vword q w = 0
+  · simp [h0]
+  rw [ite_eq_right h0, ite_eq_right h0]
+  have hroom := vpushIn_in_block hc
+  have hlt := vword_lt_vend st q w
+  have hltp := vword_lt_vend st p v
+  rcases h.disj p q v w (fun e => hne e.symm) ha h0 with hd | hd
+  · exact heapRead_vpushIn_of_out st p v x (by omega) (Or.inr (by omega))
+  · exact heapRead_vpushIn_of_out st p v x (by omega) (Or.inl (by omega))
+
+theorem VecWf.vpushIn {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (ha : st.vword p v ≠ 0)
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) :
+    VecWf (st.vpushIn p v x) := by
+  have hroom := vpushIn_in_block (st := st) (p := p) (v := v) hc
+  have hlt := vword_lt_vend st p v
+  -- Outside `p`'s own block nothing changed, which is every word a free block or another field
+  -- can read.
+  have hout : ∀ j, (j < st.vword p v ∨ st.vend p v ≤ j) →
+      (st.vpushIn p v x).heapRead j = st.heapRead j := by
+    intro j hj
+    exact heapRead_vpushIn_of_out st p v x (by omega) (by omega)
+  have hw : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vpushIn p v x).vword q w ≠ 0 →
+      st.vword q w = (st.vpushIn p v x).vword q w := fun q w _ => (vword_vpushIn st p v x q w).symm
+  have he : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.vpushIn p v x).vword q w ≠ 0 →
+      (st.vpushIn p v x).vend q w = st.vend q w := by
+    intro k' q w _
+    by_cases hk : (kindIdx k', q.raw, vindex w) = (kindIdx k, p.raw, vindex v)
+    · rw [key_eq_vend hk (st.vpushIn p v x), key_eq_vend hk st]
+      exact vend_vpushIn_self st p v x ha hc
+    · simp only [Store.vend, Store.vsize, vword_vpushIn,
+        vlen_vpushIn_other h p v x ha hc q w hk]
+  refine h.congrE (by rw [heapTop_vpushIn]; exact Nat.le_refl _) hw he
+    (h.freeEx.imp fun fl hf => hf.stepE (heapHead_vpushIn st p v x)
+      (by rw [heapTop_vpushIn]; exact Nat.le_refl _) (fun {c a} hm => ?_) hw he)
+  rcases hf.live p v ha hm with hd | hd
+  · exact hout _ (Or.inr (by omega))
+  · have := Nat.two_pow_pos c
+    exact hout _ (Or.inl (by omega))
+
+/-! #### The words of the block a moving push makes -/
+
+theorem size_pushWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    (st.pushWords p v x).size = st.vsize p v + (vcodec v).words := by
+  simp [Store.pushWords]
+
+theorem pushWords_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (h : 0 < (st.pushWords p v x).size) : (st.pushWords p v x)[0]'h = st.vlen p v + 1 := by
+  simp [Store.pushWords]
+
+theorem isBlock_pushWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    IsBlock (st.pushWords p v x) (vcodec v).words := by
+  have hs : 0 < (st.pushWords p v x).size := by
+    rw [size_pushWords]; simp only [Store.vsize]; omega
+  show (st.pushWords p v x).size = 1 + (st.pushWords p v x).getD 0 0 * (vcodec v).words
+  rw [getD_zero hs, pushWords_zero st p v x hs, size_pushWords]
+  simp only [Store.vsize, Nat.succ_mul]
+  omega
+
+/-- A word of the old block, at the place it had. -/
+theorem pushWords_old (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) {i : Nat}
+    (hi : 0 < i) (hi2 : i < st.vsize p v) (h : i < (st.pushWords p v x).size) :
+    (st.pushWords p v x)[i]'h = st.heapRead (st.vword p v + i) := by
+  simp only [Store.pushWords, Array.getElem_ofFn]
+  rw [ite_eq_right (show ¬ (i = 0) by omega), ite_eq_left hi2]
+
+/-- A word of the element appended, after the last of the old ones. -/
+theorem pushWords_elem (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) {t : Nat}
+    (ht : t < (vcodec v).words) (h : st.vsize p v + t < (st.pushWords p v x).size) :
+    (st.pushWords p v x)[st.vsize p v + t]'h = (vcodec v).encN x ⟨t, ht⟩ := by
+  have hn : 0 < st.vsize p v := by simp only [Store.vsize]; omega
+  simp only [Store.pushWords, Array.getElem_ofFn]
+  rw [ite_eq_right (show ¬ (st.vsize p v + t = 0) by omega),
+    ite_eq_right (show ¬ (st.vsize p v + t < st.vsize p v) by omega)]
+  simp only [elemWord, Nat.add_sub_cancel_left, dite_eq_left ht]
+
+/-! #### The two branches -/
+
+theorem vpush_eq_in (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (ha : st.vword p v ≠ 0)
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) :
+    st.vpush p v x = st.vpushIn p v x := by
+  simp only [Store.vpush]
+  rw [ite_eq_left ⟨ha, hc⟩]
+
+theorem vpush_eq_move (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hn : ¬ (st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v))) :
+    st.vpush p v x = st.vnewWords p v (st.pushWords p v x) := by
+  simp only [Store.vpush]
+  rw [ite_eq_right hn]
+
+theorem VecWf.vpush {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    VecWf (st.vpush p v x) := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact h.vpushIn p v x hb.1 hb.2
+  · rw [vpush_eq_move st p v x hb]
+    exact h.vnewWords p v _ (isBlock_pushWords st p v x)
+
+/-! ### Moving a vector from one field to another
+
+`vmove` allocates nothing: it is the relabel case twice. `vclear` of the field the vector arrives
+at gives that field's own block back; the field the vector leaves has its word set to `0`; and then
+the address goes into the arriving field's word.
+
+That last write is the one place in the design where a block changes the field that owns it, and
+`disj` is a statement per field, so it needs an argument of its own. It has one: between the two
+writes the block belongs to **no** field — the field it left reads `0` and the field it arrives at
+reads `0` too — so what is left to say about it is that it is apart from every block a field does
+hold and from every block that is free, which is exactly `Handout`, and `VecWf.fresh` then writes
+it into the slot. Nothing is handed out by an allocator here, so the `Handout` is from the middle
+store to itself and its `reads` clause is `rfl`.
+
+The one thing the middle store cannot be asked is *which* lists the block is not on: that is why
+`FreeWf.vclear` writes its witness down.
+-/
+
+/-- The store `vmove` writes the moved address into: the arriving field's own block given back and
+the leaving field's word zeroed. -/
+abbrev vmoveMid (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k') :
+    Store K := (st.vclear q w).setVword p v 0
+
+theorem vmove_eq (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : VMovable st p v q w) :
+    st.vmove p v q w = (vmoveMid st p v q w).setVword q w (st.vword p v) := by
+  unfold Store.vmove vmoveMid
+  rw [ite_eq_left h]
+
+theorem vmove_of_not (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : ¬ VMovable st p v q w) : st.vmove p v q w = st := by
+  unfold Store.vmove
+  rw [ite_eq_right h]
+
+section VmoveFacts
+variable (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+
+theorem heapTab_vmoveMid : (vmoveMid st p v q w).heapTab = (st.vclear q w).heapTab :=
+  heapTab_setVword_zero (st.vclear q w) p v
+
+theorem alive_vmoveMid {k'' : K} (x : Ptr k'') : (vmoveMid st p v q w).alive x = st.alive x :=
+  (alive_setVword (st.vclear q w) p v 0 x).trans (alive_vclear st q w x)
+
+theorem get_vmoveMid {k'' : K} (x : Ptr k'') (g : Field k'') :
+    (vmoveMid st p v q w).get x g = st.get x g :=
+  (get_setVword (st.vclear q w) p v 0 x g).trans (get_vclear st q w x g)
+
+theorem heapTop_vmoveMid : (vmoveMid st p v q w).heapTop = st.heapTop := by
+  simp only [Store.heapTop, heapTab_vmoveMid]
+  exact heapTop_vclear st q w
+
+theorem vword_vmoveMid_src : (vmoveMid st p v q w).vword p v = 0 :=
+  vword_setVword_zero (st.vclear q w) p v
+
+theorem vword_vmoveMid_tgt (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (vmoveMid st p v q w).vword q w = 0 :=
+  (vword_setVword_other (st.vclear q w) p v 0 q w hne).trans (vword_vclear_self st q w)
+
+theorem vword_vmoveMid_other {k'' : K} (x : Ptr k'') (y : Vec k'')
+    (h1 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k, p.raw, vindex v))
+    (h2 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k', q.raw, vindex w)) :
+    (vmoveMid st p v q w).vword x y = st.vword x y :=
+  (vword_setVword_other (st.vclear q w) p v 0 x y h1).trans (vword_vclear_other st q w x y h2)
+
+end VmoveFacts
+
+/-- A field that has a block in the middle store is neither of the two the move touches, so it
+holds what it held, as much of the heap as it reads reads as it did, and its block ends where it
+did. -/
+theorem vmoveMid_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k') {k'' : K} (x : Ptr k'') (y : Vec k'')
+    (hx : (vmoveMid st p v q w).vword x y ≠ 0) :
+    (vmoveMid st p v q w).vword x y = st.vword x y ∧
+      (vmoveMid st p v q w).vlen x y = st.vlen x y ∧
+      (vmoveMid st p v q w).vend x y = st.vend x y := by
+  have h1 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k, p.raw, vindex v) := by
+    intro e
+    exact hx ((key_eq_vword e (vmoveMid st p v q w)).trans (vword_vmoveMid_src st p v q w))
+  have h2 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k', q.raw, vindex w) := by
+    intro e
+    exact hx ((key_eq_vword e (vmoveMid st p v q w)).trans (vword_vmoveMid_tgt st p v q w
+      (fun e2 => hx ((key_eq_vword (e.trans e2) (vmoveMid st p v q w)).trans
+        (vword_vmoveMid_src st p v q w)))))
+  have hwd := vword_vmoveMid_other st p v q w x y h1 h2
+  have hl : (vmoveMid st p v q w).vlen x y = st.vlen x y := by
+    refine (setVword_zero_vlen_eq (st.vclear q w) p v x y hx).trans ?_
+    exact vlen_vclear_other h q w x y h2
+  exact ⟨hwd, hl, by simp only [Store.vend, Store.vsize, hwd, hl]⟩
+
+theorem VecWf.vmove_mid {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k') : VecWf (vmoveMid st p v q w) := (h.vclear q w).setVword_zero p v
+
+/-- A word inside the block being moved reads as it did. The only word a `vmove` writes to the
+heap is the link into the block the arriving field gave back, and the invariant keeps that block
+apart from the one that is moving. -/
+theorem heapRead_vmoveMid_block {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k')
+    (hkey : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
+    (ha : st.vword p v ≠ 0) {j : Nat} (hj1 : st.vword p v ≤ j) (hj2 : j < st.vend p v) :
+    (vmoveMid st p v q w).heapRead j = st.heapRead j := by
+  have e1 : (vmoveMid st p v q w).heapRead j = (st.vclear q w).heapRead j := by
+    simp only [Store.heapRead, heapTab_vmoveMid]
+  rw [e1]
+  refine heapRead_vclear st q w ?_
+  by_cases hqw : st.vword q w = 0
+  · rw [hqw]; have := Nat.pos_of_ne_zero ha; omega
+  · have := h.disj p q v w (fun e => hkey e.symm) ha hqw
+    have := vword_lt_vend st q w
+    omega
+
+theorem VecWf.vmove {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') : VecWf (st.vmove p v q w) := by
+  by_cases hc : VMovable st p v q w
+  case neg => rw [vmove_of_not st p v q w hc]; exact h
+  obtain ⟨hp, hq, hwd, hkey⟩ := hc
+  rw [vmove_eq st p v q w ⟨hp, hq, hwd, hkey⟩]
+  have hm : VecWf (vmoveMid st p v q w) := h.vmove_mid p v q w
+  by_cases ha : st.vword p v = 0
+  · rw [ha]; exact hm.setVword_zero q w
+  -- The block being moved, with everything the invariant says about it in the middle store.
+  obtain ⟨fl, hf⟩ := h.freeEx
+  obtain ⟨fl', hf', hsub⟩ := hf.vclear' h q w
+  have hfm : FreeWf (vmoveMid st p v q w) fl' := hf'.setVword_zero p v
+  have hfit := h.fit p v ha
+  have hTop := heapTop_vmoveMid st p v q w
+  have hqa : (vmoveMid st p v q w).alive q = true := (alive_vmoveMid st p v q w q).trans hq
+  have hend : st.vend p v = st.vword p v + 2 ^ szCls (st.vsize p v) := rfl
+  have hd : Handout (vmoveMid st p v q w) (vmoveMid st p v q w) fl' (st.vword p v)
+      (2 ^ szCls (st.vsize p v)) := by
+    refine ⟨ha, by omega, Nat.le_refl _, fun {k''} x y hx => ?_, fun {c a'} hm' => ?_,
+      fun c => hfm.list c, hfm.nodup, hfm.mem, hfm.live, hfm.apart, fun _ _ => rfl⟩
+    · -- Apart from every block a field holds: that field is neither of the two, so `disj` says it.
+      obtain ⟨hw1, -, he1⟩ := vmoveMid_other h p v q w x y hx
+      have h1 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k, p.raw, vindex v) := by
+        intro e
+        exact hx ((key_eq_vword e (vmoveMid st p v q w)).trans (vword_vmoveMid_src st p v q w))
+      have h0 : st.vword x y ≠ 0 := by rw [← hw1]; exact hx
+      rcases h.disj p x v y (fun e => h1 e.symm) ha h0 with hdj | hdj
+      · left; rw [hw1]; simp only [Store.vend] at hdj; omega
+      · right; rw [he1]; simp only [Store.vend] at hdj ⊢; omega
+    · -- Apart from every block that is free: the lists it had, and the one `vclear` just gave back.
+      rcases hsub hm' with hm0 | ⟨he, hcc⟩
+      · rcases hf.live p v ha hm0 with hdj | hdj
+        · left; simp only [Store.vend] at hdj; omega
+        · right; omega
+      · have hq0 : st.vword q w ≠ 0 := by rw [← he]; exact (hf'.mem hm').1
+        subst he; subst hcc
+        rcases h.disj p q v w (fun e => hkey e.symm) ha hq0 with hdj | hdj
+        · left; simp only [Store.vend] at hdj; omega
+        · right; simp only [Store.vend] at hdj; omega
+  -- The length the arriving field reads is the one the leaving field read.
+  have hrd : (vmoveMid st p v q w).heapRead (st.vword p v) = st.heapRead (st.vword p v) :=
+    heapRead_vmoveMid_block h p v q w hkey ha (Nat.le_refl _) (vword_lt_vend st p v)
+  have hlen : ((vmoveMid st p v q w).setVword q w (st.vword p v)).vlen q w = st.vlen p v := by
+    have e2 : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead (st.vword p v) =
+        (vmoveMid st p v q w).heapRead (st.vword p v) := by
+      simp only [Store.heapRead, tab_setVword_next]
+    simp only [Store.vlen, vword_setVword_self (vmoveMid st p v q w) q w _ hqa, ite_eq_right ha]
+    rw [e2, hrd]
+  refine hm.fresh q w (hd.congr (tab_setVword_next (vmoveMid st p v q w) q w _))
+    (vword_setVword_self (vmoveMid st p v q w) q w _ hqa) ?_
+    (fun x y hne => vword_setVword_other (vmoveMid st p v q w) q w _ x y hne) (fun x y hne => ?_)
+  · -- The arriving field's block ends where the leaving field's did: the length word is the same
+    -- one and an element is as wide in the one field as in the other.
+    simp only [Store.vend, Store.vsize, hlen, hwd,
+      vword_setVword_self (vmoveMid st p v q w) q w _ hqa]
+  · simp only [Store.vlen, vword_setVword_other (vmoveMid st p v q w) q w _ x y hne,
+      Store.heapRead, tab_setVword_next]
 
 /-! ### The slot map's operations keep the invariant -/
 
@@ -3427,12 +3992,34 @@ theorem wf_vmallocWrite {st : Store K} (h : Wf st) (ws : Array Nat) :
 theorem wf_vclear {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) :
     Wf (st.vclear p v) := wf_vfree (wf_setVword h p v 0) _ _
 
-theorem wf_vnew {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
-    (arr : Array (VecTy v)) : Wf (st.vnew p v arr) := by
+theorem wf_vnewWords {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) : Wf (st.vnewWords p v ws) := by
   by_cases hp : st.alive p = true
-  · rw [vnew_eq st p v arr hp]
+  · rw [vnewWords_eq st p v ws hp]
     exact wf_setVword (wf_vmallocWrite (wf_vclear h p v) _) p v _
-  · unfold Store.vnew; rw [ite_eq_right hp]; exact h
+  · unfold Store.vnewWords; rw [ite_eq_right hp]; exact h
+
+theorem wf_vnew {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) : Wf (st.vnew p v arr) := wf_vnewWords h p v _
+
+theorem wf_vpushIn {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    Wf (st.vpushIn p v x) := by
+  unfold Store.vpushIn
+  exact wf_modifyHeap h _
+
+theorem wf_vmove {st : Store K} (hw : Wf st) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') : Wf (st.vmove p v q w) := by
+  by_cases hc : VMovable st p v q w
+  · rw [vmove_eq st p v q w hc]
+    exact wf_setVword (wf_setVword (wf_vclear hw q w) p v 0) q w _
+  · rw [vmove_of_not st p v q w hc]; exact hw
+
+theorem wf_vpush {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    Wf (st.vpush p v x) := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact wf_vpushIn h p v x
+  · rw [vpush_eq_move st p v x hb]; exact wf_vnewWords h p v _
 
 theorem wf_vset {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (i : Nat)
     (x : VecTy v) : Wf (st.vset p v i x) :=
@@ -3815,19 +4402,19 @@ block it gave back, and the words of the block it took — to miss every other b
 
 /-- A word inside another field's block reads as it did: `vnew` writes the link into the block it
 gave back and the words of the block it took, and the invariant keeps both apart from this one. -/
-theorem heapRead_vnew_of_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
-    (arr : Array (VecTy v)) (hp : st.alive p) {k' : K} (q : Ptr k') (w : Vec k')
+theorem heapRead_vnewWords_of_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) {k' : K} (q : Ptr k') (w : Vec k')
     (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
     (hq : st.vword q w ≠ 0) {j : Nat} (hj1 : st.vword q w ≤ j) (hj2 : j < st.vend q w) :
-    (st.vnew p v arr).heapRead j = st.heapRead j := by
-  obtain ⟨fl, hd⟩ := vnew_handout h p v arr
+    (st.vnewWords p v ws).heapRead j = st.heapRead j := by
+  obtain ⟨fl, hd⟩ := vnewWords_handout h p v ws
   have hwq : (st.vclear p v).vword q w = st.vword q w := vword_vclear_other st p v q w hne
   have hlq : (st.vclear p v).vlen q w = st.vlen q w := vlen_vclear_other h p v q w hne
   have hvq : (st.vclear p v).vend q w = st.vend q w := by
     simp only [Store.vend, Store.vsize, hwq, hlq]
   have hv : (st.vclear p v).vword q w ≠ 0 := by rw [hwq]; exact hq
-  have hr1 : j < (vnewBlock st p v arr).1 ∨
-      (vnewBlock st p v arr).1 + 2 ^ szCls (blockWords (vcodec v) arr).size ≤ j := by
+  have hr1 : j < (vnewBlockW st p v ws).1 ∨
+      (vnewBlockW st p v ws).1 + 2 ^ szCls ws.size ≤ j := by
     have hl := hd.live q w hv
     rw [hwq, hvq] at hl
     omega
@@ -3837,17 +4424,30 @@ theorem heapRead_vnew_of_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k)
     · have hdj := h.disj p q v w (fun e => hne e.symm) hpv hq
       have := vword_lt_vend st p v
       omega
-  rw [heapRead_vnew st p v arr hp, hd.reads j hr1, heapRead_vclear st p v hr2]
+  rw [heapRead_vnewWords st p v ws hp, hd.reads j hr1, heapRead_vclear st p v hr2]
+
+theorem heapRead_vnew_of_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) (hp : st.alive p) {k' : K} (q : Ptr k') (w : Vec k')
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
+    (hq : st.vword q w ≠ 0) {j : Nat} (hj1 : st.vword q w ≤ j) (hj2 : j < st.vend q w) :
+    (st.vnew p v arr).heapRead j = st.heapRead j :=
+  heapRead_vnewWords_of_other h p v _ hp q w hne hq hj1 hj2
+
+theorem vlen_vnewWords_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) (q : Ptr k') (w : Vec k')
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vnewWords p v ws).vlen q w = st.vlen q w := by
+  simp only [Store.vlen, vword_vnewWords_other st p v ws q w hne]
+  by_cases h0 : st.vword q w = 0
+  · simp [h0]
+  rw [ite_eq_right h0, ite_eq_right h0]
+  exact heapRead_vnewWords_of_other h p v ws hp q w hne h0 (Nat.le_refl _) (vword_lt_vend st q w)
 
 theorem vlen_vnew_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) (q : Ptr k') (w : Vec k')
     (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
-    (st.vnew p v arr).vlen q w = st.vlen q w := by
-  simp only [Store.vlen, vword_vnew_other st p v arr q w hne]
-  by_cases h0 : st.vword q w = 0
-  · simp [h0]
-  rw [ite_eq_right h0, ite_eq_right h0]
-  exact heapRead_vnew_of_other h p v arr hp q w hne h0 (Nat.le_refl _) (vword_lt_vend st q w)
+    (st.vnew p v arr).vlen q w = st.vlen q w :=
+  vlen_vnewWords_other h p v _ hp q w hne
 
 theorem vget_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) (i : Nat) (hi : i < arr.size) :
@@ -3868,18 +4468,24 @@ theorem vget_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Ve
       heapRead_vnew_block st p v arr hp hlt, blockWords_elem (vcodec v) arr hi t.isLt hlt]
   rw [he, (vcodec v).decN_encN]
 
-theorem vget_vnew_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
-    (arr : Array (VecTy v)) (hp : st.alive p) (q : Ptr k') (w : Vec k') (j : Nat)
+theorem vget_vnewWords_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (ws : Array Nat) (hp : st.alive p) (q : Ptr k') (w : Vec k') (j : Nat)
     (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
-    (hj : j < st.vlen q w) : (st.vnew p v arr).vget q w j = st.vget q w j := by
+    (hj : j < st.vlen q w) : (st.vnewWords p v ws).vget q w j = st.vget q w j := by
   unfold Store.vget
-  rw [vword_vnew_other st p v arr q w hne]
+  rw [vword_vnewWords_other st p v ws q w hne]
   congr 1
   funext t
   have hqw := vlen_pos_of_lt hj
   have hel := elem_in_block (st := st) (p := q) (v := w) hj
   have := t.isLt
-  exact heapRead_vnew_of_other h p v arr hp q w hne hqw (by omega) (by omega)
+  exact heapRead_vnewWords_of_other h p v ws hp q w hne hqw (by omega) (by omega)
+
+theorem vget_vnew_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) (hp : st.alive p) (q : Ptr k') (w : Vec k') (j : Nat)
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
+    (hj : j < st.vlen q w) : (st.vnew p v arr).vget q w j = st.vget q w j :=
+  vget_vnewWords_other h p v _ hp q w j hne hj
 
 theorem vtoArray_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) : (st.vnew p v arr).vtoArray p v = arr := by
@@ -3889,6 +4495,355 @@ theorem vtoArray_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v 
   · intro i h1 h2
     simp only [Store.vtoArray, Array.getElem_ofFn]
     exact vget_vnew_self h p v arr hp i h2
+
+/-! #### What a pushed vector reads
+
+Each law is the two branches joined: in place, the words of the element go after the last one and
+every other word of the block is where it was; moving, the new block holds `pushWords`, which *is*
+the old block's words with the new element after them. -/
+
+/-- An element the push did not touch, in place. -/
+theorem vget_vpushIn_old (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (i : Nat)
+    (hi : i < st.vlen p v) : (st.vpushIn p v x).vget p v i = st.vget p v i := by
+  unfold Store.vget
+  rw [vword_vpushIn]
+  congr 1
+  funext t
+  have hel := elem_le (n := (vcodec v).words) hi
+  have ht := t.isLt
+  refine heapRead_vpushIn_of_out st p v x (by omega) (Or.inl ?_)
+  simp only [Store.vsize]
+  omega
+
+/-- The element the push appended, in place. -/
+theorem vget_vpushIn_last (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
+    (st.vpushIn p v x).vget p v (st.vlen p v) = x := by
+  unfold Store.vget
+  rw [vword_vpushIn]
+  have he : (fun t : Fin (vcodec v).words =>
+      (st.vpushIn p v x).heapRead
+        (st.vword p v + 1 + st.vlen p v * (vcodec v).words + t.val)) = (vcodec v).encN x := by
+    funext t
+    rw [show st.vword p v + 1 + st.vlen p v * (vcodec v).words + t.val =
+        st.vword p v + st.vsize p v + t.val by simp only [Store.vsize]; omega,
+      heapRead_vpushIn_elem st p v x t.isLt]
+  rw [he, (vcodec v).decN_encN]
+
+/-- Another field's elements, in place. -/
+theorem vget_vpushIn_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (x : VecTy v) (ha : st.vword p v ≠ 0)
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) {k' : K} (q : Ptr k')
+    (w : Vec k') (j : Nat) (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
+    (hj : j < st.vlen q w) : (st.vpushIn p v x).vget q w j = st.vget q w j := by
+  unfold Store.vget
+  rw [vword_vpushIn]
+  congr 1
+  funext t
+  have hroom := vpushIn_in_block hc
+  have hltp := vword_lt_vend st p v
+  have hqw := vlen_pos_of_lt hj
+  have hel := elem_in_block (st := st) (p := q) (v := w) hj
+  have ht := t.isLt
+  rcases h.disj p q v w (fun e => hne e.symm) ha hqw with hd | hd
+  · exact heapRead_vpushIn_of_out st p v x (by omega) (Or.inr (by omega))
+  · exact heapRead_vpushIn_of_out st p v x (by omega) (Or.inl (by omega))
+
+/-- **The length is one more.** -/
+theorem vlen_vpush_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : st.alive p) : (st.vpush p v x).vlen p v = st.vlen p v + 1 := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact vlen_vpushIn_self st p v x hb.1
+  · rw [vpush_eq_move st p v x hb]
+    have hs := (isBlock_pushWords st p v x).size_pos
+    rw [vlen_vnewWords_self h p v _ hp hs, pushWords_zero st p v x hs]
+
+/-- **The element appended reads back.** -/
+theorem vget_vpush_last (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : st.alive p) : (st.vpush p v x).vget p v (st.vlen p v) = x := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact vget_vpushIn_last st p v x
+  rw [vpush_eq_move st p v x hb]
+  unfold Store.vget
+  rw [vword_vnewWords_self st p v _ hp]
+  have he : (fun t : Fin (vcodec v).words =>
+      (st.vnewWords p v (st.pushWords p v x)).heapRead
+        ((vnewBlockW st p v (st.pushWords p v x)).1 + 1 +
+          st.vlen p v * (vcodec v).words + t.val)) = (vcodec v).encN x := by
+    funext t
+    have hsz : st.vsize p v + t.val < (st.pushWords p v x).size := by
+      rw [size_pushWords]; have := t.isLt; omega
+    rw [show (vnewBlockW st p v (st.pushWords p v x)).1 + 1 +
+          st.vlen p v * (vcodec v).words + t.val =
+        (vnewBlockW st p v (st.pushWords p v x)).1 + (st.vsize p v + t.val) by
+      simp only [Store.vsize]; omega,
+      heapRead_vnewWords_block st p v _ hp hsz, pushWords_elem st p v x t.isLt hsz]
+  rw [he, (vcodec v).decN_encN]
+
+/-- **An element the push did not touch reads back as it did.** -/
+theorem vget_vpush_old (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : st.alive p) (i : Nat) (hi : i < st.vlen p v) :
+    (st.vpush p v x).vget p v i = st.vget p v i := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact vget_vpushIn_old st p v x i hi
+  rw [vpush_eq_move st p v x hb]
+  unfold Store.vget
+  rw [vword_vnewWords_self st p v _ hp]
+  congr 1
+  funext t
+  have hel := elem_le (n := (vcodec v).words) hi
+  have ht := t.isLt
+  have hlt : 1 + i * (vcodec v).words + t.val < st.vsize p v := by
+    simp only [Store.vsize]; omega
+  have hsz : 1 + i * (vcodec v).words + t.val < (st.pushWords p v x).size := by
+    rw [size_pushWords]; omega
+  rw [show (vnewBlockW st p v (st.pushWords p v x)).1 + 1 + i * (vcodec v).words + t.val =
+      (vnewBlockW st p v (st.pushWords p v x)).1 + (1 + i * (vcodec v).words + t.val) by omega,
+    heapRead_vnewWords_block st p v _ hp hsz,
+    pushWords_old st p v x (by omega) hlt hsz]
+  congr 1
+  omega
+
+/-- **The whole vector is the old one with `x` at the end.** -/
+theorem vtoArray_vpush {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : st.alive p) : (st.vpush p v x).vtoArray p v = (st.vtoArray p v).push x := by
+  have hl := vlen_vpush_self h p v x hp
+  apply Array.ext
+  · simp [Store.vtoArray, hl]
+  · intro i h1 h2
+    have hi1 : i < st.vlen p v + 1 := by
+      have h2' := h2
+      simp only [Array.size_push, Store.vtoArray, Array.size_ofFn] at h2'
+      exact h2'
+    simp only [Store.vtoArray, Array.getElem_ofFn, Array.getElem_push, Array.size_ofFn]
+    by_cases hi : i < st.vlen p v
+    · rw [dite_eq_left hi]
+      exact vget_vpush_old st p v x hp i hi
+    · rw [dite_eq_right hi]
+      have he : i = st.vlen p v := by omega
+      subst he
+      exact vget_vpush_last st p v x hp
+
+/-- Another field — of this object or another — keeps its length. -/
+theorem vlen_vpush_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (x : VecTy v) (hp : st.alive p) (q : Ptr k') (w : Vec k')
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vpush p v x).vlen q w = st.vlen q w := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]
+    exact vlen_vpushIn_other h p v x hb.1 hb.2 q w hne
+  · rw [vpush_eq_move st p v x hb]
+    exact vlen_vnewWords_other h p v _ hp q w hne
+
+/-- Another field keeps its elements. -/
+theorem vget_vpush_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (x : VecTy v) (hp : st.alive p) (q : Ptr k') (w : Vec k') (j : Nat)
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
+    (hj : j < st.vlen q w) : (st.vpush p v x).vget q w j = st.vget q w j := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]
+    exact vget_vpushIn_other h p v x hb.1 hb.2 q w j hne hj
+  · rw [vpush_eq_move st p v x hb]
+    exact vget_vnewWords_other h p v _ hp q w j hne hj
+
+theorem alive_vpush (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (q : Ptr k') :
+    (st.vpush p v x).alive q = st.alive q := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact alive_vpushIn st p v x q
+  · rw [vpush_eq_move st p v x hb]; exact alive_vnewWords p v _ q
+
+theorem get_vpush (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (q : Ptr k')
+    (g : Field k') : (st.vpush p v x).get q g = st.get q g := by
+  by_cases hb : st.vword p v ≠ 0 ∧
+      szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)
+  · rw [vpush_eq_in st p v x hb.1 hb.2]; exact get_vpushIn st p v x q g
+  · rw [vpush_eq_move st p v x hb]; exact get_vnewWords p v _ q g
+
+/-- **A push into a block that has the room does not move the top.** The room is the size class's,
+so a vector pushed to `n` elements has grown the heap a logarithmic number of times. -/
+theorem heapTop_vpush_of_room (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (ha : st.vword p v ≠ 0)
+    (hc : szCls (st.vsize p v + (vcodec v).words) = szCls (st.vsize p v)) :
+    (st.vpush p v x).heapTop = st.heapTop := by
+  rw [vpush_eq_in st p v x ha hc, heapTop_vpushIn]
+
+/-! #### What a moved vector reads
+
+The address moves, so the arriving field reads the block the leaving field read and the leaving
+field reads none. What the elements come out as is a law about the **same** field of two objects:
+the two fields' element types need only be the same width, not the same type, so there is no
+equation to write between a `VecTy w` and a `VecTy v` in general. -/
+
+theorem alive_vmove (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    {k'' : K} (x : Ptr k'') : (st.vmove p v q w).alive x = st.alive x := by
+  by_cases hc : VMovable st p v q w
+  · rw [vmove_eq st p v q w hc, alive_setVword]
+    exact alive_vmoveMid st p v q w x
+  · rw [vmove_of_not st p v q w hc]
+
+theorem get_vmove (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    {k'' : K} (x : Ptr k'') (g : Field k'') : (st.vmove p v q w).get x g = st.get x g := by
+  by_cases hc : VMovable st p v q w
+  · rw [vmove_eq st p v q w hc, get_setVword]
+    exact get_vmoveMid st p v q w x g
+  · rw [vmove_of_not st p v q w hc]
+
+/-- **A move does not move the top.** No block is made and none is given back but the one the
+arriving field held. -/
+theorem heapTop_vmove (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') : (st.vmove p v q w).heapTop = st.heapTop := by
+  by_cases hc : VMovable st p v q w
+  · rw [vmove_eq st p v q w hc]
+    have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapTop =
+        (vmoveMid st p v q w).heapTop := by simp only [Store.heapTop, tab_setVword_next]
+    rw [e]
+    exact heapTop_vmoveMid st p v q w
+  · rw [vmove_of_not st p v q w hc]
+
+theorem vword_vmove_src (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (hc : VMovable st p v q w) : (st.vmove p v q w).vword p v = 0 := by
+  rw [vmove_eq st p v q w hc,
+    vword_setVword_other (vmoveMid st p v q w) q w _ p v (fun e => hc.2.2.2 e.symm)]
+  exact vword_vmoveMid_src st p v q w
+
+theorem vword_vmove_tgt (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (hc : VMovable st p v q w) :
+    (st.vmove p v q w).vword q w = st.vword p v := by
+  rw [vmove_eq st p v q w hc]
+  exact vword_setVword_self (vmoveMid st p v q w) q w _
+    ((alive_vmoveMid st p v q w q).trans hc.2.1)
+
+theorem vword_vmove_other (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') {k'' : K} (x : Ptr k'') (y : Vec k'')
+    (h1 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k, p.raw, vindex v))
+    (h2 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k', q.raw, vindex w)) :
+    (st.vmove p v q w).vword x y = st.vword x y := by
+  by_cases hc : VMovable st p v q w
+  · rw [vmove_eq st p v q w hc, vword_setVword_other (vmoveMid st p v q w) q w _ x y h2]
+    exact vword_vmoveMid_other st p v q w x y h1 h2
+  · rw [vmove_of_not st p v q w hc]
+
+/-- A word inside the block that moved reads as it did, wherever it is read from. -/
+theorem heapRead_vmove_block {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k') (hc : VMovable st p v q w) (ha : st.vword p v ≠ 0) {j : Nat}
+    (hj1 : st.vword p v ≤ j) (hj2 : j < st.vend p v) :
+    (st.vmove p v q w).heapRead j = st.heapRead j := by
+  rw [vmove_eq st p v q w hc]
+  have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead j =
+      (vmoveMid st p v q w).heapRead j := by
+    simp only [Store.heapRead, tab_setVword_next]
+  rw [e]
+  exact heapRead_vmoveMid_block h p v q w hc.2.2.2 ha hj1 hj2
+
+/-- **The field the vector left is empty.** -/
+theorem vlen_vmove_src (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (hc : VMovable st p v q w) : (st.vmove p v q w).vlen p v = 0 := by
+  simp [Store.vlen, vword_vmove_src st p v q w hc]
+
+/-- **The field the vector arrived at is as long as the one it left was.** -/
+theorem vlen_vmove_tgt {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k') (hc : VMovable st p v q w) :
+    (st.vmove p v q w).vlen q w = st.vlen p v := by
+  simp only [Store.vlen, vword_vmove_tgt st p v q w hc]
+  by_cases ha : st.vword p v = 0
+  · simp [ha]
+  rw [ite_eq_right ha, ite_eq_right ha]
+  exact heapRead_vmove_block h p v q w hc ha (Nat.le_refl _) (vword_lt_vend st p v)
+
+/-- Any other field keeps its length: the one heap word the move writes is the link into the block
+the arriving field gave back, which the invariant keeps out of every other block. -/
+theorem vlen_vmove_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k') {k'' : K} (x : Ptr k'') (y : Vec k'')
+    (h1 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k, p.raw, vindex v))
+    (h2 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k', q.raw, vindex w)) :
+    (st.vmove p v q w).vlen x y = st.vlen x y := by
+  by_cases hc : VMovable st p v q w
+  case neg => rw [vmove_of_not st p v q w hc]
+  simp only [Store.vlen, vword_vmove_other st p v q w x y h1 h2]
+  by_cases h0 : st.vword x y = 0
+  · simp [h0]
+  rw [ite_eq_right h0, ite_eq_right h0, vmove_eq st p v q w hc]
+  have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead (st.vword x y) =
+      (vmoveMid st p v q w).heapRead (st.vword x y) := by
+    simp only [Store.heapRead, tab_setVword_next]
+  rw [e]
+  have hwd := vword_vmoveMid_other st p v q w x y h1 h2
+  have hmo := (vmoveMid_other h p v q w x y (by rw [hwd]; exact h0)).2.1
+  simp only [Store.vlen, hwd, ite_eq_right h0] at hmo
+  rw [hmo]
+
+/-- **The elements arrive where they left.** One field of two objects: there the element types are
+one type, so this is the equation a caller wants, and the general case reads its words through
+`heapRead_vmove_block`. -/
+theorem vget_vmove_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (q : Ptr k) (v : Vec k)
+    (hc : VMovable st p v q v) (i : Nat) (hi : i < st.vlen p v) :
+    (st.vmove p v q v).vget q v i = st.vget p v i := by
+  unfold Store.vget
+  rw [vword_vmove_tgt st p v q v hc]
+  congr 1
+  funext t
+  have ha := vlen_pos_of_lt hi
+  have hel := elem_in_block (st := st) (p := p) (v := v) hi
+  have ht := t.isLt
+  exact heapRead_vmove_block h p v q v hc ha (by omega) (by omega)
+
+/-- Any other field keeps its elements. -/
+theorem vget_vmove_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Vec k)
+    (q : Ptr k') (w : Vec k') {k'' : K} (x : Ptr k'') (y : Vec k'') (j : Nat)
+    (h1 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k, p.raw, vindex v))
+    (h2 : (kindIdx k'', x.raw, vindex y) ≠ (kindIdx k', q.raw, vindex w))
+    (hj : j < st.vlen x y) : (st.vmove p v q w).vget x y j = st.vget x y j := by
+  by_cases hc : VMovable st p v q w
+  case neg => rw [vmove_of_not st p v q w hc]
+  unfold Store.vget
+  rw [vword_vmove_other st p v q w x y h1 h2]
+  congr 1
+  funext t
+  have hqw := vlen_pos_of_lt hj
+  have hel := elem_in_block (st := st) (p := x) (v := y) hj
+  have ht := t.isLt
+  rw [vmove_eq st p v q w hc]
+  have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead
+      (st.vword x y + 1 + j * (vcodec y).words + t.val) =
+      (vmoveMid st p v q w).heapRead (st.vword x y + 1 + j * (vcodec y).words + t.val) := by
+    simp only [Store.heapRead, tab_setVword_next]
+  rw [e]
+  have e1 : (vmoveMid st p v q w).heapRead (st.vword x y + 1 + j * (vcodec y).words + t.val) =
+      (st.vclear q w).heapRead (st.vword x y + 1 + j * (vcodec y).words + t.val) := by
+    simp only [Store.heapRead, heapTab_vmoveMid]
+  rw [e1]
+  refine heapRead_vclear st q w ?_
+  by_cases hqw0 : st.vword q w = 0
+  · omega
+  · have hdj := h.disj q x w y (fun e2 => h2 e2.symm) hqw0 hqw
+    have hlt := vword_lt_vend st q w
+    simp only [Store.vend] at hdj hlt hel
+    omega
+
+/-- **The whole vector arrives.** -/
+theorem vtoArray_vmove_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (q : Ptr k)
+    (v : Vec k) (hc : VMovable st p v q v) :
+    (st.vmove p v q v).vtoArray q v = st.vtoArray p v := by
+  apply Array.ext
+  · simp [Store.vtoArray, vlen_vmove_tgt h p v q v hc]
+  · intro i h1 h2
+    simp only [Store.vtoArray, Array.getElem_ofFn]
+    refine vget_vmove_self h p q v hc i ?_
+    simpa [Store.vtoArray] using h2
+
+/-- A push onto a dead object changes nothing: its `vword` is `0`, so the push takes the moving
+branch, and that branch is a `vnewWords`, which a dead object's is itself. -/
+theorem vpush_dead (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : st.alive p = false) : st.vpush p v x = st := by
+  have ha : st.vword p v = 0 := by simp only [Store.vword, hp]; rfl
+  rw [vpush_eq_move st p v x (by simp [ha])]
+  unfold Store.vnewWords
+  rw [ite_eq_right (by simp [hp])]
 
 end VecLaws
 
@@ -4444,6 +5399,48 @@ length. `vclear` leaves the field with no block at all. -/
   match u with
   | ⟨st, h, hv⟩ => ⟨st.vclear p v, wf_vclear h p v, hv.vclear p v⟩
 
+/-- Append `x` to a vector field of a live object.
+
+The block has the room of its size class, `2 ^ szCls (1 + len * words)`, so the element often goes
+in where the block is; where it does not, the vector moves to a block of the next class up — at
+least double the room — and the old block goes back to the heap. A dead object changes nothing.
+
+A block holds no capacity word: its class is read off the length word it already holds, so a pushed
+vector reads back through `vlen`, `vget` and `vtoArray` exactly as any other does. -/
+@[inline] def vpush (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) : MemMap K :=
+  match u with
+  | ⟨st, h, hv⟩ => ⟨st.vpush p v x, wf_vpush h p v x, hv.vpush p v x⟩
+
+/-- What a `vmove` asks for: two live objects, two fields that are not the same field, and
+elements that are the same number of words wide in both. -/
+abbrev Movable (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k') :
+    Prop :=
+  u.alive p ∧ u.alive q ∧ (vcodec w).words = (vcodec v).words ∧
+    (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)
+
+/-- Move the vector of `p`'s field `v` into `q`'s field `w`: `q`'s own block, if it had one, goes
+back to the heap, `q` comes to hold the address `p` held, and `p` holds none.
+
+No block is made and no word of one is copied, so the top does not move and the cost does not
+depend on the length. It is the one operation in which a block changes the field that owns it. -/
+@[inline] def vmove (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (_h : u.Movable p v q w) : MemMap K :=
+  match u with
+  | ⟨st, h, hv⟩ => ⟨st.vmove p v q w, wf_vmove h p v q w, hv.vmove p v q w⟩
+
+/-- `vmove` that tests what it asks for. -/
+@[inline] def vmove? (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k') :
+    Option (MemMap K) :=
+  if h : u.Movable p v q w then some (u.vmove p v q w h) else none
+
+/-- `vmove` that tests what it asks for and panics, leaving the store alone. -/
+@[inline] def vmove! (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k') :
+    MemMap K :=
+  if h : u.Movable p v q w then u.vmove p v q w h
+  else
+    have : Inhabited (MemMap K) := ⟨u⟩
+    panic! "FlatStore.MemMap.vmove!: a dead object, one field, or elements of two widths"
+
 /-- The whole vector field as an array. -/
 def vtoArray (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) : Array (VecTy v) :=
   u.store.vtoArray p v
@@ -4492,6 +5489,142 @@ theorem vget_vnew_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (arr : Arr
 theorem vtoArray_vnew_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
     (hp : u.alive p) : (u.vnew p v arr).vtoArray p v = arr := by
   cases u; exact MemPrim.vtoArray_vnew_self ‹_› p v arr hp
+
+/-! #### Appending one element -/
+
+/-- **A push makes the vector one longer.** -/
+theorem vlen_vpush_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : u.alive p) : (u.vpush p v x).vlen p v = u.vlen p v + 1 := by
+  cases u; exact MemPrim.vlen_vpush_self ‹_› p v x hp
+
+/-- **The element appended is the last one.** -/
+theorem vget_vpush_last (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : u.alive p) :
+    (u.vpush p v x).vget p v (u.vlen p v) (by rw [vlen_vpush_self u p v x hp]; omega) = x := by
+  cases u; exact MemPrim.vget_vpush_last _ p v x hp
+
+/-- **Every element that was there is where it was.** -/
+theorem vget_vpush_old (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : u.alive p) (i : Nat) (hi : i < u.vlen p v) :
+    (u.vpush p v x).vget p v i (by rw [vlen_vpush_self u p v x hp]; omega) = u.vget p v i hi := by
+  cases u; exact MemPrim.vget_vpush_old _ p v x hp i hi
+
+/-- **A push is the array with one more element.** -/
+theorem vtoArray_vpush (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : u.alive p) : (u.vpush p v x).vtoArray p v = (u.vtoArray p v).push x := by
+  cases u; exact MemPrim.vtoArray_vpush ‹_› p v x hp
+
+/-- Pushing onto a dead object's vector changes nothing. -/
+theorem vpush_dead (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (hp : u.alive p = false) : u.vpush p v x = u := by
+  cases u
+  exact eq_of_store_eq (MemPrim.vpush_dead _ p v x hp)
+
+theorem vlen_vpush_other (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (q : Ptr k') (w : Vec k') (hne : vkey q w ≠ vkey p v) :
+    (u.vpush p v x).vlen q w = u.vlen q w := by
+  by_cases hp : u.alive p = true
+  · cases u; exact MemPrim.vlen_vpush_other ‹_› p v x hp q w hne
+  · have e : (u.vpush p v x).store = u.store := by
+      rw [vpush_dead u p v x (by simpa using hp)]
+    show (u.vpush p v x).store.vlen q w = u.store.vlen q w
+    rw [e]
+
+theorem vget_vpush_other (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
+    (q : Ptr k') (w : Vec k') (j : Nat) (hj : j < u.vlen q w)
+    (hne : vkey q w ≠ vkey p v) :
+    (u.vpush p v x).vget q w j (by rw [vlen_vpush_other u p v x q w hne]; exact hj) =
+      u.vget q w j hj := by
+  by_cases hp : u.alive p = true
+  · cases u; exact MemPrim.vget_vpush_other ‹_› p v x hp q w j hne hj
+  · have e : (u.vpush p v x).store = u.store := by
+      rw [vpush_dead u p v x (by simpa using hp)]
+    show (u.vpush p v x).store.vget q w j = u.store.vget q w j
+    rw [e]
+
+theorem alive_vpush (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (q : Ptr k') :
+    (u.vpush p v x).alive q = u.alive q := by
+  cases u; exact MemPrim.alive_vpush _ p v x q
+
+theorem get_vpush (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (q : Ptr k')
+    (g : Field k') : (u.vpush p v x).get q g = u.get q g := by
+  cases u; exact MemPrim.get_vpush _ p v x q g
+
+/-- **A push into a block that has the room does not move the top.** The room is the size class's,
+so the `arr.size + 1` words of the pushed vector need a block of their own only when they cross the
+class, which happens a logarithmic number of times as a vector is grown one element at a time.
+
+The `vnew` is what gives the field a block; `hc` is "the length one more is of the same class". -/
+theorem heapTop_vpush_of_class_eq (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) (x : VecTy v) (hp : u.alive p)
+    (hc : szCls (1 + (arr.size + 1) * (vcodec v).words) =
+      szCls (1 + arr.size * (vcodec v).words)) :
+    ((u.vnew p v arr).vpush p v x).heapTop = (u.vnew p v arr).heapTop := by
+  obtain ⟨st, hw, hv⟩ := u
+  have hp' : st.alive p := hp
+  have h1 : (st.vnew p v arr).alive p := by rw [MemPrim.alive_vnew]; exact hp'
+  have hs : (st.vnew p v arr).vsize p v = 1 + arr.size * (vcodec v).words := by
+    simp only [Store.vsize, MemPrim.vlen_vnew_self hv p v arr hp']
+  show ((st.vnew p v arr).vpush p v x).heapTop = (st.vnew p v arr).heapTop
+  refine MemPrim.heapTop_vpush_of_room _ p v x (MemPrim.vword_vnew_ne_zero hv p v arr hp') ?_
+  rw [hs, show 1 + arr.size * (vcodec v).words + (vcodec v).words =
+    1 + (arr.size + 1) * (vcodec v).words by rw [Nat.succ_mul]; omega]
+  exact hc
+
+/-! #### Moving a vector from one field to another -/
+
+/-- **The field the vector arrived at is as long as the one it left was.** -/
+theorem vlen_vmove_tgt (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : u.Movable p v q w) : (u.vmove p v q w h).vlen q w = u.vlen p v := by
+  cases u; exact MemPrim.vlen_vmove_tgt ‹_› p v q w h
+
+/-- **The field the vector left is empty.** -/
+theorem vlen_vmove_src (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : u.Movable p v q w) : (u.vmove p v q w h).vlen p v = 0 := by
+  cases u; exact MemPrim.vlen_vmove_src _ p v q w h
+
+/-- Any other field — of either object or of a third — keeps its length. -/
+theorem vlen_vmove_other (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (h : u.Movable p v q w) {k'' : K} (x : Ptr k'') (y : Vec k'')
+    (h1 : vkey x y ≠ vkey p v) (h2 : vkey x y ≠ vkey q w) :
+    (u.vmove p v q w h).vlen x y = u.vlen x y := by
+  cases u; exact MemPrim.vlen_vmove_other ‹_› p v q w x y h1 h2
+
+/-- **The elements arrive where they left**, for one field of two objects, which is where the two
+element types are one type. -/
+theorem vget_vmove_self (u : MemMap K) {k : K} (p q : Ptr k) (v : Vec k)
+    (h : u.Movable p v q v) (i : Nat) (hi : i < u.vlen p v) :
+    (u.vmove p v q v h).vget q v i (by rw [vlen_vmove_tgt u p v q v h]; exact hi) =
+      u.vget p v i hi := by
+  cases u; exact MemPrim.vget_vmove_self ‹_› p q v h i hi
+
+/-- **The whole vector arrives.** -/
+theorem vtoArray_vmove_self (u : MemMap K) {k : K} (p q : Ptr k) (v : Vec k)
+    (h : u.Movable p v q v) : (u.vmove p v q v h).vtoArray q v = u.vtoArray p v := by
+  cases u; exact MemPrim.vtoArray_vmove_self ‹_› p q v h
+
+theorem vget_vmove_other (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (h : u.Movable p v q w) {k'' : K} (x : Ptr k'') (y : Vec k'') (j : Nat)
+    (hj : j < u.vlen x y) (h1 : vkey x y ≠ vkey p v) (h2 : vkey x y ≠ vkey q w) :
+    (u.vmove p v q w h).vget x y j
+        (by rw [vlen_vmove_other u p v q w h x y h1 h2]; exact hj) = u.vget x y j hj := by
+  cases u; exact MemPrim.vget_vmove_other ‹_› p v q w x y j h1 h2 hj
+
+theorem alive_vmove (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : u.Movable p v q w) {k'' : K} (x : Ptr k'') :
+    (u.vmove p v q w h).alive x = u.alive x := by
+  cases u; exact MemPrim.alive_vmove _ p v q w x
+
+theorem get_vmove (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : u.Movable p v q w) {k'' : K} (x : Ptr k'') (g : Field k'') :
+    (u.vmove p v q w h).get x g = u.get x g := by
+  cases u; exact MemPrim.get_vmove _ p v q w x g
+
+/-- **A move does not move the top.** No block is made; the only one given back is the block the
+arriving field held. -/
+theorem heapTop_vmove (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (w : Vec k')
+    (h : u.Movable p v q w) : (u.vmove p v q w h).heapTop = u.heapTop := by
+  cases u; exact MemPrim.heapTop_vmove _ p v q w
 
 /-! #### Emptying a vector field, and replacing one in its own block -/
 
@@ -4655,6 +5788,16 @@ theorem vget_vnew_field (u : MemMap K) {k : K} (p : Ptr k) (v w : Vec k)
 theorem vlen_vset_field (u : MemMap K) {k : K} (p : Ptr k) (v w : Vec k) (i : Nat)
     (x : VecTy v) (h : i < u.vlen p v) : (u.vset p v i x h).vlen p w = u.vlen p w :=
   vlen_vset u p v i x h p w
+
+theorem vlen_vpush_field (u : MemMap K) {k : K} (p : Ptr k) (v w : Vec k) (x : VecTy v)
+    (h : v ≠ w) : (u.vpush p v x).vlen p w = u.vlen p w :=
+  vlen_vpush_other u p v x p w (fun e => h (vindex_inj (congrArg (fun t => t.2.2) e).symm))
+
+theorem vget_vpush_field (u : MemMap K) {k : K} (p : Ptr k) (v w : Vec k) (x : VecTy v)
+    (h : v ≠ w) (j : Nat) (hj : j < u.vlen p w) :
+    (u.vpush p v x).vget p w j (by rw [vlen_vpush_field u p v w x h]; exact hj) =
+      u.vget p w j hj :=
+  vget_vpush_other u p v x p w j hj (fun e => h (vindex_inj (congrArg (fun t => t.2.2) e).symm))
 
 /-- A new object (`allocW`, which is what a generated `new` is) is alive. -/
 theorem alive_allocW_self (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesFields k wr) :

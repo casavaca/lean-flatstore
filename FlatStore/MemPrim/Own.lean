@@ -43,6 +43,8 @@ attribute [own_facts] MemPrim.MemMap.vlen_vset MemPrim.MemMap.vlen_vset_field
   MemPrim.MemMap.vlen_vnew_self MemPrim.MemMap.vlen_vnew_field MemPrim.MemMap.vlen_set
   MemPrim.MemMap.alive_vset MemPrim.MemMap.alive_vnew MemPrim.MemMap.alive_allocW_self
   MemPrim.MemMap.vget_vset_self MemPrim.MemMap.vget_vnew_self MemPrim.MemMap.vget_vnew_field
+  MemPrim.MemMap.vlen_vpush_self MemPrim.MemMap.vlen_vpush_field MemPrim.MemMap.alive_vpush
+  MemPrim.MemMap.vget_vpush_field MemPrim.MemMap.vlen_vmove_tgt MemPrim.MemMap.alive_vmove
   List.size_toArray List.length_cons List.length_nil
 
 namespace MemPrim
