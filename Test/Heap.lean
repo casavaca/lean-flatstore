@@ -38,8 +38,9 @@ def a1 : Alloced Nat M := m0.malloc 3
 #guard a1.store.heapTop == 4
 #guard (List.range 8).all fun i => a1.store.heapRead i == 0
 
--- A word written into the block reads back; the words around it do not move.
-def w1 : M := (a1.store.heapWrite 2 77).heapWrite 3 88
+-- A word written into the block reads back; the words around it do not move. (The slot map's
+-- `MemMap` has no raw `heapWrite`: a write to an arbitrary address could break a vector's block.)
+def w1 : M := (m0.mallocWrite #[0, 77, 88]).store
 #guard (List.range 6).map w1.heapRead == [0, 0, 77, 88, 0, 0]
 #guard w1.heapTop == 4
 
@@ -73,12 +74,9 @@ def afterNew : Shapes.Store := (Shapes.circle.new afterFree 1 2).store
 #guard (afterNew.heapTop, (List.range 5).map afterNew.heapRead) == (4, [0, 5, 6, 7, 0])
 
 -- A word of the heap that is not a word of a machine: values are `Nat`s.
-def big : M := (m0.malloc 1).store.heapWrite 1 (2 ^ 70)
+def big : M := (m0.mallocWrite #[2 ^ 70]).store
 #guard big.heapRead 1 == 2 ^ 70
 
--- A heap address past the end, far off: unbounded addresses, no capacity.
-def far : M := m0.heapWrite 1000000 5
-#guard far.heapRead 1000000 == 5 && far.heapRead 999999 == 0 && far.heapTop == 1
 
 /-! ## The laws, each stated by hand -/
 
@@ -88,9 +86,6 @@ example (u : M) (n a : Nat) : (u.malloc n).store.heapRead a = u.heapRead a :=
   MemMap.heapRead_malloc u n a
 example (u u' : M) (n m : Nat) (h : (u.malloc n).store.heapTop ≤ u'.heapTop) :
     (u.malloc n).ptr + n ≤ (u'.malloc m).ptr := MemMap.malloc_disjoint u u' n m h
-example (u : M) (a v : Nat) : (u.heapWrite a v).heapRead a = v := MemMap.heapRead_heapWrite_self u a v
-example (u : M) {a j : Nat} (v : Nat) (h : j ≠ a) : (u.heapWrite a v).heapRead j = u.heapRead j :=
-  MemMap.heapRead_heapWrite_of_ne u v h
 example (u : M) (ws : Array Nat) {i : Nat} (h : i < ws.size) :
     (u.mallocWrite ws).store.heapRead (u.heapTop + i) = ws[i] :=
   MemMap.heapRead_mallocWrite_block u ws h
@@ -102,8 +97,6 @@ example (u u' : M) (ws vs : Array Nat) (h : (u.mallocWrite ws).store.heapTop ≤
   MemMap.mallocWrite_disjoint u u' ws vs h
 
 -- The heap's operations leave the slot map alone, and the slot map's leave the heap alone.
-example (u : M) (a v : Nat) {k : Shapes.Kind} (p : Ptr k) (f : Field k) :
-    (u.heapWrite a v).get p f = u.get p f := MemMap.get_heapWrite u a v p f
 example (u : M) (ws : Array Nat) {k : Shapes.Kind} (p : Ptr k) :
     (u.mallocWrite ws).store.alive p = u.alive p := MemMap.alive_mallocWrite u ws p
 example (u : M) {k : Shapes.Kind} (p : Ptr k) (f : Field k) (v : Ty f) (a : Nat) :

@@ -105,8 +105,8 @@ example (s : Shapes.Store) (p : Shapes.CirclePtr) (v : UInt64)
 /-! ## What `#check` prints -/
 
 /--
-info: @MemMap.set_dead : ∀ {K : Type} [inst : Schema K] (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f),
-  u.alive p = false → u.set p f v = u
+info: @MemMap.set_dead : ∀ {K : Type} [inst : Schema K] [inst_1 : VecSchema K] (u : MemMap K) {k : K} (p : Ptr k)
+  (f : Field k) (v : Ty f), u.alive p = false → u.set p f v = u
 -/
 #guard_msgs in
 #check @MemMap.set_dead

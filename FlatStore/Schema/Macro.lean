@@ -67,12 +67,26 @@ structure OwnSpec where
   index : Nat
   deriving Inhabited
 
+/-- A vector field as written (`xs : Vec UInt32`): its name and the type of its elements. A vector
+field is one word of the slot, the address of a block of the heap. -/
+structure VecSpec where
+  name : Name
+  /-- The type of the elements. -/
+  type : Expr
+  /-- How many words one element takes, from its `FieldCodec`. -/
+  words : Nat
+  /-- The word of the slot it takes, after the data and own fields. -/
+  index : Nat
+  deriving Inhabited
+
 /-- A kind as written. -/
 structure KindSpec where
   name : Name
   fields : Array FieldSpec
   /-- The own fields, laid out after the data fields. -/
   owns : Array OwnSpec := #[]
+  /-- The vector fields, laid out after the own fields. -/
+  vecs : Array VecSpec := #[]
   /-- The number of words the data and own fields take together. -/
   size : Nat
   deriving Inhabited
@@ -102,12 +116,15 @@ def fieldWidth (ref : Syntax) (fieldName : Name) (type : Expr) : MetaM Nat := do
 /-- Lay the fields of a kind out in a slot: the data fields in the order written, then the own
 fields, one word each. Own fields come last so that `oindex_ne` — no own word is a data word — is
 a comparison of literals. -/
-def layout (specs : Array (Name × Expr × Nat)) (ownSpecs : Array (Name × Name)) :
-    Array FieldSpec × Array OwnSpec × Nat :=
+def layout (specs : Array (Name × Expr × Nat)) (ownSpecs : Array (Name × Name))
+    (vecSpecs : Array (Name × Expr × Nat) := #[]) :
+    Array FieldSpec × Array OwnSpec × Array VecSpec × Nat :=
   let (fields, size) := specs.foldl (init := (#[], 0)) fun (acc, at_) (name, type, words) =>
     (acc.push { name, type, words, index := at_ }, at_ + words)
   let (owns, size) := ownSpecs.foldl (init := (#[], size)) fun (acc, at_) (name, target) =>
     (acc.push { name, target, index := at_ }, at_ + 1)
-  (fields, owns, size)
+  let (vecs, size) := vecSpecs.foldl (init := (#[], size)) fun (acc, at_) (name, type, words) =>
+    (acc.push { name, type, words, index := at_ }, at_ + 1)
+  (fields, owns, vecs, size)
 
 end FlatStore.Macro

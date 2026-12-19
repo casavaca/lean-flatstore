@@ -58,6 +58,23 @@ private def kindTypeName (schema : Name) : Name := Name.str schema "Kind"
 private def kindCtorName (schema kind : Name) : Name :=
   Name.str (kindTypeName schema) kind.getString!
 
+/-- The vector-field type of a kind: `node` of schema `Graph` becomes `Graph.NodeVec`. -/
+private def vecTypeName (schema kind : Name) : Name :=
+  Name.str schema ((kind.getString!.capitalize) ++ "Vec")
+
+/-- `xsLength` from `xs`. -/
+private def lengthName (field : Name) : Name := Name.mkSimple (field.getString! ++ "Length")
+
+/-- `xsGet` from `xs`. -/
+private def vgetName (field : Name) : Name := Name.mkSimple (field.getString! ++ "Get")
+
+/-- `setXsAt` from `xs`: one element. -/
+private def setAtName (field : Name) : Name :=
+  Name.mkSimple ("set" ++ field.getString!.capitalize ++ "At")
+
+/-- `xsToArray` from `xs`. -/
+private def toArrayName (field : Name) : Name := Name.mkSimple (field.getString! ++ "ToArray")
+
 /-- The own-field type of a kind: `node` of schema `Graph` becomes `Graph.NodeOwn`. -/
 private def ownTypeName (schema kind : Name) : Name :=
   Name.str schema ((kind.getString!.capitalize) ++ "Own")
@@ -146,6 +163,9 @@ private inductive FieldForm where
   | data (ty : Term)
   /-- `next : edge?`: a word that owns an object of the named kind, or is empty. -/
   | own (target : Name)
+  /-- `xs : Vec UInt32`: a word that holds the address of a block of the heap holding a vector of
+  values of the type, with the kinds it names qualified. -/
+  | vec (elem : Term)
 
 /-- Which of the two a field's type is. A bare kind name with a `?` after it is an own field; a
 bare kind name without one would be an own field that is never empty, which is not supported yet;
@@ -162,6 +182,9 @@ private def classifyField (schema : Name) (kinds : Array Name) (fieldName : Iden
         there, which is not supported yet.\n\n\
         An owned field may be empty, so write `{fieldName.getId} : {n}?`. For a reference that \
         does not own what it points at, write `{fieldName.getId} : Ptr {n}`."
+  if let `($f:ident $a:term) := ty then
+    if f.getId == `Vec then
+      return .vec ⟨← qualifyKinds schema kinds a⟩
   return .data ⟨← qualifyKinds schema kinds ty⟩
 
 /-- What a kind's `new` passes to `allocW`: a straight line of writes, one `writeField` per field
@@ -243,6 +266,36 @@ private def valueBinders (spec : KindSpec) (labels : Array Name) :
     vals := vals.push id
   return (binders, vals)
 
+/-- One explicit binder per vector field of `spec`, `(xs : Array α)`, and the identifiers they bind.
+They are named like the fields, or by a fresh macro scope of those names when `hygienic`. -/
+private def vecBinders (spec : KindSpec) (hygienic : Bool) :
+    CommandElabM (Array (TSyntax [`ident, ``Lean.Parser.Term.hole,
+      ``Lean.Parser.Term.bracketedBinder]) × Array Ident) := do
+  let mut binders := #[]
+  let mut ids : Array Ident := #[]
+  for f in spec.vecs do
+    let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+    let arrTy ← `(Array $tyStx)
+    let id ← if hygienic then pure (mkIdent (← MonadQuotation.addMacroScope f.name))
+      else pure (mkIdent f.name)
+    binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
+      #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", arrTy.raw], mkNullNode #[],
+        mkAtom ")"]⟩
+    ids := ids.push id
+  return (binders, ids)
+
+/-- The vectors of a new object: its fresh handle `r.ptr` and its store, with each vector field
+made the array its argument gives, in the order the fields are written. `r` is what `allocW` or
+`alloc` handed back. -/
+private def vecChain (schema : Name) (spec : KindSpec) (r : Ident) (arrs : Array Ident) :
+    CommandElabM Term := do
+  let mut chain ← `(($r).store)
+  let vt := vecTypeName schema spec.name
+  for (f, a) in spec.vecs.zip arrs do
+    let pat := mkIdent (vt ++ f.name)
+    chain ← `(_root_.FlatStore.MemPrim.MemMap.vnew $chain ($r).ptr $pat $a)
+  `(_root_.FlatStore.Alloced.mk ($r).ptr $chain)
+
 /-- The name of the law of a kind's `new`: `G.point.new.eq_alloc`, a child of the operation. -/
 private def newLawName (newOp : Name) : Name := Name.str newOp "eq_alloc"
 
@@ -321,7 +374,10 @@ private def elabNewLaw (owning : Bool) (kind : Name) (storeId kindId ft : Ident)
     let sId := mkIdent (← MonadQuotation.addMacroScope `s)
     let mId := mkIdent (← MonadQuotation.addMacroScope `m)
     let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
-    let (binders, args, init) ← newLawInit ft (spec.fields.map fun f => (f.name, f.type))
+    let (binders0, args0, init) ← newLawInit ft (spec.fields.map fun f => (f.name, f.type))
+    let (vbinders, vargs) ← vecBinders spec true
+    let binders := binders0 ++ vbinders
+    let args := args0 ++ vargs.map (⟨·.raw⟩)
     -- The reference allocator and the lemma that takes `new`'s body to it.
     let (allocId, bridgeId) := if owning then
         (mkIdent `_root_.FlatStore.MemPrim.OwnMap.alloc,
@@ -329,11 +385,26 @@ private def elabNewLaw (owning : Bool) (kind : Name) (storeId kindId ft : Ident)
       else
         (mkIdent `_root_.FlatStore.MemPrim.MemMap.alloc,
           mkIdent `_root_.FlatStore.MemPrim.MemMap.allocW_eq)
-    let cmd ← `(command|
+    let cmd ← if spec.vecs.isEmpty then
+      `(command|
       theorem $(mkIdent (`_root_ ++ lawFull)) ($sId : $storeId) $binders* :
           $newId $sId $args* = $allocId $sId $kindId $init := by
         unfold $newId:ident
         apply $bridgeId:ident
+        intro $mId:ident $baseId:ident
+        first
+          | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
+          | rfl)
+    else do
+      -- The constructor of a kind with vector fields is `alloc` and then one `vnew` per vector.
+      let rId := mkIdent (← MonadQuotation.addMacroScope `r)
+      let rhs ← vecChain (storeId.getId.getPrefix) spec rId vargs
+      `(command|
+      theorem $(mkIdent (`_root_ ++ lawFull)) ($sId : $storeId) $binders* :
+          $newId $sId $args* = (let $rId := $allocId $sId $kindId $init; $rhs) := by
+        unfold $newId:ident
+        try dsimp only
+        rw [$bridgeId:ident $sId $kindId _ _ $init ?hi]
         intro $mId:ident $baseId:ident
         first
           | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
@@ -676,6 +747,67 @@ private def elabOwnSchema (schemaId kindTypeId : Ident) (specs : Array KindSpec)
       $ownsArms:matchAlt*))
 
 
+/-- The `VecSchema` instance, when the schema declares a vector field: the vector-field type of each
+kind, the type of its elements, the word it lives in, and the proofs. A kind with none gets `Empty`,
+so every kind has the instance and `vecs` is `[]` for those. A schema with no vector field gets the
+library's `noVecs`. -/
+private def elabVecSchema (schemaId kindTypeId : Ident) (specs : Array KindSpec) :
+    CommandElabM Unit := do
+  let schema := schemaId.getId
+  let vecId := mkIdent (schema ++ `VecOf)
+  let vtyId := mkIdent (schema ++ `vecTy)
+  let vidxId := mkIdent (schema ++ `vecIndex)
+  let vecsId := mkIdent (schema ++ `vecsOf)
+  let mut vecArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut tyArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut idxArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  let mut listArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
+  for spec in specs do
+    let kindPat := mkIdent (kindCtorName schema spec.name)
+    let vt := vecTypeName schema spec.name
+    if spec.vecs.isEmpty then
+      vecArms := vecArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident => Empty))
+      tyArms := tyArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident, v => nomatch v))
+      idxArms := idxArms.push (← `(Lean.Parser.Term.matchAltExpr| | $kindPat:ident, v => nomatch v))
+    else
+      vecArms := vecArms.push (← `(Lean.Parser.Term.matchAltExpr|
+        | $kindPat:ident => $(mkIdent vt)))
+      for f in spec.vecs do
+        let pat := mkIdent (vt ++ f.name)
+        let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
+        let idx := Syntax.mkNumLit (toString f.index)
+        tyArms := tyArms.push (← `(Lean.Parser.Term.matchAltExpr|
+          | $kindPat:ident, $pat:ident => $tyStx))
+        idxArms := idxArms.push (← `(Lean.Parser.Term.matchAltExpr|
+          | $kindPat:ident, $pat:ident => $idx))
+    let elems ← spec.vecs.mapM fun f => `(term| $(mkIdent (vt ++ f.name)):ident)
+    listArms := listArms.push (← `(Lean.Parser.Term.matchAltExpr|
+      | $kindPat:ident => [$elems,*]))
+  elabCommand (← `(command|
+    abbrev $vecId : $kindTypeId → Type := fun k => match k with $vecArms:matchAlt*))
+  elabCommand (← `(command|
+    abbrev $vtyId : {k : $kindTypeId} → $vecId k → Type := fun {k} v => match k, v with
+      $tyArms:matchAlt*))
+  elabCommand (← `(command|
+    abbrev $vidxId : {k : $kindTypeId} → $vecId k → Nat := fun {k} v => match k, v with
+      $idxArms:matchAlt*))
+  elabCommand (← `(command|
+    abbrev $vecsId : (k : $kindTypeId) → List ($vecId k) := fun k => match k with
+      $listArms:matchAlt*))
+  elabCommand (← `(command|
+    instance : VecSchema $kindTypeId where
+      Vec := $vecId
+      VecTy := $vtyId
+      vcodec {k} v := by cases k <;> cases v <;> exact inferInstance
+      vindex := $vidxId
+      vindex_lt {k} v := by cases k <;> cases v <;> decide
+      vindex_inj {k v w} h := by
+        cases k <;> cases v <;> cases w <;> first | rfl | exact absurd h (by decide)
+      vindex_ne {k} f v := by cases k <;> cases f <;> cases v <;> decide
+      vecs := $vecsId
+      mem_vecs {k} v := by cases k <;> cases v <;> simp))
+
+
 /-- The generic slot map a schema's store is: the owning one when the schema has an own field,
 the plain one when it has none. The two carry the same data-field operations and the same laws
 about them, under the same names, so a generated name resolves against whichever of them this
@@ -793,15 +925,21 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     let newBody ← if owning then do
         let (clStx, clPfStx) ← clearWriter kindId spec
         `(s.allocCW $kindId $wrStx $clStx $pfStx $clPfStx)
-      else
+      else if spec.vecs.isEmpty then
         `(s.allocW $kindId $wrStx $pfStx)
+      else do
+        let rId := mkIdent (← MonadQuotation.addMacroScope `r)
+        let (_, vids) ← vecBinders spec false
+        let chain ← vecChain schema spec rId vids
+        `(let $rId := s.allocW $kindId $wrStx $pfStx; $chain)
+    let (vbinders, _) ← vecBinders spec false
     let newOp ← declaredName (ns ++ `new)
     let newFresh := !(← getEnv).contains newOp
     -- The result type is written out rather than inferred: an inferred one is the type `allocW`
     -- gives, where the store and the handle have been unfolded to `OwnMap Graph.Kind` and
     -- `Ptr Graph.Kind.node`, and that is what `#check` and the error messages would then show.
     elabCommand (← `(command|
-      @[own_facts, inline] def $newId (s : $storeId) $binders* :
+      @[own_facts, inline] def $newId (s : $storeId) $binders* $vbinders* :
           _root_.FlatStore.Alloced $ptrId $storeId :=
         $newBody))
     newLaws := newLaws.push (spec, ft, kindId, newOp, newFresh && (← getEnv).contains newOp)
@@ -811,7 +949,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     -- owning store has no counterpart of yet. Each field's function is named after the field with
     -- `At` after it, and the writer is `new`'s line written over fresh names, each `let`-bound to
     -- its field's function applied to `i`.
-    unless owning do
+    unless owning || !spec.vecs.isEmpty do
       let iId := mkIdent (← MonadQuotation.addMacroScope `i)
       let mut bBinders :
           Array (TSyntax [`ident, ``Lean.Parser.Term.hole, ``Lean.Parser.Term.bracketedBinder]) :=
@@ -922,6 +1060,49 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             (head : $ptrQId) (fuel : Nat)
             (f : (s : $storeId) → (p : $ptrId) → $aliveId s p → $storeId) : $storeId :=
           _root_.FlatStore.foldWalk $aliveId (fun s p h => $uId s p h) f s fuel head.raw))
+    -- The vector fields: length, element read, element write, whole-vector replace and read.
+    -- Each of the first two and the write takes the index's bound as a proof in `autoParam`
+    -- position, which `own_tactic` finds from the store's history or from a test; the `?` forms
+    -- test it and the `!` forms test it and panic.
+    for f in spec.vecs do
+      let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
+      let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let lenId := mkIdent (ns ++ lengthName f.name)
+      let vgetId := mkIdent (ns ++ vgetName f.name)
+      let vgetQId := mkIdent (ns ++ Name.mkSimple ((vgetName f.name).getString! ++ "?"))
+      let vgetBId := mkIdent (ns ++ Name.mkSimple ((vgetName f.name).getString! ++ "!"))
+      let setAtId := mkIdent (ns ++ setAtName f.name)
+      let setAtQId := mkIdent (ns ++ Name.mkSimple ((setAtName f.name).getString! ++ "?"))
+      let setAtBId := mkIdent (ns ++ Name.mkSimple ((setAtName f.name).getString! ++ "!"))
+      let setAllId := mkIdent (ns ++ setterName f.name)
+      let toArrId := mkIdent (ns ++ toArrayName f.name)
+      elabCommand (← `(command|
+        @[own_facts, reducible, inline] def $lenId (s : $storeId) (p : $ptrId) : Nat :=
+          s.vlen p $vPat))
+      elabCommand (← `(command|
+        @[own_facts, inline] def $vgetId (s : $storeId) (p : $ptrId) (i : Nat)
+            (h : i < $lenId s p := by own_tactic) : $elemStx := s.vget p $vPat i h))
+      elabCommand (← `(command|
+        @[inline] def $vgetQId (s : $storeId) (p : $ptrId) (i : Nat) : Option $elemStx :=
+          s.vget? p $vPat i))
+      elabCommand (← `(command|
+        @[inline] def $vgetBId (s : $storeId) (p : $ptrId) (i : Nat) : $elemStx :=
+          s.vget! p $vPat i))
+      elabCommand (← `(command|
+        @[own_facts, inline] def $setAtId (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx)
+            (h : i < $lenId s p := by own_tactic) : $storeId := s.vset p $vPat i x h))
+      elabCommand (← `(command|
+        @[inline] def $setAtQId (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) :
+            Option $storeId := s.vset? p $vPat i x))
+      elabCommand (← `(command|
+        @[inline] def $setAtBId (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) :
+            $storeId := s.vset! p $vPat i x))
+      elabCommand (← `(command|
+        @[own_facts, inline] def $setAllId (s : $storeId) (p : $ptrId) (arr : Array $elemStx) :
+            $storeId := s.vnew p $vPat arr))
+      elabCommand (← `(command|
+        @[inline] def $toArrId (s : $storeId) (p : $ptrId) : Array $elemStx :=
+          s.vtoArray p $vPat))
     -- The own fields: the child, the unchecked child, `put` and `take`. A kind with own fields
     -- is in an owning store, so this line of writes is the one its allocations empty them with.
     let (clStx, clPfStx) ← clearWriter kindId spec
@@ -1098,6 +1279,190 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         theorem $freeDeadName (s : $storeId) (p : $ptrId) :
             $aliveId ($freeId s p) p = false :=
           (_root_.FlatStore.MemPrim.MemMap.free_dead s p).1))
+    -- Another vector field than the one written: its length, and its elements below the length,
+    -- are as they were. A field of another kind, or another field of this kind, has a key that
+    -- differs from this field's, which is what the generic laws ask.
+    for f in spec.vecs do
+      let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
+      let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let lenId := mkIdent (ns ++ lengthName f.name)
+      let setAtId := mkIdent (ns ++ setAtName f.name)
+      let setAllId := mkIdent (ns ++ setterName f.name)
+      let capF := f.name.getString!.capitalize
+      let mm (n : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ n)
+      for (spec2, _) in specs.zip fieldTypeIds do
+        let ns2 := kindNamespace schema spec2.name
+        let ptr2Id := mkIdent (ptrTypeName schema spec2.name)
+        for g in spec2.vecs do
+          if spec2.name == spec.name && g.name == f.name then continue
+          let wPat := mkIdent (vecTypeName schema spec2.name ++ g.name)
+          let len2Id := mkIdent (ns2 ++ lengthName g.name)
+          let vget2Id := mkIdent (ns2 ++ vgetName g.name)
+          let capG := g.name.getString!
+          -- The two keys differ: by kind number when the kinds differ, else by slot word.
+          let kind1Id := mkIdent (kindCtorName schema spec.name)
+          let kind2Id := mkIdent (kindCtorName schema spec2.name)
+          let keyNe ← if spec2.name != spec.name then
+              `(fun e => (by decide : ¬ (_root_.FlatStore.Schema.kindIdx $kind2Id =
+                _root_.FlatStore.Schema.kindIdx $kind1Id)) (congrArg Prod.fst e))
+            else
+              `(fun e => (by decide :
+                ¬ (_root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kind1Id) $wPat =
+                  _root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kind1Id) $vPat))
+                (congrArg (fun t => t.2.2) e))
+          let lenSetAtN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_set" ++ capF ++ "At"))
+          let lenSetN := mkIdent (ns2 ++ Name.mkSimple (capG ++ "Length_set" ++ capF))
+          elabCommand (← `(command|
+            @[simp] theorem $lenSetAtN
+                (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
+                (q : $ptr2Id) :
+                $len2Id ($setAtId s p i x h) q = $len2Id s q :=
+              $(mm `vlen_vset) s p $vPat i x h q $wPat))
+          elabCommand (← `(command|
+            theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_set" ++ capF ++ "At")))
+                (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
+                (q : $ptr2Id) (j : Nat) (hj : j < $len2Id s q) :
+                $vget2Id ($setAtId s p i x h) q j (by rw [$lenSetAtN s p i x h q]; exact hj) =
+                  $vget2Id s q j hj :=
+              $(mm `vget_vset_other) s p $vPat i x h q $wPat j hj $keyNe))
+          elabCommand (← `(command|
+            theorem $lenSetN
+                (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (q : $ptr2Id) :
+                $len2Id ($setAllId s p arr) q = $len2Id s q :=
+              $(mm `vlen_vnew_other) s p $vPat arr q $wPat $keyNe))
+          elabCommand (← `(command|
+            theorem $(mkIdent (ns2 ++ Name.mkSimple (capG ++ "Get_set" ++ capF)))
+                (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (q : $ptr2Id) (j : Nat)
+                (hj : j < $len2Id s q) :
+                $vget2Id ($setAllId s p arr) q j (by rw [$lenSetN s p arr q]; exact hj) =
+                  $vget2Id s q j hj :=
+              $(mm `vget_vnew_other) s p $vPat arr q $wPat j hj $keyNe))
+    -- Two vector fields of a kind are different, as a rewrite `own_tactic` finds: the side
+    -- condition of the laws about a field that is not the one written.
+    for f in spec.vecs do
+      for g in spec.vecs do
+        if f.name != g.name then
+          let vf := mkIdent (vecTypeName schema spec.name ++ f.name)
+          let vg := mkIdent (vecTypeName schema spec.name ++ g.name)
+          let kind1Id := mkIdent (kindCtorName schema spec.name)
+          elabCommand (← `(command|
+            @[own_facts] theorem $(mkIdent (ns ++ Name.mkSimple ("vec_" ++ f.name.getString! ++ "_ne_" ++ g.name.getString!)))
+                : (@Eq (_root_.FlatStore.VecSchema.Vec (K := $kindTypeId) $kind1Id) $vf $vg) = False :=
+              eq_false (fun h => nomatch h)))
+    -- The vector fields' laws: what each operation on a vector leaves, for every store.
+    for f in spec.vecs do
+      let vPat := mkIdent (vecTypeName schema spec.name ++ f.name)
+      let elemStx ← liftTermElabM do PrettyPrinter.delab f.type
+      let lenId := mkIdent (ns ++ lengthName f.name)
+      let vgetId := mkIdent (ns ++ vgetName f.name)
+      let setAtId := mkIdent (ns ++ setAtName f.name)
+      let setAllId := mkIdent (ns ++ setterName f.name)
+      let toArrId := mkIdent (ns ++ toArrayName f.name)
+      let nm (suffix : String) := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ suffix))
+      let capF := f.name.getString!.capitalize
+      let mm (n : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ n)
+      -- Writing an element.
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF ++ "At")))
+            (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p)
+            (q : $ptrId) : $lenId ($setAtId s p i x h) q = $lenId s q :=
+          $(mm `vlen_vset) s p $vPat i x h q $vPat))
+      elabCommand (← `(command|
+        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_self")))
+            (s : $storeId) (p : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p) :
+            $vgetId ($setAtId s p i x h) p i = x :=
+          $(mm `vget_vset_self) s p $vPat i x h))
+      elabCommand (← `(command|
+        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_idx")))
+            (s : $storeId) (p : $ptrId) (i j : Nat) (x : $elemStx) (h : i < $lenId s p)
+            (hj : j < $lenId s p) (hij : j ≠ i) :
+            $vgetId ($setAtId s p i x h) p j = $vgetId s p j hj :=
+          $(mm `vget_vset_idx) s p $vPat i j x h hj hij))
+      elabCommand (← `(command|
+        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "At_obj")))
+            (s : $storeId) (p q : $ptrId) (i j : Nat) (x : $elemStx) (h : i < $lenId s p)
+            (hj : j < $lenId s q) (hne : q.raw ≠ p.raw) :
+            $vgetId ($setAtId s p i x h) q j = $vgetId s q j hj :=
+          $(mm `vget_vset_other) s p $vPat i x h q $vPat j hj
+            (fun e => hne (congrArg (fun t => t.2.1) e))))
+      -- Replacing the vector.
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF)))
+            (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) :
+            $lenId ($setAllId s p arr) p = arr.size :=
+          $(mm `vlen_vnew_self) s p $vPat arr hp))
+      elabCommand (← `(command|
+        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_set" ++ capF ++ "_self")))
+            (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) (i : Nat)
+            (hi : i < arr.size) :
+            $vgetId ($setAllId s p arr) p i
+              (by unfold $lenId:ident $setAllId:ident
+                  rw [$(mm `vlen_vnew_self) s p $vPat arr hp]; exact hi) = arr[i] :=
+          $(mm `vget_vnew_self) s p $vPat arr hp i hi))
+      elabCommand (← `(command|
+        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "ToArray_set" ++ capF)))
+            (s : $storeId) (p : $ptrId) (arr : Array $elemStx) (hp : $aliveId s p) :
+            $toArrId ($setAllId s p arr) p = arr :=
+          $(mm `vtoArray_vnew_self) s p $vPat arr hp))
+      elabCommand (← `(command|
+        theorem $(mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Length_set" ++ capF ++ "_obj")))
+            (s : $storeId) (p q : $ptrId) (arr : Array $elemStx) (hne : q.raw ≠ p.raw) :
+            $lenId ($setAllId s p arr) q = $lenId s q :=
+          $(mm `vlen_vnew_other) s p $vPat arr q $vPat (fun e => hne (congrArg (fun t => t.2.1) e))))
+      -- A vector's operations leave the liveness and every data field alone.
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capF)))
+            {k' : $kindTypeId} (s : $storeId) (p : $ptrId)
+            (arr : Array $elemStx) (q : Ptr k') :
+            ($setAllId s p arr).alive q = s.alive q :=
+          $(mm `alive_vnew) s p $vPat arr q))
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capF ++ "At")))
+            {k' : $kindTypeId} (s : $storeId) (p : $ptrId) (i : Nat)
+            (x : $elemStx) (h : i < $lenId s p) (q : Ptr k') :
+            ($setAtId s p i x h).alive q = s.alive q :=
+          $(mm `alive_vset) s p $vPat i x h q))
+      for g in spec.fields do
+        let gGet := mkIdent (ns ++ g.name)
+        let gTy ← liftTermElabM do PrettyPrinter.delab g.type
+        elabCommand (← `(command|
+          @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capF)))
+              (s : $storeId) (p q : $ptrId) (arr : Array $elemStx) :
+              ($gGet ($setAllId s p arr) q : $gTy) = $gGet s q :=
+            $(mm `get_vnew) s p $vPat arr q $(mkIdent (ft.getId ++ g.name))))
+        elabCommand (← `(command|
+          @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capF ++ "At")))
+              (s : $storeId) (p q : $ptrId) (i : Nat) (x : $elemStx) (h : i < $lenId s p) :
+              ($gGet ($setAtId s p i x h) q : $gTy) = $gGet s q :=
+            $(mm `get_vset) s p $vPat i x h q $(mkIdent (ft.getId ++ g.name))))
+      -- What a vector reads in a new object.
+      let newId := mkIdent (ns ++ `new)
+      let (binders0, args0, _) ← withFreshMacroScope do
+        newLawInit ft (spec.fields.map fun f => (f.name, f.type))
+      let (vbinders, vargs) ← vecBinders spec true
+      let binders := binders0 ++ vbinders
+      let args := args0 ++ vargs.map (⟨·.raw⟩)
+      let myArr := vargs[(spec.vecs.findIdx? (·.name == f.name)).get!]!
+      elabCommand (← `(command|
+        @[simp, own_facts] theorem $(nm "Length_new") (s : $storeId) $binders* :
+            $lenId ($newId s $args*).store ($newId s $args*).ptr = ($myArr).size := by
+          unfold $newId:ident $lenId:ident
+          try dsimp only
+          simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
+      let getNewId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "Get_new"))
+      let ii := mkIdent (← MonadQuotation.addMacroScope `i)
+      let hi := mkIdent (← MonadQuotation.addMacroScope `hi)
+      elabCommand (← `(command|
+        @[own_facts] theorem $getNewId (s : $storeId) $binders* ($ii : Nat) ($hi : $ii < ($myArr).size) :
+            $vgetId ($newId s $args*).store ($newId s $args*).ptr $ii
+              (by unfold $lenId:ident $newId:ident
+                  try dsimp only
+                  simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *] <;> omega) =
+              ($myArr)[$ii] := by
+          unfold $newId:ident $vgetId:ident
+          try dsimp only
+          simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
+
     -- A write to one data field leaves every other data field of the kind alone.
     for f in spec.fields do
       for g in spec.fields do
@@ -1220,6 +1585,18 @@ elab_rules : command
     let kindNames := kindIdents.map (·.getId)
     let forms ← fieldStx.mapM fun fs =>
       fs.mapM fun (fname, ty) => do pure (fname, ← classifyField schema kindNames fname ty)
+    -- A vector field next to an own field is not supported yet: an own field's object is freed
+    -- through its owner, and what that does to a block the object's vector holds is not decided.
+    let anyOwn := forms.any fun fs => fs.any fun (_, f) => match f with | .own _ => true | _ => false
+    if anyOwn then
+      for (fs, fsForms) in fieldStx.zip forms do
+        for ((fname, _), (_, form)) in fs.zip fsForms do
+          if let .vec _ := form then
+            withRef fname <| throwError "the vector field `{fname.getId}` cannot be used in a \
+              schema that has an own field: this is not supported yet.\n\n\
+              A schema has either own fields (`x : kind?`, which make the store an owning one) or \
+              vector fields (`xs : Vec α`), not both. Keep the vector in a separate schema, or \
+              hold its elements as objects with pointer fields."
     -- Pass 1: the kinds.
     let ctors ← kindIdents.mapM fun k => `(Lean.Parser.Command.ctor| | $k:ident)
     elabCommand (← `(command|
@@ -1231,9 +1608,11 @@ elab_rules : command
       fieldTypeIds := fieldTypeIds.push ftId
       let mut fctors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
       let mut octors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
+      let mut vctors : Array (TSyntax ``Lean.Parser.Command.ctor) := #[]
       for (name, form) in fs do
         match form with
         | .own _ => octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
+        | .vec _ => vctors := vctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
         | .data _ => fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
       -- A kind of own fields alone gets a field type with no constructors, and the arms the
       -- instance and `new` are built from are then empty matches. An own field takes a word of the
@@ -1242,6 +1621,11 @@ elab_rules : command
       -- least one field per kind, so a kind with neither sort of field does not parse.
       elabCommand (← `(command|
         inductive $ftId where $fctors:ctor* deriving DecidableEq, Repr))
+      -- The vector fields of the kind, when it has any.
+      if !vctors.isEmpty then
+        elabCommand (← `(command|
+          inductive $(mkIdent (vecTypeName schema kindId.getId)) where $vctors:ctor*
+            deriving DecidableEq, Repr))
       -- The own fields of the kind, when it has any.
       if !octors.isEmpty then
         elabCommand (← `(command|
@@ -1252,9 +1636,17 @@ elab_rules : command
     for (kindId, fs) in kindIdents.zip forms do
       let mut raw : Array (Name × Expr × Nat) := #[]
       let mut rawOwns : Array (Name × Name) := #[]
+      let mut rawVecs : Array (Name × Expr × Nat) := #[]
       for (name, form) in fs do
         match form with
         | .own target => rawOwns := rawOwns.push (name.getId, target)
+        | .vec ty =>
+          let (words, type) ← liftTermElabM do
+            let type ← elabType ty
+            let type ← instantiateMVars type
+            let words ← fieldWidth ty name.getId type
+            pure (words, type)
+          rawVecs := rawVecs.push (name.getId, type, words)
         | .data ty =>
           let (words, type) ← liftTermElabM do
             let type ← elabType ty
@@ -1262,14 +1654,16 @@ elab_rules : command
             let words ← fieldWidth ty name.getId type
             pure (words, type)
           raw := raw.push (name.getId, type, words)
-      let (fields, owns, size) := layout raw rawOwns
-      kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, size }
+      let (fields, owns, vecs, size) := layout raw rawOwns rawVecs
+      kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, vecs, size }
     -- A schema with an own field gets the owning store, one without gets the plain one. Either
     -- way there is one store, called `Store`, and one set of accessors and laws under each kind.
     let owning := kindSpecs.any (!·.owns.isEmpty)
     if owning then
       elabOwnSchema schemaId kindTypeId kindSpecs
     elabSchemaInstance schemaId kindTypeId fieldTypeIds kindSpecs
+    if kindSpecs.any (!·.vecs.isEmpty) then
+      elabVecSchema schemaId kindTypeId kindSpecs
     elabStore owning schemaId kindTypeId fieldTypeIds kindSpecs
 
 end FlatStore

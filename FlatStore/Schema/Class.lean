@@ -107,6 +107,48 @@ schema nothing: `decN` is total, so every field type already has this value and 
 
 end Schema
 
+/-! ## Vector fields
+
+A **vector field** of a kind holds a vector of values of one type: the slot takes one word, the
+address of a block of the store's heap laid out `[len, e0, e1, …]`, each element `words` words wide.
+It is not a `Field` of the kind, because a `Field` is written by `set` with any value of its type and
+a block address is only meaningful together with the heap; the operations that write one keep the
+blocks disjoint (`VecWf` in `Spec.lean`). `VecSchema` says where a kind's vector fields live; a
+schema without any gets `noVecs`, and its store is exactly what it was.
+-/
+
+/-- The vector fields of each kind of a schema: their element types, the word of the slot each takes
+and the proofs that the words are in the slot and are not a data field's words. -/
+class VecSchema (K : Type) [Schema K] where
+  /-- The vector fields of a kind. -/
+  Vec : K → Type
+  /-- The type of a vector field's elements. -/
+  VecTy : {k : K} → Vec k → Type
+  vcodec : {k : K} → (v : Vec k) → FieldCodec (VecTy v)
+  /-- The word of the slot a vector field's block address lives in. -/
+  vindex : {k : K} → Vec k → Nat
+  vindex_lt : ∀ {k : K} (v : Vec k), vindex v < Schema.slotWidth k
+  vindex_inj : ∀ {k : K} {v w : Vec k}, vindex v = vindex w → v = w
+  /-- No data field's word is a vector field's word. -/
+  vindex_ne : ∀ {k : K} (f : Schema.Field k) (v : Vec k),
+    ∀ i < (Schema.codec f).words, Schema.index f + i ≠ vindex v
+  /-- Every vector field of a kind, so that `alloc` can empty them. -/
+  vecs : (k : K) → List (Vec k)
+  mem_vecs : ∀ {k : K} (v : Vec k), v ∈ vecs k
+
+/-- A schema with no vector fields. Low priority: `slot_schema` declares the instance of a schema
+that has some. -/
+instance (priority := low) noVecs {K : Type} [Schema K] : VecSchema K where
+  Vec _ := Empty
+  VecTy v := nomatch v
+  vcodec v := nomatch v
+  vindex v := nomatch v
+  vindex_lt v := nomatch v
+  vindex_inj {_ v} := nomatch v
+  vindex_ne _ v := nomatch v
+  vecs _ := []
+  mem_vecs v := nomatch v
+
 /-- The size classes `FlatStore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
 most half again as wide as the one before, so a kind's slot is less than half again as wide as its
 fields. `classOf n` is the class for a kind of `n` words and `classWidth c` the width of class `c`;

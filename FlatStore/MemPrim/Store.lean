@@ -946,5 +946,94 @@ table. Its address is the old top. -/
       (next, ⟨tabs.set Store.heapIx ⟨hdr, writeWords fld next ws, next + ws.size, head⟩
         Store.heapIx_lt⟩)
 
+/-! ## Vector fields
+
+A vector field of an object (`VecSchema`) holds the address of a block of the heap, `[len, e0, e1,
+…]` with each element `words` words wide; address `0` is *no block* and reads as the empty vector.
+These are the definitions that run. What keeps the blocks apart is `VecWf`, in `Spec.lean`, and the
+store a user holds (`MemMap`) is the only way to reach these with it.
+-/
+
+section Vec
+open VecSchema
+
+variable {K : Type} [Schema K] [VecSchema K]
+
+/-- Write `0` in the word of every vector field in `vs`, from the first word `base` of a slot: an
+object that has just been allocated has empty vectors. -/
+@[specialize] def zeroVecs {k : K} (m : Mem) (base : Nat) : List (Vec k) → Mem
+  | [] => m
+  | v :: vs => zeroVecs (m.write (base + vindex v) 0) base vs
+
+/-- The block address a vector field of `p` holds; `0` for a dead object, and for a live one
+that has no block. -/
+@[inline] def Store.vword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
+  if st.alive p then (st.tab (cls k)).fld.read (slotBase (slotWidth k) p.raw + vindex v) else 0
+
+/-- Store `a` in the word of a vector field of a live object. -/
+@[inline] def Store.setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) : Store K :=
+  if st.alive p then
+    st.modifyTab (cls k) fun t =>
+      match t with
+      | ⟨hdr, fld, next, head⟩ =>
+        ⟨hdr, fld.write (slotBase (slotWidth k) p.raw + vindex v) a, next, head⟩
+  else st
+
+/-- The length of a vector field: the first word of its block, `0` where there is none. -/
+@[inline] def Store.vlen (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
+  let a := st.vword p v
+  if a = 0 then 0 else st.heapRead a
+
+/-- The address one past the last word of the block of a vector field, `1 + 0` where there is no
+block (it is only meaningful for a block). -/
+@[inline] def Store.vend (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Nat :=
+  st.vword p v + 1 + st.vlen p v * (vcodec v).words
+
+/-- Element `i` of a vector field, read from the block's words. -/
+@[inline] def Store.vget (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) : VecTy v :=
+  (vcodec v).decN fun j => st.heapRead (st.vword p v + 1 + i * (vcodec v).words + j.val)
+
+/-- Write `w 0, w 1, …` at `a + i, a + i + 1, …`, `n` words. -/
+@[specialize] def writeFnAux (w : Nat → Nat) (a : Nat) : (n i : Nat) → Mem → Mem
+  | 0, _, m => m
+  | n + 1, i, m => writeFnAux w a n (i + 1) (m.write (a + i) (w i))
+
+/-- Element `i` of a vector field becomes `x`, when `i` is below the length; otherwise nothing
+changes. -/
+@[inline] def Store.vset (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) (x : VecTy v) :
+    Store K :=
+  if i < st.vlen p v then
+    let a := st.vword p v + 1 + i * (vcodec v).words
+    st.modifyHeap fun t =>
+      match t with
+      | ⟨hdr, fld, next, head⟩ =>
+        ⟨hdr, writeFnAux (fun j => if h : j < (vcodec v).words then (vcodec v).encN x ⟨j, h⟩ else 0)
+          a (vcodec v).words 0 fld, next, head⟩
+  else st
+
+/-- The words of the block of `arr`: its length, then each element's words. -/
+def blockWords {α : Type} (c : FieldCodec α) (arr : Array α) : Array Nat :=
+  Array.ofFn (n := 1 + arr.size * c.words) fun t =>
+    if t.val = 0 then arr.size
+    else if h : 0 < c.words ∧ (t.val - 1) / c.words < arr.size then
+      c.encN arr[(t.val - 1) / c.words] ⟨(t.val - 1) % c.words, Nat.mod_lt _ h.1⟩
+    else 0
+
+/-- The vector field of a live object becomes `arr`, in a block of its own at the top of the heap;
+the old block, if there was one, stays where it was (nothing frees). A dead object changes
+nothing. -/
+@[inline] def Store.vnew (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v)) :
+    Store K :=
+  if st.alive p then
+    match st.mallocWrite (blockWords (vcodec v) arr) with
+    | (a, st') => st'.setVword p v a
+  else st
+
+/-- The whole vector field as an array. -/
+def Store.vtoArray (st : Store K) {k : K} (p : Ptr k) (v : Vec k) : Array (VecTy v) :=
+  Array.ofFn (n := st.vlen p v) fun i => st.vget p v i.val
+
+end Vec
+
 end MemPrim
 end FlatStore

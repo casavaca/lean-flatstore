@@ -37,6 +37,14 @@ attribute [own_facts] ne_eq not_false_eq_true
 -- equation joins the set here and the owning map's at its own declaration.
 attribute [own_facts] MemPrim.MemMap.withCapacity_eq_empty
 
+-- Vector fields: what a generated vector operation reads is moved across the operations the store
+-- was made by with these.
+attribute [own_facts] MemPrim.MemMap.vlen_vset MemPrim.MemMap.vlen_vset_field
+  MemPrim.MemMap.vlen_vnew_self MemPrim.MemMap.vlen_vnew_field MemPrim.MemMap.vlen_set
+  MemPrim.MemMap.alive_vset MemPrim.MemMap.alive_vnew MemPrim.MemMap.alive_allocW_self
+  MemPrim.MemMap.vget_vset_self MemPrim.MemMap.vget_vnew_self MemPrim.MemMap.vget_vnew_field
+  List.size_toArray List.length_cons List.length_nil
+
 namespace MemPrim
 open Schema OwnSchema
 

@@ -62,6 +62,11 @@ lean_exe widebench where
 lean_exe gendiff where
   root := `Test.GenDiff
 
+/-- The vector fields `slot_schema` generates, against a model of arrays. -/
+@[default_target]
+lean_exe vecdiff where
+  root := `Test.VecDiff
+
 /-- The owning store `slot_schema` generates, against the ownership model. -/
 @[default_target]
 lean_exe owngendiff where

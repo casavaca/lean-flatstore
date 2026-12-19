@@ -99,4 +99,37 @@ slot_schema TwoMixed where
     next : Ptr node
     next : node?
 
+/-! A vector field (`xs : Vec α`) in a schema that also has an own field is not supported yet: what
+freeing an owner does to a block its vector holds is not decided. -/
+
+/--
+error: the vector field `xs` cannot be used in a schema that has an own field: this is not
+supported yet.
+A schema has either own fields (`x : kind?`, which make the store an owning one) or vector fields
+(`xs : Vec α`), not both. Keep the vector in a separate schema, or hold its elements as objects
+with pointer fields.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema VecWithOwn where
+  node where
+    label : UInt32
+    next : node?
+    xs : Vec UInt32
+
+/-! A vector's element type needs a `Codec`, like a field's. -/
+
+/--
+error: the field `xs` has type
+  String
+which has no `Codec`, so it cannot be stored in a slot.
+
+A `Codec α n` says how to store an `α` in `n` words and how to read it back, and it must be
+lossless. If this type has more values than words can hold, store it as objects with pointer
+fields, or in a table beside the store.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema VecNoCodec where
+  node where
+    xs : Vec String
+
 end MacroErrors
