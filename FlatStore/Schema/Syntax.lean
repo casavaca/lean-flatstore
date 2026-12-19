@@ -27,6 +27,12 @@ A field's type says what the slot word holds:
   name; `Ptr? node` for one that may be empty.
 * `next : edge?` — an own field: the slot word holds a child of kind `edge`, or nothing, and owns
   what it holds.
+* `xs : Vec UInt32` — a vector field: the slot word holds the address of a block of the store's
+  heap, `[len, e0, e1, …]`, with each element as wide as its codec says.
+* `rows : Vec (Vec UInt32)` — a nested vector field, laid out **flat**: two slot words, an offsets
+  field and a data field holding every row's elements concatenated, so it is two ordinary vector
+  fields and nothing of the invariant is new. `elabNestOps` says what each operation costs and what
+  the layout deliberately does not do.
 
 A schema generates one store. A schema with an own field gets the owning one (`OwnMap`), which
 has `put` and `take` for the own fields on top of what the plain one (`MemMap`) has; both are
@@ -74,6 +80,36 @@ private def setAtName (field : Name) : Name :=
 
 /-- `xsToArray` from `xs`. -/
 private def toArrayName (field : Name) : Name := Name.mkSimple (field.getString! ++ "ToArray")
+
+/-- The offsets field of a nested field: `rowsᵒᶠᶠ` from `rows`.
+
+The two fields a nested field is laid out as are hidden **by convention only**, and this is the one
+honest limit of the layout rather than something proved around: `MemMap.vset` is generic over
+`Vec k`, so a user who reaches past the generated names and writes this field directly can leave it
+non-monotone, or longer than the data. The consequence is **wrong answers from the nested getter,
+never a read outside a block** — every read goes through the plain field's bounds-checked `vget`,
+which outside the data answers the all-zero-words value after a panic message.
+
+The names carry modifier letters so that no field a user writes collides with them and none can be
+written by accident. -/
+private def offFieldName (field : Name) : Name := Name.mkSimple (field.getString! ++ "ᵒᶠᶠ")
+
+/-- The data field of a nested field: `rowsᵈᵃᵗ` from `rows`. See `offFieldName`. -/
+private def datFieldName (field : Name) : Name := Name.mkSimple (field.getString! ++ "ᵈᵃᵗ")
+
+/-- `rowsRowLength` from `rows`: the length of one row, where `rowsLength` is the number of rows. -/
+private def rowLengthName (field : Name) : Name :=
+  Name.mkSimple (field.getString! ++ "RowLength")
+
+/-- `rowsRowStart` from `rows`: where a row begins in the data, counted in elements. -/
+private def rowStartName (field : Name) : Name := Name.mkSimple (field.getString! ++ "RowStart")
+
+/-- `rowsRow` from `rows`: one row as an `Array α`. -/
+private def rowName (field : Name) : Name := Name.mkSimple (field.getString! ++ "Row")
+
+/-- `pushRowsElem` from `rows`: one element onto the last row. -/
+private def pushElemName (field : Name) : Name :=
+  Name.mkSimple ("push" ++ field.getString!.capitalize ++ "Elem")
 
 /-- The own-field type of a kind: `node` of schema `Graph` becomes `Graph.NodeOwn`. -/
 private def ownTypeName (schema kind : Name) : Name :=
@@ -171,6 +207,10 @@ private inductive FieldForm where
   /-- `xs : Vec UInt32`: a word that holds the address of a block of the heap holding a vector of
   values of the type, with the kinds it names qualified. -/
   | vec (elem : Term)
+  /-- `rows : Vec (Vec UInt32)`: two words, an offsets field and a data field, holding the rows'
+  elements concatenated. The term is the type of the innermost elements, with the kinds it names
+  qualified. -/
+  | nested (elem : Term)
 
 /-- A term with the parentheses around it peeled off, so that `(Vec α)` reads as `Vec α`. A
 vector's element type is written in brackets when it is an application, so this is what the
@@ -197,17 +237,20 @@ private def classifyField (schema : Name) (kinds : Array Name) (fieldName : Iden
         does not own what it points at, write `{fieldName.getId} : Ptr {n}`."
   if let `($f:ident $a:term) := ty then
     if f.getId == `Vec then
-      if let `($g:ident $_:term) := unparen a then
+      if let `($g:ident $b:term) := unparen a then
         if g.getId == `Vec then
-          withRef a <| throwError "the vector field `{fieldName.getId}` has elements that are \
-            themselves vectors, which is not supported yet.\n\n\
-            An element of a vector field is a value of a type with a `Codec`, held in the words \
-            the codec gives; a vector is a block of the store's heap, which no `Codec` \
-            describes. Nesting needs the outer block's word to hold the inner block's address, \
-            and the invariant to keep the inner blocks apart from every other block and from the \
-            free lists; `TODO.md` says what that takes. Write the inner vectors as objects of a \
-            kind of their own, each with a `Vec α` field, and hold their handles here as \
-            `Vec (Ptr thatKind)`; such an object is not owned, so free it through its handle."
+          -- Depth 2: two plain vector fields, an offsets field and a data field. Depth 3 would be
+          -- a second offsets field, which the layout below does not build.
+          if let `($h:ident $_:term) := unparen b then
+            if h.getId == `Vec then
+              withRef b <| throwError "the vector field `{fieldName.getId}` is nested three deep, \
+                and only two is supported.\n\n\
+                A field `rows : Vec (Vec α)` is laid out flat, as an offsets field and a data \
+                field holding every row's elements; a third level needs a second offsets field \
+                over the first, which `slot_schema` does not build. Write the middle level out by \
+                hand: give this kind a field `rows : Vec (Vec α)` for the elements and a field of \
+                offsets into it of your own, as `Vec UInt64`."
+          return .nested ⟨← qualifyKinds schema kinds b⟩
       return .vec ⟨← qualifyKinds schema kinds a⟩
   return .data ⟨← qualifyKinds schema kinds ty⟩
 
@@ -290,18 +333,32 @@ private def valueBinders (spec : KindSpec) (labels : Array Name) :
     vals := vals.push id
   return (binders, vals)
 
-/-- One explicit binder per vector field of `spec`, `(xs : Array α)`, and the identifiers they bind.
-They are named like the fields, or by a fresh macro scope of those names when `hygienic`. -/
+/-- The vector-ish fields of a kind **as a user writes them**, in declaration order: the name the
+field is known by, the type of its elements, and the nested field it is, when it is one.
+
+A nested field stands where its offsets field stands, which is the first of the two plain fields it
+is laid out as; its data field is not an entry of its own. So everything a user's eye sees — `new`'s
+arguments, the operations, the laws about them — is one entry a field written, and everything below
+the layout is two ordinary vector fields. -/
+private def writtenVecs (spec : KindSpec) : Array (Name × Expr × Option NestSpec) :=
+  spec.vecs.filterMap fun f =>
+    match spec.nests.find? (·.offName == f.name) with
+    | some n => some (n.name, n.type, some n)
+    | none => if spec.nests.any (·.datName == f.name) then none else some (f.name, f.type, none)
+
+/-- One explicit binder per vector field of `spec` as written, `(xs : Array α)` for a plain one and
+`(rows : Array (Array α))` for a nested one, and the identifiers they bind. They are named like the
+fields, or by a fresh macro scope of those names when `hygienic`. -/
 private def vecBinders (spec : KindSpec) (hygienic : Bool) :
     CommandElabM (Array (TSyntax [`ident, ``Lean.Parser.Term.hole,
       ``Lean.Parser.Term.bracketedBinder]) × Array Ident) := do
   let mut binders := #[]
   let mut ids : Array Ident := #[]
-  for f in spec.vecs do
-    let tyStx ← liftTermElabM do PrettyPrinter.delab f.type
-    let arrTy ← `(Array $tyStx)
-    let id ← if hygienic then pure (mkIdent (← MonadQuotation.addMacroScope f.name))
-      else pure (mkIdent f.name)
+  for (name, type, nest?) in writtenVecs spec do
+    let tyStx ← liftTermElabM do PrettyPrinter.delab type
+    let arrTy ← if nest?.isSome then `(Array (Array $tyStx)) else `(Array $tyStx)
+    let id ← if hygienic then pure (mkIdent (← MonadQuotation.addMacroScope name))
+      else pure (mkIdent name)
     binders := binders.push ⟨mkNode ``Lean.Parser.Term.explicitBinder
       #[mkAtom "(", mkNullNode #[id], mkNullNode #[mkAtom ":", arrTy.raw], mkNullNode #[],
         mkAtom ")"]⟩
@@ -310,14 +367,23 @@ private def vecBinders (spec : KindSpec) (hygienic : Bool) :
 
 /-- The vectors of a new object: its fresh handle `r.ptr` and its store, with each vector field
 made the array its argument gives, in the order the fields are written. `r` is what `allocW` or
-`alloc` handed back. -/
+`alloc` handed back.
+
+A nested field is two `vnew`s, the offsets then the data: `rowStarts` of the rows and the rows
+concatenated. -/
 private def vecChain (schema : Name) (spec : KindSpec) (r : Ident) (arrs : Array Ident) :
     CommandElabM Term := do
   let mut chain ← `(($r).store)
   let vt := vecTypeName schema spec.name
-  for (f, a) in spec.vecs.zip arrs do
-    let pat := mkIdent (vt ++ f.name)
-    chain ← `(_root_.FlatStore.MemPrim.MemMap.vnew $chain ($r).ptr $pat $a)
+  for ((name, _, nest?), a) in (writtenVecs spec).zip arrs do
+    match nest? with
+    | none =>
+      chain ← `(_root_.FlatStore.MemPrim.MemMap.vnew $chain ($r).ptr $(mkIdent (vt ++ name)) $a)
+    | some n =>
+      chain ← `(_root_.FlatStore.MemPrim.MemMap.vnew $chain ($r).ptr $(mkIdent (vt ++ n.offName))
+        (_root_.FlatStore.rowStarts $a))
+      chain ← `(_root_.FlatStore.MemPrim.MemMap.vnew $chain ($r).ptr $(mkIdent (vt ++ n.datName))
+        (_root_.Array.flatten $a))
   `(_root_.FlatStore.Alloced.mk ($r).ptr $chain)
 
 /-- The name of the law of a kind's `new`: `G.point.new.eq_alloc`, a child of the operation. -/
@@ -1139,7 +1205,11 @@ private def elabVecLaws (schema : Name) (kindTypeId storeId : Ident) (specs : Ar
     let (vbinders, vargs) ← vecBinders spec true
     let binders := binders0 ++ vbinders
     let args := args0 ++ vargs.map (⟨·.raw⟩)
-    let myArr := vargs[(spec.vecs.findIdx? (·.name == f.name)).get!]!
+    -- The two fields a nested field is laid out as take no argument of `new` of their own — the
+    -- nested field's one argument is the rows — so these two laws are about the fields a user
+    -- writes. What a nested field reads in a new object is `elabNestLaws`'s.
+    let some myIdx := (writtenVecs spec).findIdx? (fun (name, _, _) => name == f.name) | continue
+    let myArr := vargs[myIdx]!
     elabCommand (← `(command|
       @[simp, own_facts] theorem $(nm "Length_new") (s : $storeId) $binders* :
           $lenId ($newId s $args*).store ($newId s $args*).ptr = ($myArr).size := by
@@ -1159,6 +1229,274 @@ private def elabVecLaws (schema : Name) (kindTypeId storeId : Ident) (specs : Ar
         unfold $newId:ident $vgetId:ident
         try dsimp only
         simp +zetaDelta (maxDischargeDepth := 12) only [own_facts, *]))
+
+
+/-- The operations of a kind's nested vector fields, `rows : Vec (Vec α)`.
+
+**The representation is flat (CSR), not a block of blocks.** A nested field is laid out as two
+plain vector fields — an offsets field of `UInt64` and a data field of `α` holding every row's
+elements concatenated — so every operation below is operations of those two plain fields and index
+arithmetic, and **no clause of `Wf`, `VecWf` or `FreeWf` and no fact of the allocator is new**:
+two plain vector fields are exactly what the committed invariant already covers, `freeObj` already
+gives both their blocks back, and there is no inner block that could leak.
+
+Row `i` is the range `[off i, off (i+1))` of the data, counted **in elements, not words**. The
+offsets carry the leading `0` (`FlatStore.rowStarts`), so `off` has one entry more than there are
+rows; see the docstring there for why that convention and not the shorter one.
+
+What each operation costs:
+
+| operation | cost |
+|---|---|
+| `rowsLength`, `rowsRowStart`, `rowsRowLength`, `rowsGet`, `setRowsAt`, `pushRowsElem` | O(1) |
+| `rowsRow`, `pushRows` | O(the row) |
+| `rowsToArray`, `setRows`, `moveRows` | O(the field) — `moveRows` is two slot-word writes |
+
+**Deliberately absent**: inserting into, or resizing, a row that is not the last. In this layout
+that is O(the whole field), because every later row's elements move; a caller who needs it writes
+`setRows` of the rows it wants. Making it O(1) needs the other representation — a block an inner
+vector, the outer block's word holding the inner block's address — which `TODO.md` holds as the
+option to take if and when someone needs it.
+
+**The library guarantees a block; what goes inside a block is the codec's business.** A row of
+variable-length records is written today over a plain `Vec UInt64` field with a codec that packs
+and unpacks them, and needs nothing from here. -/
+private def elabNestOps (schema : Name) (storeId : Ident) (spec : KindSpec) :
+    CommandElabM Unit := do
+  let ns := kindNamespace schema spec.name
+  let ptrId := mkIdent (ptrTypeName schema spec.name)
+  let aliveId := mkIdent (ns ++ `alive)
+  let vt := vecTypeName schema spec.name
+  for n in spec.nests do
+    let offPat := mkIdent (vt ++ n.offName)
+    let datPat := mkIdent (vt ++ n.datName)
+    let elemStx ← liftTermElabM do PrettyPrinter.delab n.type
+    -- The two hidden fields' own generated operations, which everything here is built from.
+    let q (base : Name) (f : Name → Name) (suffix : String) : Ident :=
+      mkIdent (ns ++ Name.mkSimple ((f base).getString! ++ suffix))
+    let offLenId := q n.offName lengthName ""
+    let offGetQId := q n.offName vgetName "?"
+    let offSetAtBId := q n.offName setAtName "!"
+    let offSetAllId := q n.offName setterName ""
+    let offPushId := q n.offName pushName ""
+    let datLenId := q n.datName lengthName ""
+    let datGetQId := q n.datName vgetName "?"
+    let datGetBId := q n.datName vgetName "!"
+    let datSetAtQId := q n.datName setAtName "?"
+    let datSetAtBId := q n.datName setAtName "!"
+    let datSetAllId := q n.datName setterName ""
+    let datPushId := q n.datName pushName ""
+    -- The nested field's own names.
+    let lenId := mkIdent (ns ++ lengthName n.name)
+    let startId := mkIdent (ns ++ rowStartName n.name)
+    let rowLenId := mkIdent (ns ++ rowLengthName n.name)
+    let getId := mkIdent (ns ++ vgetName n.name)
+    let getQId := mkIdent (ns ++ Name.mkSimple ((vgetName n.name).getString! ++ "?"))
+    let getBId := mkIdent (ns ++ Name.mkSimple ((vgetName n.name).getString! ++ "!"))
+    let setAtId := mkIdent (ns ++ setAtName n.name)
+    let setAtQId := mkIdent (ns ++ Name.mkSimple ((setAtName n.name).getString! ++ "?"))
+    let setAtBId := mkIdent (ns ++ Name.mkSimple ((setAtName n.name).getString! ++ "!"))
+    let rowId := mkIdent (ns ++ rowName n.name)
+    let toArrId := mkIdent (ns ++ toArrayName n.name)
+    let setAllId := mkIdent (ns ++ setterName n.name)
+    let pushId := mkIdent (ns ++ pushName n.name)
+    let pushElemId := mkIdent (ns ++ pushElemName n.name)
+    let moveId := mkIdent (ns ++ moveName n.name)
+    let moveQId := mkIdent (ns ++ Name.mkSimple ((moveName n.name).getString! ++ "?"))
+    let moveBId := mkIdent (ns ++ Name.mkSimple ((moveName n.name).getString! ++ "!"))
+    let mm (nm : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ nm)
+    -- The number of rows. A field that was never written, and a dead object's, have no block, so
+    -- the offsets read as length `0` and this is `0 - 1 = 0` with no branch.
+    elabCommand (← `(command|
+      @[own_facts, reducible, inline] def $lenId (s : $storeId) (p : $ptrId) : Nat :=
+        $offLenId s p - 1))
+    -- Where a row begins in the data, in elements. `0` for a row that is not there, which is what
+    -- makes `rowLength` of such a row `0`.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $startId (s : $storeId) (p : $ptrId) (i : Nat) : Nat :=
+        (($offGetQId s p i).getD 0).toNat))
+    elabCommand (← `(command|
+      @[own_facts, reducible, inline] def $rowLenId (s : $storeId) (p : $ptrId) (i : Nat) : Nat :=
+        $startId s p (i + 1) - $startId s p i))
+    -- Element `j` of row `i`, in the three forms a plain vector field's getter has. The read goes
+    -- through the data field's own bounds check, so offsets a user has written by hand give a
+    -- wrong answer and never a read outside a block. The proof the first form takes is therefore
+    -- not what makes the read safe, and unlike a plain field's `vget` it does not buy the test
+    -- away: `j < rowLength i` says nothing about the data's length, because nothing says the
+    -- offsets lie inside the data. What it buys is the same thing it buys a plain field — the
+    -- caller has to have established the index before it reads.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $getId (s : $storeId) (p : $ptrId) (i j : Nat)
+          (h : j < $rowLenId s p i := by own_tactic) : $elemStx :=
+        $datGetBId s p ($startId s p i + j)))
+    elabCommand (← `(command|
+      @[inline] def $getQId (s : $storeId) (p : $ptrId) (i j : Nat) : Option $elemStx :=
+        if j < $rowLenId s p i then $datGetQId s p ($startId s p i + j) else none))
+    elabCommand (← `(command|
+      @[inline] def $getBId (s : $storeId) (p : $ptrId) (i j : Nat) : $elemStx :=
+        $datGetBId s p ($startId s p i + j)))
+    -- Writing one element: the row's length does not change, so this is one write to the data.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $setAtId (s : $storeId) (p : $ptrId) (i j : Nat) (x : $elemStx)
+          (h : j < $rowLenId s p i := by own_tactic) : $storeId :=
+        $datSetAtBId s p ($startId s p i + j) x))
+    elabCommand (← `(command|
+      @[inline] def $setAtQId (s : $storeId) (p : $ptrId) (i j : Nat) (x : $elemStx) :
+          Option $storeId :=
+        if j < $rowLenId s p i then $datSetAtQId s p ($startId s p i + j) x else none))
+    elabCommand (← `(command|
+      @[inline] def $setAtBId (s : $storeId) (p : $ptrId) (i j : Nat) (x : $elemStx) : $storeId :=
+        $datSetAtBId s p ($startId s p i + j) x))
+    -- One row, and the whole field. The row's start is read once for the whole row.
+    elabCommand (← `(command|
+      def $rowId (s : $storeId) (p : $ptrId) (i : Nat) : Array $elemStx :=
+        let a := $startId s p i
+        _root_.Array.ofFn (n := $rowLenId s p i) fun j => $datGetBId s p (a + j.val)))
+    elabCommand (← `(command|
+      def $toArrId (s : $storeId) (p : $ptrId) : Array (Array $elemStx) :=
+        _root_.Array.ofFn (n := $lenId s p) fun i => $rowId s p i.val))
+    -- The whole field at once: the offsets and the rows concatenated, two `vnew`s.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $setAllId (s : $storeId) (p : $ptrId)
+          (arrs : Array (Array $elemStx)) : $storeId :=
+        $datSetAllId ($offSetAllId s p (_root_.FlatStore.rowStarts arrs)) p
+          (_root_.Array.flatten arrs)))
+    -- A whole row at the end: one offset and the row's elements, so O(the row) and not O(the
+    -- field). The new offset is the data's length and the row's size, which is what the last
+    -- offset already holds; a field with no offsets at all takes the leading `0` here.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $pushId (s : $storeId) (p : $ptrId) (row : Array $elemStx) :
+          $storeId :=
+        let e := (($datLenId s p + row.size : Nat)).toUInt64
+        let s := if $offLenId s p = 0 then $offSetAllId s p #[(0 : UInt64), e]
+          else $offPushId s p e
+        _root_.Array.foldl (fun s x => $datPushId s p x) s row))
+    -- One element onto the last row: a push on the data and one more in the last offset, O(1). A
+    -- field with no row to append to is left alone.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $pushElemId (s : $storeId) (p : $ptrId) (x : $elemStx) :
+          $storeId :=
+        let m := $offLenId s p
+        if m < 2 then s
+        else $offSetAtBId ($datPushId s p x) p (m - 1) ((($offGetQId s p (m - 1)).getD 0) + 1)))
+    -- The whole nested field moves: both underlying vectors move, by their addresses alone, so
+    -- nothing is copied and the top does not move however many rows there are. The liveness of the
+    -- second move is the first's, which moved no object in or out of life.
+    elabCommand (← `(command|
+      @[own_facts, inline] def $moveId (s : $storeId) (p q : $ptrId)
+          (hp : $aliveId s p := by own_tactic) (hq : $aliveId s q := by own_tactic)
+          (hne : q.raw ≠ p.raw := by own_tactic) : $storeId :=
+        $(mm `vmove)
+          ($(mm `vmove) s p $offPat q $offPat
+            ⟨hp, hq, rfl,
+              _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $offPat (Or.inr hne) $offPat⟩)
+          p $datPat q $datPat
+          ⟨($(mm `alive_vmove) s p $offPat q $offPat _ p).trans hp,
+            ($(mm `alive_vmove) s p $offPat q $offPat _ q).trans hq, rfl,
+            _root_.FlatStore.MemPrim.vkey_ne_of_ptr_ne $datPat (Or.inr hne) $datPat⟩))
+    elabCommand (← `(command|
+      @[inline] def $moveQId (s : $storeId) (p q : $ptrId) : Option $storeId :=
+        if h : $aliveId s p ∧ $aliveId s q ∧ q.raw ≠ p.raw then
+          some ($moveId s p q h.1 h.2.1 h.2.2)
+        else none))
+    elabCommand (← `(command|
+      @[inline] def $moveBId (s : $storeId) (p q : $ptrId) : $storeId :=
+        if h : $aliveId s p ∧ $aliveId s q ∧ q.raw ≠ p.raw then
+          $moveId s p q h.1 h.2.1 h.2.2
+        else
+          have : Inhabited $storeId := ⟨s⟩
+          panic! "a dead object, or one object twice"))
+
+
+/-- The laws about a kind's nested vector fields. Each is an existing plain-vector law of one of
+the two fields the nested one is laid out as, plus index arithmetic: no new clause of the invariant
+is at stake, so there is nothing here that is not a rewrite.
+
+What is **not** here, and is covered by `Test/VecDiff.lean` against a model instead of by a
+theorem, is the round trip `rowsToArray (setRows s p arrs) p = arrs`: that one is not a store fact
+at all but a fact about `rowStarts` and `Array.flatten`, and it is the one piece of this layout
+that would take a proof of its own. -/
+private def elabNestLaws (schema : Name) (kindTypeId storeId : Ident) (spec : KindSpec)
+    (ft : Ident) : CommandElabM Unit := do
+  let ns := kindNamespace schema spec.name
+  let ptrId := mkIdent (ptrTypeName schema spec.name)
+  let aliveId := mkIdent (ns ++ `alive)
+  let kindId := mkIdent (kindCtorName schema spec.name)
+  let vt := vecTypeName schema spec.name
+  for n in spec.nests do
+    let offPat := mkIdent (vt ++ n.offName)
+    let datPat := mkIdent (vt ++ n.datName)
+    let elemStx ← liftTermElabM do PrettyPrinter.delab n.type
+    let lenId := mkIdent (ns ++ lengthName n.name)
+    let setAllId := mkIdent (ns ++ setterName n.name)
+    let moveId := mkIdent (ns ++ moveName n.name)
+    let offLenId := mkIdent (ns ++ lengthName n.offName)
+    let capN := n.name.getString!.capitalize
+    let nm (suffix : String) := mkIdent (ns ++ Name.mkSimple (n.name.getString! ++ suffix))
+    let mm (nm : Name) := mkIdent (`_root_.FlatStore.MemPrim.MemMap ++ nm)
+    -- The keys of the two fields differ: one kind, one object, two slot words. The offsets field
+    -- is the one asked about in each law below, so its key stands on the left.
+    let keyNe ← `(fun e => (by decide :
+      ¬ (_root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kindId) $offPat =
+        _root_.FlatStore.VecSchema.vindex (K := $kindTypeId) (k := $kindId) $datPat))
+      (congrArg (fun t => t.2.2) e))
+    -- Building the field gives it exactly as many rows as the array has: the offsets are
+    -- `rowStarts`, which has one entry a row and one more, and the data `vnew` on top of them
+    -- leaves the offsets field alone because its key differs.
+    elabCommand (← `(command|
+      @[simp] theorem $(nm ("Length_set" ++ capN)) (s : $storeId) (p : $ptrId)
+          (arrs : Array (Array $elemStx)) (hp : $aliveId s p) :
+          $lenId ($setAllId s p arrs) p = arrs.size := by
+        have h : $offLenId ($setAllId s p arrs) p = arrs.size + 1 :=
+          (($(mm `vlen_vnew_other) _ p $datPat _ p $offPat $keyNe).trans
+            ($(mm `vlen_vnew_self) s p $offPat _ hp)).trans
+            (_root_.FlatStore.rowStarts_size arrs)
+        show $offLenId ($setAllId s p arrs) p - 1 = arrs.size
+        omega))
+    -- Building it leaves every object's liveness alone, as the two `vnew`s do.
+    elabCommand (← `(command|
+      @[simp, own_facts] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_set" ++ capN)))
+          {k' : $kindTypeId} (s : $storeId) (p : $ptrId) (arrs : Array (Array $elemStx))
+          (q : Ptr k') : ($setAllId s p arrs).alive q = s.alive q :=
+        (($(mm `alive_vnew) _ p $datPat _ q).trans ($(mm `alive_vnew) s p $offPat _ q))))
+    -- A data field is not touched by it either.
+    for g in spec.fields do
+      let gGet := mkIdent (ns ++ g.name)
+      let gTy ← liftTermElabM do PrettyPrinter.delab g.type
+      let gPat := mkIdent (ft.getId ++ g.name)
+      elabCommand (← `(command|
+        @[simp] theorem $(mkIdent (ns ++ Name.mkSimple (g.name.getString! ++ "_set" ++ capN)))
+            (s : $storeId) (p q : $ptrId) (arrs : Array (Array $elemStx)) :
+            ($gGet ($setAllId s p arrs) q : $gTy) = $gGet s q :=
+          (($(mm `get_vnew) _ p $datPat _ q $gPat).trans
+            ($(mm `get_vnew) s p $offPat _ q $gPat))))
+    -- A move takes the rows to the other object and leaves none behind: the offsets move, and the
+    -- data move on top of them leaves the offsets alone.
+    elabCommand (← `(command|
+      @[simp] theorem $(nm ("Length_move" ++ capN)) (s : $storeId) (p q : $ptrId)
+          (hp : $aliveId s p) (hq : $aliveId s q) (hne : q.raw ≠ p.raw) :
+          $lenId ($moveId s p q hp hq hne) q = $lenId s p := by
+        have h : $offLenId ($moveId s p q hp hq hne) q = $offLenId s p :=
+          ($(mm `vlen_vmove_other) _ p $datPat q $datPat _ q $offPat $keyNe $keyNe).trans
+            ($(mm `vlen_vmove_tgt) s p $offPat q $offPat _)
+        show $offLenId ($moveId s p q hp hq hne) q - 1 = $offLenId s p - 1
+        omega))
+    elabCommand (← `(command|
+      @[simp] theorem $(nm ("Length_move" ++ capN ++ "_src")) (s : $storeId) (p q : $ptrId)
+          (hp : $aliveId s p) (hq : $aliveId s q) (hne : q.raw ≠ p.raw) :
+          $lenId ($moveId s p q hp hq hne) p = 0 := by
+        have h : $offLenId ($moveId s p q hp hq hne) p = 0 :=
+          ($(mm `vlen_vmove_other) _ p $datPat q $datPat _ p $offPat $keyNe $keyNe).trans
+            ($(mm `vlen_vmove_src) s p $offPat q $offPat _)
+        show $offLenId ($moveId s p q hp hq hne) p - 1 = 0
+        omega))
+    elabCommand (← `(command|
+      @[simp, own_facts] theorem $(mkIdent (ns ++ Name.mkSimple ("alive_move" ++ capN)))
+          {k' : $kindTypeId} (s : $storeId) (p q : $ptrId) (hp : $aliveId s p)
+          (hq : $aliveId s q) (hne : q.raw ≠ p.raw) (x : Ptr k') :
+          ($moveId s p q hp hq hne).alive x = s.alive x :=
+        (($(mm `alive_vmove) _ p $datPat q $datPat _ x).trans
+          ($(mm `alive_vmove) s p $offPat q $offPat _ x))))
 
 
 /-- The store: the generic `Mem`-based slot map itself, with the typed operations as the generic
@@ -1479,6 +1817,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
       elabCommand (← `(command|
         @[inline] def $toArrId (s : $storeId) (p : $ptrId) : Array $elemStx :=
           s.vtoArray p $vPat))
+    -- The nested vector fields, on top of the two plain ones each is laid out as.
+    elabNestOps schema storeId spec
     -- The own fields: the child, the unchecked child, `put` and `take`. A kind with own fields
     -- is in an owning store, so this line of writes is the one its allocations empty them with.
     let (clStx, clPfStx) ← clearWriter kindId spec
@@ -1656,6 +1996,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
             $aliveId ($freeId s p) p = false :=
           (_root_.FlatStore.MemPrim.MemMap.free_dead s p).1))
     elabVecLaws schema kindTypeId storeId specs fieldTypeIds spec ft
+    elabNestLaws schema kindTypeId storeId spec ft
     -- A write to one data field leaves every other data field of the kind alone.
     for f in spec.fields do
       for g in spec.fields do
@@ -1784,7 +2125,10 @@ elab_rules : command
     if anyOwn then
       for (fs, fsForms) in fieldStx.zip forms do
         for ((fname, _), (_, form)) in fs.zip fsForms do
-          if let .vec _ := form then
+          let isVec := match form with
+            | .vec _ | .nested _ => true
+            | _ => false
+          if isVec then
             withRef fname <| throwError "the vector field `{fname.getId}` cannot be used in a \
               schema that has an own field: this is not supported yet.\n\n\
               A schema has either own fields (`x : kind?`, which make the store an owning one) or \
@@ -1806,6 +2150,12 @@ elab_rules : command
         match form with
         | .own _ => octors := octors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
         | .vec _ => vctors := vctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
+        | .nested _ =>
+          -- Two plain vector fields, in the order they are laid out: the offsets, then the data.
+          vctors := vctors.push (← `(Lean.Parser.Command.ctor|
+            | $(mkIdent (offFieldName name.getId)):ident))
+          vctors := vctors.push (← `(Lean.Parser.Command.ctor|
+            | $(mkIdent (datFieldName name.getId)):ident))
         | .data _ => fctors := fctors.push (← `(Lean.Parser.Command.ctor| | $name:ident))
       -- A kind of own fields alone gets a field type with no constructors, and the arms the
       -- instance and `new` are built from are then empty matches. An own field takes a word of the
@@ -1830,9 +2180,21 @@ elab_rules : command
       let mut raw : Array (Name × Expr × Nat) := #[]
       let mut rawOwns : Array (Name × Name) := #[]
       let mut rawVecs : Array (Name × Expr × Nat) := #[]
+      let mut nests : Array NestSpec := #[]
       for (name, form) in fs do
         match form with
         | .own target => rawOwns := rawOwns.push (name.getId, target)
+        | .nested ty =>
+          -- Two words of the slot: an offsets field of `UInt64` and a data field of `α`.
+          let (words, type, u64) ← liftTermElabM do
+            let type ← instantiateMVars (← elabType ty)
+            let words ← fieldWidth ty name.getId type
+            pure (words, type, ← elabType (← `(UInt64)))
+          let offName := offFieldName name.getId
+          let datName := datFieldName name.getId
+          rawVecs := rawVecs.push (offName, u64, 1)
+          rawVecs := rawVecs.push (datName, type, words)
+          nests := nests.push { name := name.getId, type, words, offName, datName }
         | .vec ty =>
           let (words, type) ← liftTermElabM do
             let type ← elabType ty
@@ -1848,7 +2210,7 @@ elab_rules : command
             pure (words, type)
           raw := raw.push (name.getId, type, words)
       let (fields, owns, vecs, size) := layout raw rawOwns rawVecs
-      kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, vecs, size }
+      kindSpecs := kindSpecs.push { name := kindId.getId, fields, owns, vecs, nests, size }
     -- A schema with an own field gets the owning store, one without gets the plain one. Either
     -- way there is one store, called `Store`, and one set of accessors and laws under each kind.
     let owning := kindSpecs.any (!·.owns.isEmpty)

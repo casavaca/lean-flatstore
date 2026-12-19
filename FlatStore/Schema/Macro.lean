@@ -79,14 +79,32 @@ structure VecSpec where
   index : Nat
   deriving Inhabited
 
+/-- A nested vector field as written (`rows : Vec (Vec α)`): its name, the type of the innermost
+elements, and the names of the two plain vector fields it is laid out as — an offsets field of
+`UInt64` and a data field of `α`. Both of those are in `KindSpec.vecs` like any other vector field,
+so everything downstream of the layout sees two ordinary vector fields and nothing nested. -/
+structure NestSpec where
+  name : Name
+  /-- The type of the innermost elements. -/
+  type : Expr
+  /-- How many words one element takes, from its `FieldCodec`. -/
+  words : Nat
+  /-- The name of the offsets field in `KindSpec.vecs`. -/
+  offName : Name
+  /-- The name of the data field in `KindSpec.vecs`. -/
+  datName : Name
+  deriving Inhabited
+
 /-- A kind as written. -/
 structure KindSpec where
   name : Name
   fields : Array FieldSpec
   /-- The own fields, laid out after the data fields. -/
   owns : Array OwnSpec := #[]
-  /-- The vector fields, laid out after the own fields. -/
+  /-- The vector fields, laid out after the own fields. A nested field contributes two of these. -/
   vecs : Array VecSpec := #[]
+  /-- The nested vector fields, each naming the two entries of `vecs` it is laid out as. -/
+  nests : Array NestSpec := #[]
   /-- The number of words the data and own fields take together. -/
   size : Nat
   deriving Inhabited

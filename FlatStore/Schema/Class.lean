@@ -149,6 +149,42 @@ instance (priority := low) noVecs {K : Type} [Schema K] : VecSchema K where
   vecs _ := []
   mem_vecs v := nomatch v
 
+/-! ## A nested vector field's offsets
+
+A field written `rows : Vec (Vec α)` is laid out flat (CSR): an **offsets** field of `UInt64` and a
+**data** field of `α` holding every row's elements concatenated. Row `i` of the field is the range
+`[off i, off (i+1))` of the data, counted **in elements, not words**.
+
+The offsets carry the leading `0`, so `off` has one more entry than there are rows: `rowStarts`
+below is what builds them. Two things fall out of the leading `0` and are why it is there rather
+than the shorter convention:
+
+* a row's length is `off (i+1) - off i` for **every** row, with no case for row `0`;
+* a field that was never written has no block, so its offsets read as length `0`, and the number of
+  rows is `0 - 1 = 0` by `Nat`'s truncated subtraction — with no branch.
+
+-/
+
+/-- The offsets of a nested vector field built from `arrs`: the leading `0` and then the running
+total of the rows' sizes, so `rowStarts #[#[1, 2], #[], #[3]] = #[0, 2, 2, 3]` and
+`rowStarts #[] = #[0]`. The data of that field is `arrs.flatten`. -/
+def rowStarts {α : Type} (arrs : Array (Array α)) : Array UInt64 :=
+  (arrs.foldl (init := (#[(0 : UInt64)], 0)) fun p row =>
+    (p.1.push ((p.2 + row.size : Nat)).toUInt64, p.2 + row.size)).1
+
+private theorem rowStarts_go_size {α : Type} (l : List (Array α)) (acc : Array UInt64) (n : Nat) :
+    (l.foldl (fun p row => (p.1.push ((p.2 + row.size : Nat)).toUInt64, p.2 + row.size))
+      (acc, n)).1.size = acc.size + l.length := by
+  induction l generalizing acc n with
+  | nil => simp
+  | cons a as ih => rw [List.foldl_cons, ih]; simp; omega
+
+/-- One offset per row, and one more: this is what makes the number of rows `off.length - 1`. -/
+theorem rowStarts_size {α : Type} (arrs : Array (Array α)) :
+    (rowStarts arrs).size = arrs.size + 1 := by
+  rw [rowStarts, ← Array.foldl_toList, rowStarts_go_size]
+  simp; omega
+
 /-- The size classes `FlatStore` suggests: slot widths of 1, 2, 3, 4, 6, 8, 12, 16, … words, each at
 most half again as wide as the one before, so a kind's slot is less than half again as wide as its
 fields. `classOf n` is the class for a kind of `n` words and `classWidth c` the width of class `c`;

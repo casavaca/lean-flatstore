@@ -132,23 +132,55 @@ slot_schema VecNoCodec where
   node where
     xs : Vec String
 
-/-! A vector of vectors is caught where the inner `Vec` is written, and not by the missing
-`Codec`: the element of a nested field is a block of the heap, which no codec describes. -/
+/-! A vector of vectors (`rows : Vec (Vec α)`) compiles: it is laid out flat, as an offsets field
+and a data field. Three deep does not, because that would need a second offsets field over the
+first, and it is caught where the third `Vec` is written. -/
 
 /--
-error: the vector field `rows` has elements that are themselves vectors, which is not supported
-yet.
+error: the vector field `rows` is nested three deep, and only two is supported.
 
-An element of a vector field is a value of a type with a `Codec`, held in the words the codec
-gives; a vector is a block of the store's heap, which no `Codec` describes. Nesting needs the
-outer block's word to hold the inner block's address, and the invariant to keep the inner blocks
-apart from every other block and from the free lists; `TODO.md` says what that takes. Write the
-inner vectors as objects of a kind of their own, each with a `Vec α` field, and hold their handles
-here as `Vec (Ptr thatKind)`; such an object is not owned, so free it through its handle.
+A field `rows : Vec (Vec α)` is laid out flat, as an offsets field and a data field holding every
+row's elements; a third level needs a second offsets field over the first, which `slot_schema`
+does not build. Write the middle level out by hand: give this kind a field `rows : Vec (Vec α)`
+for the elements and a field of offsets into it of your own, as `Vec UInt64`.
 -/
 #guard_msgs (whitespace := lax) in
-slot_schema VecOfVec where
+slot_schema VecOfVecOfVec where
   node where
+    rows : Vec (Vec (Vec UInt32))
+
+/-! The innermost element type of a nested field needs a `Codec`, like any other element's: the
+nested field's data field holds those elements, and nothing else about the nesting is special. -/
+
+/--
+error: the field `rows` has type
+  String
+which has no `Codec`, so it cannot be stored in a slot.
+
+A `Codec α n` says how to store an `α` in `n` words and how to read it back, and it must be
+lossless. If this type has more values than words can hold, store it as objects with pointer
+fields, or in a table beside the store.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema NestedNoCodec where
+  node where
+    rows : Vec (Vec String)
+
+/-! A nested field is two vector fields, so it is refused beside an own field for the same reason
+a plain one is. -/
+
+/--
+error: the vector field `rows` cannot be used in a schema that has an own field: this is not
+supported yet.
+A schema has either own fields (`x : kind?`, which make the store an owning one) or vector fields
+(`xs : Vec α`), not both. Keep the vector in a separate schema, or hold its elements as objects
+with pointer fields.
+-/
+#guard_msgs (whitespace := lax) in
+slot_schema NestedWithOwn where
+  node where
+    label : UInt32
+    next : node?
     rows : Vec (Vec UInt32)
 
 end MacroErrors
