@@ -1865,9 +1865,20 @@ theorem fld_allocW {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem
   dsimp only
   rw [baseOf_claimSlot (hw.tabs (cls k))]
 
+/-- `zeroVecs` with its first step unfolded, so that for a list the compiler knows to be empty
+(a schema with no vector fields) the call disappears: `zeroVecs` is recursive and is not inlined. -/
+@[inline] def zeroVecsI {k : K} (m : Mem) (base : Nat) (vs : List (Vec k)) : Mem :=
+  match vs with
+  | [] => m
+  | v :: vs => zeroVecs (m.write (base + vindex v) 0) base vs
+
+theorem zeroVecsI_eq {k : K} (m : Mem) (base : Nat) (vs : List (Vec k)) :
+    zeroVecsI m base vs = zeroVecs m base vs := by
+  cases vs <;> rfl
+
 /-- The writer of an allocation that also empties the vector fields. -/
 @[inline] def zeroW (k : K) (wr : Mem → Nat → Mem) : Mem → Nat → Mem :=
-  fun m b => zeroVecs (wr m b) b (vecs k)
+  fun m b => zeroVecsI (wr m b) b (vecs k)
 
 /-- A new object of kind `k` with fields `init` and every vector field empty. -/
 @[inline] def Store.allocZ (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
@@ -1944,6 +1955,7 @@ theorem read_fld_allocZ {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k
   · subst c
     have hj' := hj.resolve_left (fun h => h rfl)
     rw [allocZ_eq, fld_allocW hw k, ← allocZ_eq, allocZ_fst]
+    simp only [zeroW, zeroVecsI_eq]
     show (zeroVecs _ _ (vecs k)).read j = _
     rw [read_zeroVecs_out _ _ _ _ (fun v _ e => hj' ⟨by omega, ?_⟩)]
     · exact read_initFields_other (slotWidth k) _ init (fields k) j (fun f _ ⟨h1, h2⟩ => hj' (by
@@ -1962,6 +1974,7 @@ theorem vword_allocZ_new {st : Store K} (hw : Wf st) (k : K) (init : (f : Field 
   by_cases ha : (st.allocZ k init).2.alive (st.allocZ k init).1 = true
   · rw [ite_eq_left ha]
     rw [allocZ_eq, fld_allocW hw k, ← allocZ_eq]
+    simp only [zeroW, zeroVecsI_eq]
     show (zeroVecs _ _ (vecs k)).read _ = 0
     exact read_zeroVecs_in _ _ _ w (mem_vecs w)
   · rw [ite_eq_right ha]
@@ -2539,6 +2552,7 @@ theorem get_allocZ {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) →
   case neg =>
     rw [allocZ_eq, tab_allocW, ite_eq_right hc, tab_alloc, ite_eq_right hc]
   rw [hc, allocZ_eq, fld_allocW hw k, ← allocZ_eq, allocZ_fst, fld_alloc hw k init]
+  simp only [zeroW, zeroVecsI_eq]
   show (zeroVecs _ _ (vecs k)).read _ = _
   apply read_zeroVecs_out
   intro v _ e
@@ -2623,7 +2637,7 @@ theorem allocZ_set {st : Store K} (hw : Wf st) {k : K} (p : Ptr k) (f : Field k)
     have proj : st.tabs[(cls k').val] = st.tab (cls k') := rfl
     have slot : claimSlot (upd (st.tab (cls k'))) = claimSlot (st.tab (cls k')) := rfl
     simp only [modifyTab_eq, proj, allocTabW, claim_eq ht, claim_eq hu, slot]
-    simp only [upd, zeroW, initFields_writeField p f v init _ hc hs,
+    simp only [upd, zeroW, zeroVecsI_eq, initFields_writeField p f v init _ hc hs,
       zeroVecs_writeField p f v _ hc hs]
     rfl
   · rw [tab_modifyTab_other _ _ _ hc, modifyTab_modifyTab_comm _ _ _ hc]
