@@ -1119,6 +1119,33 @@ heap. A dead object, and a field with no block, change nothing. -/
   let n := st.vsize p v
   (st.setVword p v 0).vfree a n
 
+/-- `vclear` of every vector field in `vs`. -/
+@[specialize] def Store.vclearList (st : Store K) {k : K} (p : Ptr k) : List (Vec k) → Store K
+  | [] => st
+  | v :: vs => Store.vclearList (st.vclear p v) p vs
+
+/-- `vclearList` with its first step unfolded, so that for a list the compiler knows to be empty —
+a schema with no vector field — the call disappears: `vclearList` is recursive and is not inlined.
+This is `zeroVecsI`'s trick (`Spec.lean`), for the same reason and in the same place: the price of
+getting it wrong is paid by every `free`, of every schema. -/
+@[inline] def Store.vclearListI (st : Store K) {k : K} (p : Ptr k) (vs : List (Vec k)) : Store K :=
+  match vs with
+  | [] => st
+  | v :: vs => Store.vclearList (st.vclear p v) p vs
+
+/-- Every vector field of `p` becomes empty and its block goes back to the heap. -/
+@[inline] def Store.vclearAll (st : Store K) {k : K} (p : Ptr k) : Store K :=
+  st.vclearListI p (vecs k)
+
+/-- Free the object `p`, the blocks of its vector fields first.
+
+A block is reached only through the one slot word that holds it: no operation hands that address
+to a caller and none copies it into another slot, so a vector field is its block's sole owner and
+freeing the object frees the blocks. The fields are cleared **before** the slot is freed, because a
+dead object's `vword` reads `0` and there would be nothing left to give back. -/
+@[inline] def Store.freeObj (st : Store K) {k : K} (p : Ptr k) : Store K :=
+  (st.vclearAll p).free p
+
 /-- The vector field of a live object becomes `arr`, in a block of its own; the old block, if there
 was one, goes back to the heap first, so a vector replaced by one of the same size class keeps its
 place. A dead object changes nothing. -/

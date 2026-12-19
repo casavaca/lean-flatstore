@@ -89,6 +89,55 @@ def r7 : Alloced V.BagPtr V.Store := V.bag.new s6 1 #[] #[]
 #guard V.bag.numsLength r7.store r7.ptr == 0
 #guard V.other.ysToArray r7.store r2.ptr == #[5, 6]
 
+/-! ## The blocks go back to the heap
+
+`r1`'s two blocks: `nums` holds `1 + 3` words, which is size class 2, so it has 4 words of room at
+address 1; `pts` holds `1 + 2 * 2`, class 3, so 8 words at 5. The top is 13, and these runs show
+what it takes to move it. -/
+
+#guard V.Store.empty.heapTop == 1
+#guard r1.store.heapTop == 13
+
+-- Freeing the object gives both blocks back; the top stays where it is either way.
+def freed1 : V.Store := V.bag.free r1.store r1.ptr
+#guard freed1.heapTop == 13
+
+-- A new bag of the same shape takes those very same two blocks back out.
+def again : Alloced V.BagPtr V.Store := V.bag.new freed1 9 #[40, 50, 60] #[⟨5, 6⟩, ⟨7, 8⟩]
+#guard again.store.heapTop == 13
+#guard V.bag.numsToArray again.store again.ptr == #[40, 50, 60]
+#guard V.bag.ptsToArray again.store again.ptr == #[⟨5, 6⟩, ⟨7, 8⟩]
+
+/-- A bag made and freed, over and over, in a heap of thirteen words. -/
+def churn : Nat → V.Store → V.Store
+  | 0, s => s
+  | n + 1, s =>
+    let r := V.bag.new s 1 #[1, 2, 3] #[⟨1, 1⟩, ⟨2, 2⟩]
+    churn n (V.bag.free r.store r.ptr)
+
+#guard (churn 200 V.Store.empty).heapTop == 13
+
+/-- A vector replaced by one of its own size class keeps its block, however often. -/
+def replaced : Nat → V.BagPtr → V.Store → V.Store
+  | 0, _, s => s
+  | n + 1, p, s => replaced n p (V.bag.setNums s p #[n.toUInt32, 1, 2])
+
+#guard (replaced 200 r1.ptr r1.store).heapTop == 13
+
+-- A vector of another class does move the top, once: `#[1,2,3,4]` holds 5 words, class 3, and
+-- `pts` already holds the only class-3 block. Going back to three elements then reuses the class-2
+-- block `nums` gave up, so the top stays at 21.
+def wider : V.Store := V.bag.setNums r1.store r1.ptr #[1, 2, 3, 4]
+#guard wider.heapTop == 21
+#guard (V.bag.setNums wider r1.ptr #[1, 2, 3]).heapTop == 21
+
+-- Many *live* objects, on the other hand, do grow the heap: nothing has been given back.
+def grown : Nat → V.Store → V.Store
+  | 0, s => s
+  | n + 1, s => grown n (V.bag.new s 1 #[1, 2, 3] #[⟨1, 1⟩, ⟨2, 2⟩]).store
+
+#guard (grown 10 V.Store.empty).heapTop == 1 + 10 * (4 + 8)
+
 /-! ## Laws, restated -/
 
 example (s : V.Store) (p : V.BagPtr) (i : Nat) (x : UInt32) (h : i < V.bag.numsLength s p) :
@@ -153,6 +202,55 @@ example (s : V.Store) (t : UInt32) (a : Array UInt32) (b : Array Pt) :
       ⟨r.ptr, (r.store.vnew r.ptr V.BagVec.nums a).vnew r.ptr V.BagVec.pts b⟩ :=
   V.bag.new.eq_alloc s t a b
 
+/-! ### The laws about freeing and reusing a block
+
+These are stated on `MemMap` rather than through a generated name: `V.bag.free` is `MemMap.free`
+and `V.bag.setNums` is a `MemMap.vnew`, so each law below is the one the generated operation
+satisfies. The heap is the store's, so the statements name `heapTop`. -/
+
+open FlatStore.MemPrim in
+/-- Freeing an object does not move the top: the blocks of its vector fields go onto their classes'
+free lists, not past the top. -/
+example (s : V.Store) (p : V.BagPtr) : (V.bag.free s p).heapTop = s.heapTop :=
+  MemMap.heapTop_free s p
+
+open FlatStore.MemPrim in
+/-- A freed object's vectors are empty, and no other object's vector moves — neither its length nor
+any of its elements, although the free wrote a link into each block it gave back. -/
+example (s : V.Store) (p : V.BagPtr) (v : V.BagVec) : (V.bag.free s p).vlen p v = 0 :=
+  MemMap.vlen_free_self s p v
+
+open FlatStore.MemPrim in
+example (s : V.Store) (p : V.BagPtr) (q : V.OtherPtr) (w : V.OtherVec) :
+    (V.bag.free s p).vlen q w = s.vlen q w :=
+  MemMap.vlen_free_other s p q w (Or.inl (by decide))
+
+open FlatStore.MemPrim in
+example (s : V.Store) (p : V.BagPtr) (q : V.OtherPtr) (w : V.OtherVec) (i : Nat)
+    (hi : i < s.vlen q w)
+    (hi' : i < (V.bag.free s p).vlen q w) :
+    (V.bag.free s p).vget q w i hi' = s.vget q w i hi :=
+  MemMap.vget_free_other s p q w i hi (Or.inl (by decide))
+
+open FlatStore.MemPrim FlatStore.VecSchema in
+/-- **A vector replaced by one of its own size class keeps its place.** The first `setNums` is what
+gives the field a block to reuse. -/
+example (s : V.Store) (p : V.BagPtr) (a b : Array UInt32) (hp : V.bag.alive s p)
+    (hc : szCls (1 + b.size * (vcodec (k := V.Kind.bag) V.BagVec.nums).words) =
+      szCls (1 + a.size * (vcodec (k := V.Kind.bag) V.BagVec.nums).words)) :
+    (V.bag.setNums (V.bag.setNums s p a) p b).heapTop = (V.bag.setNums s p a).heapTop :=
+  MemMap.heapTop_vnew_vnew s p V.BagVec.nums a b hp hc
+
+open FlatStore.MemPrim in
+/-- Emptying a vector field by hand: the block goes back and the field has none, where
+`setNums p #[]` would leave a block of one word, the length. -/
+example (s : V.Store) (p : V.BagPtr) (v : V.BagVec) : (s.vclear p v).vlen p v = 0 :=
+  MemMap.vlen_vclear_self s p v
+
+open FlatStore.MemPrim in
+example (s : V.Store) (p : V.BagPtr) (v : V.BagVec) : (s.vclear p v).heapTop = s.heapTop :=
+  MemMap.heapTop_vclear s p v
+
 /-! ## `own_tactic` finds the index's bound -/
 
 -- After a test.
@@ -204,5 +302,25 @@ def twoWrites (s : V.Store) (p : V.BagPtr) (h0 : 0 < V.bag.numsLength s p)
 /-- info: 'VecFixture.V.bag.new.eq_alloc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms V.bag.new.eq_alloc
+
+/-- info: 'FlatStore.MemPrim.MemMap.heapTop_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.heapTop_free
+
+/-- info: 'FlatStore.MemPrim.MemMap.vlen_free_self' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.vlen_free_self
+
+/-- info: 'FlatStore.MemPrim.MemMap.vget_free_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.vget_free_other
+
+/-- info: 'FlatStore.MemPrim.MemMap.heapTop_vnew_vnew' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.heapTop_vnew_vnew
+
+/-- info: 'FlatStore.MemPrim.MemMap.vlen_vclear_self' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms FlatStore.MemPrim.MemMap.vlen_vclear_self
 
 end VecFixture

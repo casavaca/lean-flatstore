@@ -8,9 +8,29 @@ and, beside it, a plain model: for each object an optional record holding its `A
 operation every object's data field and three vectors are read back and compared with the model, so
 a block that overlapped another, an old block that was reused, or a write that landed one word off
 fails at the operation that did it.
+
+## The model also predicts the top of the heap, so a leaked block fails
+
+A block that is never given back cannot be seen by reading the vectors — it is simply heap the
+store never uses again — so the model tracks it separately, as the exact address the top should
+hold:
+
+> `heapTop = 1 + Σ class c: 2 ^ c * (the most blocks of class c ever live at once)`
+
+That equality is what the size-class allocator means. A class's blocks are each either held by a
+vector field or on that class's free list, because a block never changes class and nothing merges;
+so the list is empty exactly when every block of the class is live, and that is exactly when
+`vmalloc` grows the heap by one more `2 ^ c`. So the number of class-`c` blocks the allocator ever
+made is the high-water mark of the live ones, which the model counts from its own arrays after
+every operation — no intermediate state of an operation passes it, because `vnew` frees before it
+allocates and `new` allocates one block at a time.
+
+A leak makes the store's top run ahead of the model's; `free` not giving a block back, or `vnew`
+asking for a block before it hands the old one over, both fail here at the first operation that
+does it.
 -/
 
-open FlatStore VecFixture
+open FlatStore FlatStore.MemPrim VecFixture
 
 structure BagM where
   tag : UInt32
@@ -21,6 +41,46 @@ structure Sys where
   st : V.Store
   bags : Array (V.BagPtr × Option BagM)
   others : Array (V.OtherPtr × Option (Array UInt64))
+  /-- Per size class, the most blocks of that class the model ever had live at once — which is how
+  many the allocator has ever made. `main` updates it after every step. -/
+  hw : Array Nat
+
+/-- `a`, with zeros appended until it has at least `n` entries. -/
+def padTo (a : Array Nat) (n : Nat) : Array Nat :=
+  if n ≤ a.size then a else a ++ Array.replicate (n - a.size) 0
+
+/-- One more block of class `c`. -/
+def bump (a : Array Nat) (c : Nat) : Array Nat :=
+  let a := padTo a (c + 1)
+  a.set! c (a[c]! + 1)
+
+/-- How many blocks of each class the model says are live. A live object's vector field always has
+a block, the empty array included: the block holds the length word. A dead one has none — which is
+the whole point. The element widths are the schema's: `UInt32` and `UInt64` one word, `Pt` two. -/
+def liveClasses (s : Sys) : Array Nat := Id.run do
+  let mut a : Array Nat := #[]
+  for (_, m?) in s.bags do
+    if let some m := m? then
+      a := bump a (szCls (1 + m.nums.size * 1))
+      a := bump a (szCls (1 + m.pts.size * 2))
+  for (_, m?) in s.others do
+    if let some ys := m? then
+      a := bump a (szCls (1 + ys.size * 1))
+  return a
+
+/-- The running high-water mark, class by class. -/
+def maxWith (hw a : Array Nat) : Array Nat := Id.run do
+  let mut hw := padTo hw a.size
+  for c in [0:a.size] do
+    if a[c]! > hw[c]! then hw := hw.set! c a[c]!
+  return hw
+
+/-- Where the top must be if every block the allocator ever made is accounted for. -/
+def predTop (hw : Array Nat) : Nat := Id.run do
+  let mut t := 1
+  for c in [0:hw.size] do
+    t := t + hw[c]! * 2 ^ c
+  return t
 
 /-- The next state of a 64-bit LCG. -/
 def next (r : Nat) : Nat := (r * 6364136223846793005 + 1442695040888963407) % 2 ^ 64
@@ -49,6 +109,8 @@ def check (s : Sys) : Option String := Id.run do
     match m? with
     | some ys => if V.other.ysToArray s.st p != ys then return some "ys"
     | none => if V.other.ysLength s.st p != 0 then return some "dead other"
+  if s.st.heapTop != predTop s.hw then
+    return some s!"heap top: store {s.st.heapTop}, model {predTop s.hw} (classes {s.hw})"
   return none
 
 /-- One random operation. -/
@@ -154,13 +216,15 @@ def step (s : Sys) (r : Nat) : Sys × Nat :=
 
 def main (args : List String) : IO UInt32 := do
   let steps := (args.head?.bind String.toNat?).getD 20000
-  let mut s : Sys := { st := V.Store.empty, bags := #[], others := #[] }
+  let mut s : Sys := { st := V.Store.empty, bags := #[], others := #[], hw := #[] }
   let mut r := 12345
   for i in [0:steps] do
     let (s', r') := step s r
-    s := s'; r := r'
+    s := { s' with hw := maxWith s'.hw (liveClasses s') }
+    r := r'
     if let some e := check s then
       IO.eprintln s!"vecdiff: mismatch at step {i}: {e}"
       return 1
-  IO.println s!"vecdiff: {steps} steps ok, {s.bags.size} bags, {s.others.size} others"
+  IO.println s!"vecdiff: {steps} steps ok, {s.bags.size} bags, {s.others.size} others, \
+heap top {s.st.heapTop} = the model's, blocks per class {s.hw}"
   return 0

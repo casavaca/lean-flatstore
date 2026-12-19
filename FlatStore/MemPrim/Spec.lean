@@ -3032,6 +3032,188 @@ theorem VecWf.vclear {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec 
       omega
     · exact hf.apart hm1 hm2 hcc
 
+/-! #### Every vector field of one object
+
+`vclearList` is `vclear` over a list of fields, `vclearAll` is that over `vecs k` — every vector
+field of a kind — and `freeObj` is what freeing an object does: the blocks back, then the slot.
+
+Each fact is the `vclear` fact iterated, by induction over the list, with the invariant carried
+along by `VecWf.vclear` where the step needs one. The list is not asked to be free of repeats: a
+field cleared twice has `vword` `0` the second time, and `vclear` of no block changes nothing.
+-/
+
+theorem vclearList_nil (st : Store K) {k : K} (p : Ptr k) : st.vclearList p [] = st := rfl
+
+theorem vclearList_cons (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (vs : List (Vec k)) :
+    st.vclearList p (v :: vs) = (st.vclear p v).vclearList p vs := rfl
+
+theorem vclearListI_eq (st : Store K) {k : K} (p : Ptr k) (vs : List (Vec k)) :
+    st.vclearListI p vs = st.vclearList p vs := by
+  cases vs <;> rfl
+
+theorem vclearAll_eq (st : Store K) {k : K} (p : Ptr k) :
+    st.vclearAll p = st.vclearList p (vecs k) := vclearListI_eq st p (vecs k)
+
+theorem freeObj_eq (st : Store K) {k : K} (p : Ptr k) :
+    st.freeObj p = (st.vclearList p (vecs k)).free p := by
+  show (st.vclearAll p).free p = _
+  rw [vclearAll_eq]
+
+/-- Clearing a vector field leaves every header alone: it writes one slot word, a vector's, and one
+heap word, the link. -/
+theorem hdr_vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (c : Fin numCls) :
+    ((st.vclear p v).tab c).hdr = (st.tab c).hdr := by
+  rw [tab_vclear]; exact hdr_setVword st p v 0 c
+
+theorem hdr_vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) (st : Store K) (c : Fin numCls),
+      ((st.vclearList p vs).tab c).hdr = ((st.tab c)).hdr
+  | [], _, _ => rfl
+  | v :: vs, st, c => (hdr_vclearList p vs _ c).trans (hdr_vclear st p v c)
+
+theorem alive_vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) (st : Store K) {k' : K} (q : Ptr k'),
+      (st.vclearList p vs).alive q = st.alive q
+  | [], _, _, _ => rfl
+  | v :: vs, st, _, q => (alive_vclearList p vs _ q).trans (alive_vclear st p v q)
+
+theorem get_vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) (st : Store K) {k' : K} (q : Ptr k') (g : Field k'),
+      (st.vclearList p vs).get q g = st.get q g
+  | [], _, _, _, _ => rfl
+  | v :: vs, st, _, q, g => (get_vclearList p vs _ q g).trans (get_vclear st p v q g)
+
+theorem freed_vclearList {k k' : K} (p : Ptr k) (q : Ptr k') (vs : List (Vec k)) {st : Store K}
+    (h : Freed st q) : Freed (st.vclearList p vs) q := by
+  unfold Freed at h ⊢
+  rw [hdr_vclearList]
+  exact h
+
+theorem heapTop_vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) (st : Store K), (st.vclearList p vs).heapTop = st.heapTop
+  | [], _ => rfl
+  | v :: vs, st => (heapTop_vclearList p vs _).trans (heapTop_vclear st p v)
+
+theorem vword_vclearList_other {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) (st : Store K) {k' : K} (q : Ptr k') (w : Vec k'),
+      (∀ v ∈ vs, (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) →
+      (st.vclearList p vs).vword q w = st.vword q w
+  | [], _, _, _, _, _ => rfl
+  | v :: vs, st, _, q, w, hne =>
+      (vword_vclearList_other p vs _ q w
+        (fun u hu => hne u (List.mem_cons_of_mem _ hu))).trans
+        (vword_vclear_other st p v q w (hne v List.mem_cons_self))
+
+/-- `vclear` of a field with no block changes nothing at all. -/
+theorem vclear_of_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (h : st.vword p v = 0) :
+    st.vclear p v = st.setVword p v 0 := by
+  rw [vclear_eq, h, vfree_zero]
+
+/-- Every heap word but the first of each block `p` holds reads as it did: `vclear` writes one heap
+word per block it gives back, the link, at the block's own address. -/
+theorem heapRead_vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) (st : Store K) {j : Nat},
+      (∀ v ∈ vs, st.vword p v ≠ 0 → j ≠ st.vword p v) →
+      (st.vclearList p vs).heapRead j = st.heapRead j
+  | [], _, _, _ => rfl
+  | v :: vs, st, j, hj => by
+    have hstep : (st.vclear p v).heapRead j = st.heapRead j := by
+      by_cases h0 : st.vword p v = 0
+      · rw [vclear_of_zero st p v h0]
+        simp only [Store.heapRead, heapTab_setVword_zero]
+      · exact heapRead_vclear st p v (hj v List.mem_cons_self h0)
+    rw [vclearList_cons, heapRead_vclearList p vs (st.vclear p v) (fun u hu h0 => ?_), hstep]
+    by_cases hk : vindex u = vindex v
+    · exact absurd ((key_eq_vword
+        (show (kindIdx k, p.raw, vindex u) = (kindIdx k, p.raw, vindex v) by rw [hk])
+        (st.vclear p v)).trans (vword_vclear_self st p v)) h0
+    · rw [vword_vclear_other st p v p u (fun e => hk (congrArg (fun t => t.2.2) e))] at h0 ⊢
+      exact hj u (List.mem_cons_of_mem _ hu) h0
+
+theorem vclearList_singleton (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
+    st.vclearList p [v] = st.vclear p v := rfl
+
+/-- A word inside another field's block reads as it did after a `vclear`: the invariant keeps the
+block the link was written into apart from this one. -/
+theorem heapRead_vclear_of_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    {k' : K} (q : Ptr k') (w : Vec k')
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v))
+    (hq : st.vword q w ≠ 0) {j : Nat} (hj1 : st.vword q w ≤ j) (hj2 : j < st.vend q w) :
+    (st.vclear p v).heapRead j = st.heapRead j := by
+  refine heapRead_vclear st p v ?_
+  by_cases hpv : st.vword p v = 0
+  · rw [hpv]; have := Nat.pos_of_ne_zero hq; omega
+  · have hdj := h.disj p q v w (fun e => hne e.symm) hpv hq
+    have := vword_lt_vend st p v
+    omega
+
+theorem heapRead_vclearList_of_other {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) {st : Store K}, VecWf st → ∀ {k' : K} (q : Ptr k') (w : Vec k'),
+      (∀ v ∈ vs, (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) →
+      st.vword q w ≠ 0 → ∀ {j : Nat}, st.vword q w ≤ j → j < st.vend q w →
+      (st.vclearList p vs).heapRead j = st.heapRead j
+  | [], _, _, _, _, _, _, _, _, _, _ => rfl
+  | v :: vs, st, h, _, q, w, hne, hq, j, hj1, hj2 => by
+    have hkv := hne v List.mem_cons_self
+    have hw : (st.vclear p v).vword q w = st.vword q w := vword_vclear_other st p v q w hkv
+    have hl : (st.vclear p v).vlen q w = st.vlen q w := vlen_vclear_other h p v q w hkv
+    have hend : (st.vclear p v).vend q w = st.vend q w := by
+      simp only [Store.vend, Store.vsize, hw, hl]
+    rw [vclearList_cons,
+      heapRead_vclearList_of_other p vs (h.vclear p v) q w
+        (fun u hu => hne u (List.mem_cons_of_mem _ hu)) (by rw [hw]; exact hq)
+        (by rw [hw]; exact hj1) (by rw [hend]; exact hj2)]
+    exact heapRead_vclear_of_other h p v q w hkv hq hj1 hj2
+
+theorem vlen_vclearList_other {k : K} (p : Ptr k) (vs : List (Vec k)) {st : Store K} (h : VecWf st)
+    {k' : K} (q : Ptr k') (w : Vec k')
+    (hne : ∀ v ∈ vs, (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vclearList p vs).vlen q w = st.vlen q w := by
+  simp only [Store.vlen, vword_vclearList_other p vs st q w hne]
+  by_cases h0 : st.vword q w = 0
+  · simp [h0]
+  rw [ite_eq_right h0, ite_eq_right h0]
+  exact heapRead_vclearList_of_other p vs h q w hne h0 (Nat.le_refl _) (vword_lt_vend st q w)
+
+theorem vget_vclearList_other {k : K} (p : Ptr k) (vs : List (Vec k)) {st : Store K} (h : VecWf st)
+    {k' : K} (q : Ptr k') (w : Vec k') (i : Nat) (hi : i < st.vlen q w)
+    (hne : ∀ v ∈ vs, (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vclearList p vs).vget q w i = st.vget q w i := by
+  unfold Store.vget
+  rw [vword_vclearList_other p vs st q w hne]
+  congr 1
+  funext t
+  have hqw := vlen_pos_of_lt hi
+  have hel := elem_in_block (st := st) (p := q) (v := w) hi
+  have := t.isLt
+  exact heapRead_vclearList_of_other p vs h q w hne hqw (by omega) (by omega)
+
+theorem vget_vclear_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    {k' : K} (q : Ptr k') (w : Vec k') (i : Nat) (hi : i < st.vlen q w)
+    (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
+    (st.vclear p v).vget q w i = st.vget q w i := by
+  rw [← vclearList_singleton st p v]
+  exact vget_vclearList_other p [v] h q w i hi (fun u hu => by
+    rw [List.mem_singleton.mp hu]; exact hne)
+
+/-- Clearing every vector field of one object keeps the invariant: one `VecWf.vclear` per field. -/
+theorem VecWf.vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) {st : Store K}, VecWf st → VecWf (st.vclearList p vs)
+  | [], _, h => h
+  | v :: vs, _, h => VecWf.vclearList p vs (h.vclear p v)
+
+theorem VecWf.vclearAll {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) :
+    VecWf (st.vclearAll p) := by
+  rw [vclearAll_eq]; exact VecWf.vclearList p (vecs k) h
+
+/-- Two vector fields of two different objects never have one key. -/
+theorem vkey_ne_of_ptr_ne {k k' : K} {p : Ptr k} {q : Ptr k'} (w : Vec k')
+    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) (v : Vec k) :
+    (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v) := by
+  intro e
+  simp only [Prod.mk.injEq] at e
+  exact hne.elim (· e.1) (· e.2.1)
+
 /-- The block `vnew` gives the field: `vclear` first, and then a block of the size-class
 allocator, which may be the one `vclear` just gave back. -/
 def vnewBlock (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v)) :
@@ -3120,6 +3302,14 @@ theorem vlen_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Ve
   simp only [Store.vlen, vword_vnew_self st p v arr hp, ite_eq_right hd.ne_zero]
   exact hr
 
+/-- A vector that has just been replaced has a block, whatever its length: the block holds the
+length word even when there is no element. -/
+theorem vword_vnew_ne_zero {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) (hp : st.alive p) : (st.vnew p v arr).vword p v ≠ 0 := by
+  obtain ⟨_, hd⟩ := vnew_handout h p v arr
+  rw [vword_vnew_self st p v arr hp]
+  exact hd.ne_zero
+
 /-- The new block's room: the class of the words it holds, which is what `vend` computes. -/
 theorem vend_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) (hp : st.alive p) :
@@ -3127,6 +3317,24 @@ theorem vend_vnew_self {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Ve
       (vnewBlock st p v arr).1 + 2 ^ szCls (blockWords (vcodec v) arr).size := by
   simp only [Store.vend, Store.vsize, vlen_vnew_self h p v arr hp,
     vword_vnew_self st p v arr hp, size_blockWords]
+
+/-- A vector replaced by one of its own size class lands in the block it just gave back, so the
+heap does not grow. This is what `vnew`'s order buys: `vclear` puts the old block at the front of
+its class's list, and the `vmalloc` that follows asks that same list for a block.
+
+`hc` is "the same size class"; `h0` is "the field had a block", which a field of a live object has
+after any `new` or `setXs`, empty array included — an empty vector is a block of one word. -/
+theorem heapTop_vnew_of_class_eq {st : Store K} {k : K} (p : Ptr k) (v : Vec k)
+    (arr : Array (VecTy v)) (hp : st.alive p) (h0 : st.vword p v ≠ 0)
+    (hc : szCls (blockWords (vcodec v) arr).size = szCls (st.vsize p v)) :
+    (st.vnew p v arr).heapTop = st.heapTop := by
+  -- The class's list is not empty after `vclear`: its head *is* the block just given back.
+  have hhd : (st.vclear p v).heapHead (szCls (blockWords (vcodec v) arr).size) ≠ 0 := by
+    rw [vclear_eq, (vfree_eq (st.setVword p v 0) (st.vsize p v) h0).2.1, ite_eq_left hc]
+    exact h0
+  rw [heapTop_vnew st p v arr hp]
+  show ((st.vclear p v).vmallocWrite (blockWords (vcodec v) arr)).2.heapTop = st.heapTop
+  rw [vmallocWrite_eq, (vmallocFn_reuse _ _ _ hhd).2.1, heapTop_vclear]
 
 theorem VecWf.vnew {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
     (arr : Array (VecTy v)) : VecWf (st.vnew p v arr) := by
@@ -3229,6 +3437,20 @@ theorem wf_vnew {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
 theorem wf_vset {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (i : Nat)
     (x : VecTy v) : Wf (st.vset p v i x) :=
   ⟨fun c => by rw [tab_vset]; exact h.tabs c⟩
+
+theorem wf_vclearList {k : K} (p : Ptr k) :
+    ∀ (vs : List (Vec k)) {st : Store K}, Wf st → Wf (st.vclearList p vs)
+  | [], _, h => h
+  | v :: vs, _, h => wf_vclearList p vs (wf_vclear h p v)
+
+theorem wf_vclearAll {st : Store K} (h : Wf st) {k : K} (p : Ptr k) : Wf (st.vclearAll p) := by
+  rw [vclearAll_eq]; exact wf_vclearList p (vecs k) h
+
+theorem wf_freeObj {st : Store K} (h : Wf st) {k : K} (p : Ptr k) : Wf (st.freeObj p) :=
+  wf_free (wf_vclearAll h p) p
+
+theorem VecWf.freeObj {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) :
+    VecWf (st.freeObj p) := (h.vclearAll p).free p
 
 /-! ### `alloc` of the slot map: the same laws as `Store.alloc` has -/
 
@@ -3509,6 +3731,82 @@ theorem vget_free_other (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k')
     (st.free p).vget q w j = st.vget q w j := by
   simp only [Store.vget, vword_free_other st p q w hne, Store.heapRead, heapTab_free]
 
+/-! #### Freeing an object frees its blocks
+
+`freeObj` is `vclearAll` and then `free`, so each of its facts is the matching fact of `free`,
+applied to the store the clearing left, joined to the matching `vclearList` fact. Nothing a reader
+of the slot map can see changes in the clearing — it writes vector words and heap words only — so
+`alive`, `get` and `Freed` read exactly as they do after a bare `free`. What is new is the heap: one
+word per block given back, the link, at the block's own address.
+-/
+
+/-- After `freeObj` the pointer is dead and every other object is as it was: `free_dead`, through
+the clearing. -/
+theorem freeObj_dead {st : Store K} {k : K} (p : Ptr k) :
+    (st.freeObj p).alive p = false ∧
+    ∀ {k' : K} (q : Ptr k'), (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) →
+      (st.freeObj p).alive q = st.alive q ∧
+        ∀ g : Field k', (st.freeObj p).get q g = st.get q g := by
+  rw [freeObj_eq]
+  refine ⟨(free_dead p).1, fun q hq => ⟨?_, fun g => ?_⟩⟩
+  · exact ((free_dead p).2 q hq).1.trans (alive_vclearList p (vecs k) st q)
+  · exact (((free_dead p).2 q hq).2 g).trans (get_vclearList p (vecs k) st q g)
+
+theorem freed_freeObj_self {st : Store K} {k : K} (p : Ptr k) (h : st.alive p) :
+    Freed (st.freeObj p) p := by
+  rw [freeObj_eq]
+  exact freed_free_self p (by rw [alive_vclearList]; exact h)
+
+theorem freed_freeObj {st : Store K} {k k' : K} (p : Ptr k) (q : Ptr k') (h : Freed st p) :
+    Freed (st.freeObj q) p := by
+  rw [freeObj_eq]
+  exact freed_free p q (freed_vclearList q p (vecs k') h)
+
+/-- Freeing an object does not move the top: the blocks go on their classes' free lists, where a
+later `vmalloc` of that class finds them. -/
+theorem heapTop_freeObj (st : Store K) {k : K} (p : Ptr k) :
+    (st.freeObj p).heapTop = st.heapTop := by
+  rw [freeObj_eq]
+  have h1 : ((st.vclearList p (vecs k)).free p).heapTab = (st.vclearList p (vecs k)).heapTab :=
+    heapTab_free _ p
+  simp only [Store.heapTop, h1]
+  exact heapTop_vclearList p (vecs k) st
+
+/-- Every heap word but the first of each block the object held reads as it did. -/
+theorem heapRead_freeObj {st : Store K} {k : K} (p : Ptr k) {j : Nat}
+    (hj : ∀ v : Vec k, st.vword p v ≠ 0 → j ≠ st.vword p v) :
+    (st.freeObj p).heapRead j = st.heapRead j := by
+  rw [freeObj_eq]
+  have h1 : ((st.vclearList p (vecs k)).free p).heapTab = (st.vclearList p (vecs k)).heapTab :=
+    heapTab_free _ p
+  simp only [Store.heapRead, h1]
+  exact heapRead_vclearList p (vecs k) st (fun v _ => hj v)
+
+/-- A freed object's vectors are empty: its slot is dead, so every vector word reads `0`. The
+blocks those words held are on their free lists, which `heapTop_freeObj` is the trace of. -/
+theorem vlen_freeObj_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
+    (st.freeObj p).vlen p v = 0 := by
+  rw [freeObj_eq]; exact vlen_free_self _ p v
+
+theorem vword_freeObj_other (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k') (w : Vec k')
+    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) :
+    (st.freeObj p).vword q w = st.vword q w := by
+  rw [freeObj_eq, vword_free_other _ p q w hne]
+  exact vword_vclearList_other p (vecs k) st q w (fun v _ => vkey_ne_of_ptr_ne w hne v)
+
+theorem vlen_freeObj_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) {k' : K} (q : Ptr k')
+    (w : Vec k') (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) :
+    (st.freeObj p).vlen q w = st.vlen q w := by
+  rw [freeObj_eq, vlen_free_other _ p q w hne]
+  exact vlen_vclearList_other p (vecs k) h q w (fun v _ => vkey_ne_of_ptr_ne w hne v)
+
+theorem vget_freeObj_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) {k' : K} (q : Ptr k')
+    (w : Vec k') (i : Nat) (hi : i < st.vlen q w)
+    (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) :
+    (st.freeObj p).vget q w i = st.vget q w i := by
+  rw [freeObj_eq, vget_free_other _ p q w i hne]
+  exact vget_vclearList_other p (vecs k) h q w i hi (fun v _ => vkey_ne_of_ptr_ne w hne v)
+
 /-! #### What a new vector reads
 
 `vlen_vnew_self` and `vend_vnew_self` are above, with the invariant's proof. What is left is that
@@ -3784,10 +4082,17 @@ theorem allocBatchW_eq_allocSeq (u : MemMap K) (k : K) (wr : Nat → Mem → Nat
   rw [← allocBatchW_eq u.store k _ m out] at hs
   refine Prod.ext (congrArg Prod.fst hs).symm (eq_of_store_eq (congrArg Prod.snd hs).symm)
 
-/-- Free the object `p`. Freeing a dead pointer changes nothing. -/
+/-- Free the object `p`, the block of each of its vector fields first. Freeing a dead pointer
+changes nothing.
+
+A block is reached only through the one slot word that holds it — no operation hands that address
+to a caller and none copies it into another slot — so a vector field is its block's sole owner and
+freeing the object frees the blocks. They go on their classes' free lists, so the next vector of
+one of those classes lands in one of them and the top does not move
+(`heapTop_free`, `heapTop_vnew_vnew`). -/
 @[inline] def free (u : MemMap K) {k : K} (p : Ptr k) : MemMap K :=
   match u with
-  | ⟨st, h, hv⟩ => ⟨st.free p, wf_free h p, hv.free p⟩
+  | ⟨st, h, hv⟩ => ⟨st.freeObj p, wf_freeObj h p, hv.freeObj p⟩
 
 /-- `p` has been freed from `u`: its slot has moved past `p`'s generation, or is dead at it. -/
 def Freed (u : MemMap K) {k : K} (p : Ptr k) : Prop := MemPrim.Freed u.store p
@@ -3899,11 +4204,11 @@ theorem free_dead (u : MemMap K) {k : K} (p : Ptr k) :
     (u.free p).alive p = false ∧
     ∀ {k' : K} (q : Ptr k'), (kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) →
       (u.free p).alive q = u.alive q ∧ ∀ g : Field k', (u.free p).get q g = u.get q g :=
-  MemPrim.free_dead p
+  MemPrim.freeObj_dead p
 
 theorem freed_free_self (u : MemMap K) {k : K} (p : Ptr k) (h : u.alive p) :
     (u.free p).Freed p :=
-  MemPrim.freed_free_self p h
+  MemPrim.freed_freeObj_self p h
 
 theorem not_alive_of_freed (u : MemMap K) {k : K} (p : Ptr k) (h : u.Freed p) :
     u.alive p = false :=
@@ -3915,7 +4220,7 @@ theorem freed_set (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Field 
 
 theorem freed_free (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (h : u.Freed p) :
     (u.free q).Freed p :=
-  MemPrim.freed_free p q h
+  MemPrim.freed_freeObj p q h
 
 theorem freed_alloc (u : MemMap K) {k : K} (p : Ptr k) (k' : K) (init : (f : Field k') → Ty f)
     (h : u.Freed p) : (u.alloc k' init).store.Freed p :=
@@ -4063,12 +4368,20 @@ theorem heapRead_allocW (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : W
     (a : Nat) : (u.allocW k wr h).store.heapRead a = u.heapRead a := by
   cases u; exact congrArg (fun t => t.fld.read a) (heapTab_allocW _ k (zeroW k wr))
 
+/-- Freeing an object does not move the top: the blocks of its vector fields go on their classes'
+free lists, not past the top. -/
 theorem heapTop_free (u : MemMap K) {k : K} (p : Ptr k) : (u.free p).heapTop = u.heapTop := by
-  cases u; exact congrArg Table.next (heapTab_free _ p)
+  cases u; exact MemPrim.heapTop_freeObj _ p
 
-theorem heapRead_free (u : MemMap K) {k : K} (p : Ptr k) (a : Nat) :
+/-- A free leaves every heap word alone but the first of each block the object held, which becomes
+the free list's link. For a kind with no vector field — `Vec k` is then empty — the condition is
+vacuous and this is the unconditional law it was.
+
+A word of another object's block is covered without the condition: see `vget_free_other`. -/
+theorem heapRead_free (u : MemMap K) {k : K} (p : Ptr k) (a : Nat)
+    (h : ∀ v : Vec k, u.store.vword p v ≠ 0 → a ≠ u.store.vword p v) :
     (u.free p).heapRead a = u.heapRead a := by
-  cases u; exact congrArg (fun t => t.fld.read a) (heapTab_free _ p)
+  cases u; exact MemPrim.heapRead_freeObj p h
 
 
 /-! ### Vector fields
@@ -4122,6 +4435,15 @@ place. A dead object changes nothing. -/
   match u with
   | ⟨st, h, hv⟩ => ⟨st.vnew p v arr, wf_vnew h p v arr, hv.vnew p v arr⟩
 
+/-- The vector field of a live object becomes empty and its block, if it had one, goes back to the
+heap. A dead object changes nothing.
+
+This is not `vnew p v #[]`: an empty vector made by `vnew` still has a block, of one word, the
+length. `vclear` leaves the field with no block at all. -/
+@[inline] def vclear (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) : MemMap K :=
+  match u with
+  | ⟨st, h, hv⟩ => ⟨st.vclear p v, wf_vclear h p v, hv.vclear p v⟩
+
 /-- The whole vector field as an array. -/
 def vtoArray (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) : Array (VecTy v) :=
   u.store.vtoArray p v
@@ -4170,6 +4492,57 @@ theorem vget_vnew_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (arr : Arr
 theorem vtoArray_vnew_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
     (hp : u.alive p) : (u.vnew p v arr).vtoArray p v = arr := by
   cases u; exact MemPrim.vtoArray_vnew_self ‹_› p v arr hp
+
+/-! #### Emptying a vector field, and replacing one in its own block -/
+
+theorem vlen_vclear_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) :
+    (u.vclear p v).vlen p v = 0 := by
+  cases u
+  show (Store.vclear _ p v).vlen p v = 0
+  simp [Store.vlen, MemPrim.vword_vclear_self]
+
+theorem vlen_vclear_other (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (hne : vkey q w ≠ vkey p v) : (u.vclear p v).vlen q w = u.vlen q w := by
+  cases u; exact MemPrim.vlen_vclear_other ‹_› p v q w hne
+
+theorem vget_vclear_other (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
+    (w : Vec k') (i : Nat) (hi : i < u.vlen q w) (hne : vkey q w ≠ vkey p v) :
+    (u.vclear p v).vget q w i (by rw [vlen_vclear_other u p v q w hne]; exact hi) =
+      u.vget q w i hi := by
+  cases u; exact MemPrim.vget_vclear_other ‹_› p v q w i hi hne
+
+theorem alive_vclear (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') :
+    (u.vclear p v).alive q = u.alive q := by
+  cases u; exact MemPrim.alive_vclear _ p v q
+
+theorem get_vclear (u : MemMap K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k') (g : Field k') :
+    (u.vclear p v).get q g = u.get q g := by
+  cases u; exact MemPrim.get_vclear _ p v q g
+
+/-- Emptying a vector field does not move the top: the block goes on its class's list. -/
+theorem heapTop_vclear (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) :
+    (u.vclear p v).heapTop = u.heapTop := by
+  cases u; exact MemPrim.heapTop_vclear _ p v
+
+/-- **A vector replaced by one of its own size class keeps its place.** `vnew` gives the old block
+back to its class's free list before it asks for a new one, and that list hands the same block out
+again, so the heap does not grow however many times a vector is replaced.
+
+The first `vnew` is what gives the field a block to reuse; a field of a live object has one after
+any `vnew` or any generated `new`/`setXs`, the empty array included. -/
+theorem heapTop_vnew_vnew (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k)
+    (arr brr : Array (VecTy v)) (hp : u.alive p)
+    (hc : szCls (1 + brr.size * (vcodec v).words) = szCls (1 + arr.size * (vcodec v).words)) :
+    ((u.vnew p v arr).vnew p v brr).heapTop = (u.vnew p v arr).heapTop := by
+  obtain ⟨st, hw, hv⟩ := u
+  have hp' : st.alive p := hp
+  have h1 : (st.vnew p v arr).alive p := by rw [MemPrim.alive_vnew]; exact hp'
+  have hs : (st.vnew p v arr).vsize p v = 1 + arr.size * (vcodec v).words := by
+    simp only [Store.vsize, MemPrim.vlen_vnew_self hv p v arr hp']
+  show ((st.vnew p v arr).vnew p v brr).heapTop = (st.vnew p v arr).heapTop
+  exact MemPrim.heapTop_vnew_of_class_eq p v brr h1
+    (MemPrim.vword_vnew_ne_zero hv p v arr hp')
+    (by rw [size_blockWords, hs]; exact hc)
 
 /-- Replacing a dead object's vector changes nothing. -/
 theorem vnew_dead (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) (arr : Array (VecTy v))
@@ -4236,14 +4609,22 @@ theorem vget_alloc_other (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) 
       u.vget q w j hj := by
   cases u; exact MemPrim.vget_allocZ_other ‹_› k init q w j hne
 
-/-- Freeing an object empties its vector fields and leaves every other object's alone. -/
+/-- Freeing an object empties its vector fields — their blocks are back on the heap's free lists —
+and leaves every other object's alone. -/
 theorem vlen_free_self (u : MemMap K) {k : K} (p : Ptr k) (v : Vec k) :
     (u.free p).vlen p v = 0 := by
-  cases u; exact MemPrim.vlen_free_self _ p v
+  cases u; exact MemPrim.vlen_freeObj_self _ p v
 
 theorem vlen_free_other (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (w : Vec k')
     (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) : (u.free p).vlen q w = u.vlen q w := by
-  cases u; exact MemPrim.vlen_free_other _ p q w hne
+  cases u; exact MemPrim.vlen_freeObj_other ‹_› p q w hne
+
+/-- Another object's elements read as they did: the links a free writes land in the freed object's
+own blocks, which the invariant keeps apart from this one. -/
+theorem vget_free_other (u : MemMap K) {k k' : K} (p : Ptr k) (q : Ptr k') (w : Vec k') (i : Nat)
+    (hi : i < u.vlen q w) (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) :
+    (u.free p).vget q w i (by rw [vlen_free_other u p q w hne]; exact hi) = u.vget q w i hi := by
+  cases u; exact MemPrim.vget_freeObj_other ‹_› p q w i hi hne
 
 /-- The blocks of two vector fields do not overlap, and lie in `[1, top)`: the invariant, as a
 statement about a map. -/
