@@ -4,7 +4,7 @@ import Test.Macro
 /-!
 # A batch stores each function's value at its own index in its own field: `newBatch.eq_allocSeq`
 
-`MemMap.allocBatchW` takes a size class's table out of the store once and claims `m` slots on it,
+`MemMap.allocBatchW` takes a size class's memories out of the store once and claims `m` slots on them,
 writing the `i`-th object's fields with `wr i`. `MemMap.allocSeq` says what that is meant to be:
 `m` calls of `alloc`, the `i`-th with the fields `init i`. `allocBatchW_eq_allocSeq` equates the
 two whenever each `wr i` writes the fields `init i`.

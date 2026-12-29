@@ -204,6 +204,24 @@ theorem getWordAt_eq (b : ByteArray) (a : USize) :
     simp
   · rfl
 
+/-- What `b` holds at the machine-word address `a`, cut off at `2 ^ 64 - 1`: inside a memory of
+words the word as it is. A result below `2 ^ 64 - 1` is therefore the value itself, which is what a
+caller that wants to work on words and fall back on `Nat`s otherwise tests. -/
+@[inline] def getSatAt (b : @& ByteArray) (a : USize) : UInt64 :=
+  if h : a < b.usize >>> 3 ∧ b.usize &&& 7 = 0 then b.ugetUInt64LE (a <<< 3) (of_fits h).2.2
+  else (min (cell b a.toNat) (2 ^ 64 - 1)).toUInt64
+
+theorem toNat_getSatAt (b : ByteArray) (a : USize) :
+    (getSatAt b a).toNat = min (cell b a.toNat) (2 ^ 64 - 1) := by
+  unfold getSatAt
+  split
+  · rename_i h
+    rw [uget_eq_word b (of_fits h).2.1, cell_words (of_fits h).1]
+    have := (word b a.toNat).toNat_lt
+    omega
+  · rw [Nat.toUInt64_eq, UInt64.toNat_ofNat']
+    exact Nat.mod_eq_of_lt (by omega)
+
 /-- Whether address `a` holds the word `w`. Inside a memory of words this is one compare of two
 machine words, with no `Nat` made of either. -/
 @[inline] def eqWordAt (b : @& ByteArray) (a : USize) (w : UInt64) : Bool :=
@@ -326,7 +344,7 @@ Everything above that reads or writes is used through its `cell` law and not by 
 or a `decide` about a store would otherwise evaluate the byte array operations of every write the
 store was built with, which is what `own_tactic` runs into when one of its steps does not apply. -/
 
-attribute [irreducible] get getAt getWordAt eqWordAt set putAt putWordAt setWordN
+attribute [irreducible] get getAt getWordAt getSatAt eqWordAt set putAt putWordAt setWordN
 
 end Bytes
 
@@ -391,6 +409,11 @@ computed above this one stays in a register: `readAt_eq` is the bridge, and no l
   Quotient.lift (fun b => Bytes.getWordAt b a) (fun _ _ h => by
     rw [Bytes.getWordAt_eq, Bytes.getWordAt_eq, Bytes.cell_of_equiv h a.toNat]) m
 
+/-- The value at the machine-word address `a`, cut off at `2 ^ 64 - 1`: see `Bytes.getSatAt`. -/
+@[inline] def readSat (m : @& Mem) (a : USize) : UInt64 :=
+  Quotient.lift (fun b => Bytes.getSatAt b a) (fun _ _ h => UInt64.toNat_inj.mp (by
+    rw [Bytes.toNat_getSatAt, Bytes.toNat_getSatAt, Bytes.cell_of_equiv h a.toNat])) m
+
 /-- Whether the machine-word address `a` holds the word `w`, compared as words. -/
 @[inline] def eqAtU64 (m : @& Mem) (a : USize) (w : UInt64) : Bool :=
   Quotient.lift (fun b => Bytes.eqWordAt b a w) (fun _ _ h => by
@@ -449,6 +472,13 @@ theorem writeU64_eq (m : Mem) (i : Nat) (w : UInt64) : m.writeU64 i w = m.write 
   | _ b =>
     show Bytes.getAt b a = Bytes.get b a.toNat
     rw [Bytes.getAt_eq, Bytes.get_eq]
+
+/-- A cut-off read that is below the cut is the value. -/
+theorem toNat_readSat (m : Mem) (a : USize) : (m.readSat a).toNat = min (m.read a.toNat) (2 ^ 64 - 1) := by
+  induction m using Mem.ind with
+  | _ b =>
+    show (Bytes.getSatAt b a).toNat = min (Bytes.get b a.toNat) (2 ^ 64 - 1)
+    rw [Bytes.toNat_getSatAt, Bytes.get_eq]
 
 /-- Comparing words is comparing the `Nat`s, whatever the memory holds: a value too large for a
 word is not equal to one. -/

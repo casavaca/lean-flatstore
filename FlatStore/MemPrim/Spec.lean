@@ -174,54 +174,201 @@ theorem slot_eq_of_in_slot {ka kb : K} (hc : cls ka = cls kb) {x : Ptr ka} {p : 
   (slot_eq_of_window hc hj (b := 0) (n := slotWidth kb) (by omega)
     (by simpa [off] using h1) (by simpa [off, slotEnd] using h2)).1
 
-/-! ## The tables of a store -/
+/-! ## The memories of a store
+
+`Store.tab` and `Store.heapTab` are views of the memories. This section says what each way of
+writing the memories does to them. -/
 
 /-- `swapAt` reads the element and writes the new one. -/
 theorem swapAt_eq {α : Type _} {n : Nat} (xs : Vector α n) (i : Nat) (x : α) (h : i < n) :
     xs.swapAt i x h = (xs[i], xs.set i x h) := rfl
 
-/-- Taking the table out and putting the changed one back is a single `set`: the first write is
-the one `clearTab` does, and the second overwrites it. -/
-theorem modifyTab_eq (st : Store K) (c : Fin numCls) (g : Table → Table) :
-    st.modifyTab c g = ⟨st.tabs.set c.val (g st.tabs[c.val]) (ixLt c)⟩ := by
-  cases st with
-  | mk tabs => simp [Store.modifyTab, clearTab_eq, Vector.set_set]
+/-- Two stores with the same memory for every class and for the heap are one. -/
+theorem Store.ext_mem {st st' : Store K} (h : ∀ c, st'.hmem c = st.hmem c)
+    (f : ∀ c, st'.fmem c = st.fmem c) (hh : st'.heapHdr = st.heapHdr)
+    (hm : st'.heapMem = st.heapMem) : st' = st := by
+  refine Store.mems_inj (Vector.ext fun i hi => ?_)
+  by_cases hc : i < 2 * numCls
+  · have hd : i / 2 < numCls := by omega
+    rcases Nat.mod_two_eq_zero_or_one i with e | e
+    · have := h ⟨i / 2, hd⟩
+      unfold Store.hmem at this
+      simpa only [show 2 * (i / 2) = i by omega] using this
+    · have := f ⟨i / 2, hd⟩
+      unfold Store.fmem at this
+      simpa only [show 2 * (i / 2) + 1 = i by omega] using this
+  · rcases (show i = 2 * numCls ∨ i = 2 * numCls + 1 by omega) with e | e
+    · subst e; exact hh
+    · subst e; exact hm
 
-theorem tab_modifyTab_self (st : Store K) (c : Fin numCls) (g : Table → Table) :
-    (st.modifyTab c g).tab c = g (st.tab c) := by
-  rw [modifyTab_eq]
-  exact Vector.getElem_set_self (ixLt c)
+theorem Store.tab_of_mem {st st' : Store K} {c : Fin numCls} (h : st'.hmem c = st.hmem c)
+    (f : st'.fmem c = st.fmem c) : st'.tab c = st.tab c := by
+  simp only [Store.tab, h, f]
 
-theorem tab_modifyTab_other (st : Store K) (c c' : Fin numCls) (hne : c ≠ c') (g : Table → Table) :
-    (st.modifyTab c g).tab c' = st.tab c' := by
-  rw [modifyTab_eq]
-  exact Vector.getElem_set_ne (ixLt c) (ixLt c') (fun e => hne (Fin.ext e))
+theorem Store.heapTab_of_mem {st st' : Store K} (h : st'.heapHdr = st.heapHdr)
+    (f : st'.heapMem = st.heapMem) : st'.heapTab = st.heapTab := by
+  simp only [Store.heapTab, h, f]
 
-/-- Two writes to one class's table are one write: the vector is `set` twice at one index. -/
-theorem modifyTab_modifyTab_self (st : Store K) (c : Fin numCls) (g g' : Table → Table) :
-    (st.modifyTab c g).modifyTab c g' = st.modifyTab c (fun t => g' (g t)) := by
-  rw [modifyTab_eq, modifyTab_eq, modifyTab_eq]
-  show (⟨_⟩ : Store K) = ⟨_⟩
-  congr 1
-  rw [show (⟨st.tabs.set c.val (g st.tabs[c.val]) (ixLt c)⟩ : Store K).tabs
-        = st.tabs.set c.val (g st.tabs[c.val]) (ixLt c) from rfl,
-    Vector.getElem_set_self (ixLt c), Vector.set_set]
+/-! ### A write to a field memory -/
 
-/-- Writes to two classes' tables commute. -/
-theorem modifyTab_modifyTab_comm (st : Store K) (c c' : Fin numCls) (hne : c ≠ c')
-    (g g' : Table → Table) :
-    (st.modifyTab c g).modifyTab c' g' = (st.modifyTab c' g').modifyTab c g := by
-  rw [modifyTab_eq, modifyTab_eq, modifyTab_eq, modifyTab_eq]
-  show (⟨_⟩ : Store K) = ⟨_⟩
-  congr 1
-  have h1 : (⟨st.tabs.set c.val (g st.tabs[c.val]) (ixLt c)⟩ : Store K).tabs
-      = st.tabs.set c.val (g st.tabs[c.val]) (ixLt c) := rfl
-  have h2 : (⟨st.tabs.set c'.val (g' st.tabs[c'.val]) (ixLt c')⟩ : Store K).tabs
-      = st.tabs.set c'.val (g' st.tabs[c'.val]) (ixLt c') := rfl
-  rw [h1, h2, Vector.getElem_set_ne (ixLt c) (ixLt c') (fun e => hne (Fin.ext e)),
-    Vector.getElem_set_ne (ixLt c') (ixLt c) (fun e => hne (Fin.ext e.symm)),
-    Vector.set_comm]
-  exact fun e => hne (Fin.ext e)
+/-- A write of a field memory that leaves word `0`, where `next` is, alone: it keeps the word and
+does not depend on it. -/
+def Safe (g : Mem → Mem) : Prop :=
+  ∀ m : Mem, (g m).read 0 = m.read 0 ∧ ∀ v, g (m.write 0 v) = (g m).write 0 v
+
+theorem safe_write {a : Nat} (ha : a ≠ 0) (v : Nat) : Safe fun m => m.write a v := fun _ =>
+  ⟨Mem.read_write_of_ne _ _ (Ne.symm ha), fun _ => Mem.write_comm _ (Ne.symm ha) _ _⟩
+
+theorem Safe.comp {g h : Mem → Mem} (hg : Safe g) (hh : Safe h) : Safe fun m => h (g m) :=
+  fun m => ⟨by rw [(hh _).1, (hg _).1], fun v => by
+    dsimp only; rw [(hg m).2, (hh _).2]⟩
+
+theorem safe_id : Safe fun m => m := fun _ => ⟨rfl, fun _ => rfl⟩
+
+theorem hmem_modifyFld (st : Store K) (c c' : Fin numCls) (g : Mem → Mem) :
+    (st.modifyFld c g).hmem c' = st.hmem c' := by
+  unfold Store.modifyFld Store.hmem
+  rw [Vector.getElem_set_ne (fldIx c) (hdrIx c') (by omega),
+    Vector.getElem_set_ne (fldIx c) (hdrIx c') (by omega)]
+
+theorem fmem_modifyFld_self (st : Store K) (c : Fin numCls) (g : Mem → Mem) :
+    (st.modifyFld c g).fmem c = g (st.fmem c) := by
+  unfold Store.modifyFld Store.fmem
+  rw [Vector.getElem_set_self]
+
+theorem fmem_modifyFld_other (st : Store K) (c c' : Fin numCls) (hne : c ≠ c') (g : Mem → Mem) :
+    (st.modifyFld c g).fmem c' = st.fmem c' := by
+  have : c.val ≠ c'.val := fun e => hne (Fin.ext e)
+  unfold Store.modifyFld Store.fmem
+  rw [Vector.getElem_set_ne (fldIx c) (fldIx c') (by omega),
+    Vector.getElem_set_ne (fldIx c) (fldIx c') (by omega)]
+
+theorem heapHdr_modifyFld (st : Store K) (c : Fin numCls) (g : Mem → Mem) :
+    (st.modifyFld c g).heapHdr = st.heapHdr := by
+  have := c.isLt
+  unfold Store.modifyFld Store.heapHdr
+  rw [Vector.getElem_set_ne (fldIx c) heapHdrIx (by omega),
+    Vector.getElem_set_ne (fldIx c) heapHdrIx (by omega)]
+
+theorem heapMem_modifyFld (st : Store K) (c : Fin numCls) (g : Mem → Mem) :
+    (st.modifyFld c g).heapMem = st.heapMem := by
+  have := c.isLt
+  unfold Store.modifyFld Store.heapMem
+  rw [Vector.getElem_set_ne (fldIx c) heapFldIx (by omega),
+    Vector.getElem_set_ne (fldIx c) heapFldIx (by omega)]
+
+theorem tab_modifyFld_other (st : Store K) (c c' : Fin numCls) (hne : c ≠ c') (g : Mem → Mem) :
+    (st.modifyFld c g).tab c' = st.tab c' :=
+  Store.tab_of_mem (hmem_modifyFld st c c' g) (fmem_modifyFld_other st c c' hne g)
+
+theorem heapTab_modifyFld (st : Store K) (c : Fin numCls) (g : Mem → Mem) :
+    (st.modifyFld c g).heapTab = st.heapTab :=
+  Store.heapTab_of_mem (heapHdr_modifyFld st c g) (heapMem_modifyFld st c g)
+
+/-- A field write changes no header. -/
+theorem hdr_modifyFld (st : Store K) (c c' : Fin numCls) (g : Mem → Mem) :
+    ((st.modifyFld c g).tab c').hdr = (st.tab c').hdr := by
+  simp only [Store.tab, hmem_modifyFld]
+
+theorem freeHead_modifyFld (st : Store K) (c c' : Fin numCls) (g : Mem → Mem) :
+    ((st.modifyFld c g).tab c').freeHead = (st.tab c').freeHead := by
+  simp only [Store.tab, hmem_modifyFld]
+
+theorem fld_modifyFld_self (st : Store K) (c : Fin numCls) (g : Mem → Mem) :
+    ((st.modifyFld c g).tab c).fld = (g (st.fmem c)).write 0 0 := by
+  simp only [Store.tab, fmem_modifyFld_self]
+
+/-- A field memory's words after `0` are the view's. -/
+theorem read_fld_tab (st : Store K) (c : Fin numCls) {j : Nat} (hj : j ≠ 0) :
+    (st.tab c).fld.read j = (st.fmem c).read j :=
+  Mem.read_write_of_ne _ _ hj
+
+theorem tab_modifyFld_self (st : Store K) (c : Fin numCls) {g : Mem → Mem} (hg : Safe g) :
+    (st.modifyFld c g).tab c =
+      ⟨(st.tab c).hdr, g (st.tab c).fld, (st.tab c).next, (st.tab c).freeHead⟩ := by
+  simp only [Store.tab, hmem_modifyFld, fmem_modifyFld_self, (hg (st.fmem c)).1,
+    (hg (st.fmem c)).2]
+
+/-- Two writes to one field memory are one write. -/
+theorem modifyFld_modifyFld_self (st : Store K) (c : Fin numCls) (g g' : Mem → Mem) :
+    (st.modifyFld c g).modifyFld c g' = st.modifyFld c (fun m => g' (g m)) := by
+  refine Store.ext_mem (fun d => ?_) (fun d => ?_) ?_ ?_
+  · simp only [hmem_modifyFld]
+  · by_cases e : c = d
+    · subst e; simp only [fmem_modifyFld_self]
+    · simp only [fmem_modifyFld_other _ _ _ e]
+  · simp only [heapHdr_modifyFld]
+  · simp only [heapMem_modifyFld]
+
+/-- Writes to two classes' field memories commute. -/
+theorem modifyFld_modifyFld_comm (st : Store K) (c c' : Fin numCls) (hne : c ≠ c')
+    (g g' : Mem → Mem) :
+    (st.modifyFld c g).modifyFld c' g' = (st.modifyFld c' g').modifyFld c g := by
+  refine Store.ext_mem (fun d => ?_) (fun d => ?_) ?_ ?_
+  · simp only [hmem_modifyFld]
+  · by_cases e : c = d
+    · subst e
+      rw [fmem_modifyFld_self, fmem_modifyFld_other _ _ _ hne.symm, fmem_modifyFld_self,
+        fmem_modifyFld_other _ _ _ hne.symm]
+    by_cases e' : c' = d
+    · subst e'
+      rw [fmem_modifyFld_self, fmem_modifyFld_other _ _ _ hne, fmem_modifyFld_other _ _ _ hne,
+        fmem_modifyFld_self]
+    · simp only [fmem_modifyFld_other _ _ _ e, fmem_modifyFld_other _ _ _ e']
+  · simp only [heapHdr_modifyFld]
+  · simp only [heapMem_modifyFld]
+
+/-- A write that leaves the field memory as it was changes nothing. -/
+theorem modifyFld_id_of (st : Store K) (c : Fin numCls) (g : Mem → Mem)
+    (h : g (st.fmem c) = st.fmem c) : st.modifyFld c g = st := by
+  refine Store.ext_mem (fun d => hmem_modifyFld _ _ _ _) (fun d => ?_) (heapHdr_modifyFld _ _ _)
+    (heapMem_modifyFld _ _ _)
+  by_cases e : c = d
+  · subst e; rw [fmem_modifyFld_self, h]
+  · rw [fmem_modifyFld_other _ _ _ e]
+
+/-! ### The writes of fields are safe away from `0` -/
+
+theorem safe_writeField (o : Nat) {k : K} (f : Field k) (v : Ty f)
+    (h : ¬ (o ≤ 0 ∧ 0 < o + (codec f).words)) : Safe fun m => writeField m o f v := by
+  intro m
+  refine ⟨read_writeField_other m o f v h, fun u => Mem.ext fun j => ?_⟩
+  rw [Mem.read_write]
+  by_cases hj : j = 0
+  · subst hj
+    rw [ite_eq_left rfl, read_writeField_other _ o f v h, Mem.read_write_self]
+  rw [ite_eq_right hj]
+  by_cases hin : o ≤ j ∧ j < o + (codec f).words
+  · have e : j = o + (j - o) := by omega
+    rw [e, read_writeField_self _ o f v (by omega) (by omega),
+      read_writeField_self _ o f v (by omega) (by omega)]
+  · rw [read_writeField_other _ o f v hin, read_writeField_other _ o f v hin,
+      Mem.read_write_of_ne _ _ hj]
+
+/-- A field of a slot after `0` is away from `0`. -/
+theorem safe_writeField_slot {k : K} {r : Nat} (hr : slotOf r ≠ 0) (f : Field k) (v : Ty f) :
+    Safe fun m => writeField m (slotBase (slotWidth k) r + index f) f v := by
+  refine safe_writeField _ f v fun ⟨h1, h2⟩ => ?_
+  have hfit := index_fit (K := K) f
+  exact field_addr_ne_zero (k := k) hr (show index f < slotWidth k by omega) (by omega)
+
+theorem safe_initFields {k : K} (base : Nat) (init : (f : Field k) → Ty f) :
+    ∀ (fs : List (Field k)),
+      (∀ f ∈ fs, ¬ (base + index f ≤ 0 ∧ 0 < base + index f + (codec f).words)) →
+      Safe fun m => initFields (K := K) m base init fs
+  | [], _ => safe_id
+  | f :: fs, h =>
+    (safe_writeField (base + index f) f (init f) (h f List.mem_cons_self)).comp
+      (safe_initFields base init fs fun g hg => h g (List.mem_cons_of_mem _ hg))
+
+theorem safe_initFields_slot {k : K} {s : Nat} (hs : s ≠ 0) (init : (f : Field k) → Ty f)
+    (fs : List (Field k)) :
+    Safe fun m => initFields (K := K) m (baseOf (slotWidth k) s) init fs := by
+  refine safe_initFields _ init fs fun f _ ⟨h1, h2⟩ => ?_
+  have hfit := index_fit (K := K) f
+  unfold baseOf at h1 h2
+  have : 0 < s * slotWidth k := Nat.mul_pos (Nat.pos_of_ne_zero hs) (by omega)
+  omega
 
 /-! ## Reading and writing a field
 
@@ -232,8 +379,7 @@ alone, and a write to one field's words leaves every other field's reads alone.
 theorem alive_iff (st : Store K) {k : K} (p : Ptr k) :
     st.alive p = true ↔
       (st.tab (cls k)).hdr.read (slotOf p.raw) = mkHdr (kindIdx k) (genOf p.raw) := by
-  unfold Store.alive
-  simp only [aliveRaw_eq]
+  rw [Store.alive_def, aliveRaw_eq]
   exact beq_iff_eq
 
 /-- Two live objects of one class at one slot are the same object of the same kind. -/
@@ -252,17 +398,12 @@ theorem hdr_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) (c :
   simp only [Store.set_eq]
   by_cases hp : st.alive p = true
   case neg => rw [ite_eq_right hp]
-  case pos =>
-    rw [ite_eq_left hp]
-    by_cases hc : c = cls k
-    · subst hc
-      rw [tab_modifyTab_self st (cls k) _]
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+  case pos => rw [ite_eq_left hp, hdr_modifyFld]
 
 /-- Writing a field does not change which objects are alive: the header is a memory of its own. -/
 theorem alive_set (st : Store K) {k k' : K} (p : Ptr k) (f : Field k) (v : Ty f) (q : Ptr k') :
     (st.set p f v).alive q = st.alive q := by
-  simp only [Store.alive, aliveRaw_eq, hdr_set]
+  simp only [Store.alive_def, aliveRaw_eq, hdr_set]
 
 /-- A dead pointer reads the default value. -/
 theorem get_dead (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p = false) :
@@ -292,8 +433,8 @@ theorem get_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
   have hfit := index_fit (K := K) f
   have htab : ((st.set p f v).tab (cls k)).fld =
       writeField (st.tab (cls k)).fld (slotBase (slotWidth k) p.raw + index f) f v := by
-    simp only [Store.set_eq]
-    rw [ite_eq_left h, tab_modifyTab_self st (cls k) _]
+    rw [Store.set_eq, ite_eq_left h,
+      tab_modifyFld_self st _ (safe_writeField_slot (Store.slot_ne_zero_of_alive h) f v)]
   -- A field's words sit at the field's address and on from it.
   have hoff : ∀ i : Nat, slotBase (slotWidth k) p.raw + (index f + i) =
       slotBase (slotWidth k) p.raw + index f + i := by
@@ -317,25 +458,21 @@ theorem read_fld_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
     (hj : c ≠ cls k ∨ ¬ (off (slotWidth k) p.raw (index f) ≤ j ∧
       j < off (slotWidth k) p.raw (index f) + (codec f).words)) :
     ((st.set p f v).tab c).fld.read j = (st.tab c).fld.read j := by
-  simp only [Store.set_eq]
+  rw [Store.set_eq]
   by_cases hp : st.alive p = true
   case neg => rw [ite_eq_right hp]
-  case pos =>
-    rw [ite_eq_left hp]
-    by_cases hc : c = cls k
-    case neg => rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
-    case pos =>
-      subst hc
-      rw [tab_modifyTab_self st (cls k) _]
-      have hjj : ¬ (off (slotWidth k) p.raw (index f) ≤ j ∧
-          j < off (slotWidth k) p.raw (index f) + (codec f).words) := by
-        rcases hj with h | h
-        · exact absurd rfl h
-        · exact h
-      show (writeField (st.tab (cls k)).fld
-        (slotBase (slotWidth k) p.raw + index f) f v).read j = _
-      rw [read_writeField_other (st.tab (cls k)).fld
-        (slotBase (slotWidth k) p.raw + index f) f v hjj]
+  rw [ite_eq_left hp]
+  by_cases hc : c = cls k
+  case neg => rw [tab_modifyFld_other st (cls k) c (fun e => hc e.symm)]
+  subst hc
+  have hjj : ¬ (off (slotWidth k) p.raw (index f) ≤ j ∧
+      j < off (slotWidth k) p.raw (index f) + (codec f).words) :=
+    hj.resolve_left (fun h => h rfl)
+  by_cases h0 : j = 0
+  · subst h0
+    simp only [Store.tab, Mem.read_write_self]
+  rw [read_fld_tab _ _ h0, read_fld_tab _ _ h0, fmem_modifyFld_self,
+    read_writeField_other _ (slotBase (slotWidth k) p.raw + index f) f v hjj]
 
 /-- Writing one location leaves every other location unchanged.
 
@@ -363,16 +500,15 @@ theorem get_set_other (st : Store K) {k k' : K} (p : Ptr k) (q : Ptr k') (f : Fi
     by_cases hc : cls k' = cls k
     case neg =>
       have hst : (st.set p f v).tab (cls k') = st.tab (cls k') := by
-        simp only [Store.set_eq]
-        rw [ite_eq_left hp]
-        exact tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _
+        rw [Store.set_eq, ite_eq_left hp]
+        exact tab_modifyFld_other st (cls k) (cls k') (fun e => hc e.symm) _
       rw [hst]
     case pos =>
     have htab : ((st.set p f v).tab (cls k')).fld =
         writeField (st.tab (cls k)).fld
           (slotBase (slotWidth k) p.raw + index f) f v := by
-      simp only [Store.set_eq]
-      rw [ite_eq_left hp, hc, tab_modifyTab_self st (cls k) _]
+      rw [Store.set_eq, ite_eq_left hp, hc,
+        tab_modifyFld_self st _ (safe_writeField_slot (Store.slot_ne_zero_of_alive hp) f v)]
     have hfld : (st.tab (cls k')).fld = (st.tab (cls k)).fld := by rw [hc]
     funext i
     unfold readF
@@ -505,17 +641,55 @@ theorem tabWf_empty : TabWf Table.empty := by
     rw [hdead s] at h
     exact absurd h (by simp)
 
-/-- Every class of the empty store has the empty table. The heap's entry is the one that is not
-`Table.empty`, and no class is that entry. -/
+theorem hmem_empty (c : Fin numCls) :
+    (Store.empty (K := K)).hmem c = Mem.empty.write 0 (deadHdr 0 maxGen) := by
+  have := c.isLt
+  unfold Store.hmem Store.empty
+  dsimp only
+  rw [Vector.getElem_ofFn]
+  dsimp only
+  rw [ite_eq_left (show 2 * c.val < 2 * numCls by omega),
+    ite_eq_left (show 2 * c.val % 2 = 0 by omega)]
+
+theorem fmem_empty (c : Fin numCls) : (Store.empty (K := K)).fmem c = Mem.empty.write 0 1 := by
+  have := c.isLt
+  unfold Store.fmem Store.empty
+  dsimp only
+  rw [Vector.getElem_ofFn]
+  dsimp only
+  rw [ite_eq_left (show 2 * c.val + 1 < 2 * numCls by omega),
+    ite_eq_right (show ¬ (2 * c.val + 1) % 2 = 0 by omega)]
+
+theorem heapHdr_empty : (Store.empty (K := K)).heapHdr = Mem.empty.write 0 1 := by
+  unfold Store.heapHdr Store.empty
+  dsimp only
+  rw [Vector.getElem_ofFn]
+  dsimp only
+  rw [ite_eq_right (show ¬ 2 * numCls < 2 * numCls by omega), ite_eq_left rfl]
+
+theorem heapMem_empty : (Store.empty (K := K)).heapMem = Mem.empty := by
+  unfold Store.heapMem Store.empty
+  dsimp only
+  rw [Vector.getElem_ofFn]
+  dsimp only
+  rw [ite_eq_right (show ¬ 2 * numCls + 1 < 2 * numCls by omega),
+    ite_eq_right (show ¬ 2 * numCls + 1 = 2 * numCls by omega)]
+
+/-- Writing `0` to the one word of an otherwise empty memory leaves the empty memory. -/
+private theorem write_zero_of_empty (v : Nat) : (Mem.empty.write 0 v).write 0 0 = Mem.empty := by
+  rw [Mem.write_write_self]
+  exact Mem.write_eq_self _ (Mem.read_empty 0)
+
+/-- Every class of the empty store has the empty table. -/
 theorem tab_empty (c : Fin numCls) : (Store.empty (K := K)).tab c = Table.empty := by
-  show ((Vector.replicate (numCls + 1) Table.empty).set Store.heapIx Table.heapEmpty
-    Store.heapIx_lt)[c.val]'(ixLt c) = Table.empty
-  rw [Vector.getElem_set_ne Store.heapIx_lt (ixLt c) (fun e => Nat.ne_of_lt c.isLt e.symm),
-    Vector.getElem_replicate]
+  simp only [Store.tab, Table.empty, hmem_empty, fmem_empty, Mem.write_write_self,
+    Mem.read_write_self, linkOf_deadHdr (l := 0) (Nat.le_refl maxGen),
+    Mem.write_eq_self _ (Mem.read_empty 0)]
 
 /-- The empty store's heap has no block and no free list. -/
-theorem heapTab_empty : (Store.empty (K := K)).heapTab = Table.heapEmpty :=
-  Vector.getElem_set_self _
+theorem heapTab_empty : (Store.empty (K := K)).heapTab = Table.heapEmpty := by
+  simp only [Store.heapTab, Table.heapEmpty, heapHdr_empty, heapMem_empty, write_zero_of_empty,
+    Mem.read_write_self]
 
 theorem wf_empty : Wf (Store.empty (K := K)) := by
   refine ⟨fun c => ?_⟩
@@ -658,32 +832,110 @@ theorem tabWf_freeAt {t : Table} (h : TabWf t) {kd r : Nat} (ha : aliveRaw t kd 
       exact h.zero
 
 /-- After a single table update, only the updated table needs a new invariant proof. -/
-theorem wf_modifyTab {st : Store K} (h : Wf st) (c : Fin numCls) (g : Table → Table)
-    (hg : TabWf (g (st.tab c))) : Wf (st.modifyTab c g) := by
+theorem wf_modifyFld {st : Store K} (h : Wf st) (c : Fin numCls) {g : Mem → Mem} (hg : Safe g) :
+    Wf (st.modifyFld c g) := by
   refine ⟨fun d => ?_⟩
   by_cases hd : c = d
   · subst d
-    rw [tab_modifyTab_self]
-    exact hg
-  · rw [tab_modifyTab_other st c d hd]
+    rw [tab_modifyFld_self _ _ hg]
+    obtain ⟨l, hl, hnd, hmem⟩ := (h.tabs c).free
+    exact ⟨⟨l, hl, hnd, hmem⟩, (h.tabs c).above, (h.tabs c).live_gen, (h.tabs c).zero⟩
+  · rw [tab_modifyFld_other st c d hd]
     exact h.tabs d
 
-theorem wf_free {st : Store K} (h : Wf st) {k : K} (p : Ptr k) : Wf (st.free p) := by
+theorem free_of_not_alive (st : Store K) {k : K} (p : Ptr k) (h : ¬ st.alive p = true) :
+    st.free p = st := by
+  unfold Store.free; rw [dite_eq_right h]
+
+theorem hmem_free_self (st : Store K) {k : K} (p : Ptr k) (h : st.alive p) :
+    (st.free p).hmem (cls k) = freeM (st.hmem (cls k)) p.raw := by
+  unfold Store.free
+  rw [dite_eq_left h]
+  unfold Store.modifyHdr Store.hmem
+  dsimp only
+  rw [Vector.getElem_set_self]
+
+theorem hmem_free_other (st : Store K) {k : K} (p : Ptr k) (c : Fin numCls) (hc : cls k ≠ c) :
+    (st.free p).hmem c = st.hmem c := by
+  have : (cls k).val ≠ c.val := fun e => hc (Fin.ext e)
   unfold Store.free
   split
-  · rename_i hp
-    exact wf_modifyTab h _ _ (tabWf_freeAt (h.tabs (cls k)) hp)
-  · exact h
+  · unfold Store.modifyHdr Store.hmem
+    dsimp only
+    rw [Vector.getElem_set_ne (hdrIx _) (hdrIx c) (by omega),
+      Vector.getElem_set_ne (hdrIx _) (hdrIx c) (by omega)]
+  · rfl
+
+/-- `free` writes a header memory and nothing else. -/
+theorem fmem_free (st : Store K) {k : K} (p : Ptr k) (c : Fin numCls) :
+    (st.free p).fmem c = st.fmem c := by
+  unfold Store.free
+  split
+  · unfold Store.modifyHdr Store.fmem
+    dsimp only
+    rw [Vector.getElem_set_ne (hdrIx _) (fldIx c) (by omega),
+      Vector.getElem_set_ne (hdrIx _) (fldIx c) (by omega)]
+  · rfl
+
+theorem heapHdr_free (st : Store K) {k : K} (p : Ptr k) : (st.free p).heapHdr = st.heapHdr := by
+  have := (cls k).isLt
+  unfold Store.free
+  split
+  · unfold Store.modifyHdr Store.heapHdr
+    dsimp only
+    rw [Vector.getElem_set_ne (hdrIx _) heapHdrIx (by omega),
+      Vector.getElem_set_ne (hdrIx _) heapHdrIx (by omega)]
+  · rfl
+
+theorem heapMem_free (st : Store K) {k : K} (p : Ptr k) : (st.free p).heapMem = st.heapMem := by
+  have := (cls k).isLt
+  unfold Store.free
+  split
+  · unfold Store.modifyHdr Store.heapMem
+    dsimp only
+    rw [Vector.getElem_set_ne (hdrIx _) heapFldIx (by omega),
+      Vector.getElem_set_ne (hdrIx _) heapFldIx (by omega)]
+  · rfl
+
+theorem tab_free_other (st : Store K) {k : K} (p : Ptr k) (c : Fin numCls) (hc : cls k ≠ c) :
+    (st.free p).tab c = st.tab c :=
+  Store.tab_of_mem (hmem_free_other st p c hc) (fmem_free st p c)
+
+/-- On the view, `free` of a live object is `freeAt` on its class's table. -/
+theorem tab_free_self (st : Store K) {k : K} (p : Ptr k) (h : st.alive p) :
+    (st.free p).tab (cls k) = freeAt (st.tab (cls k)) p.raw := by
+  have hs : (0 : Nat) ≠ slotOf p.raw := Ne.symm (Store.slot_ne_zero_of_alive h)
+  unfold Store.tab freeAt
+  rw [hmem_free_self st p h, fmem_free]
+  dsimp only
+  unfold freeM
+  split
+  · rw [Table.mk.injEq]
+    refine ⟨?_, rfl, rfl, ?_⟩
+    · rw [Mem.write_write_self, Mem.write_comm _ (Ne.symm hs)]
+    · rw [Mem.read_write_self, linkOf_deadHdr (Nat.le_refl _)]
+  · rw [Table.mk.injEq]
+    refine ⟨Mem.write_comm _ (Ne.symm hs) _ _, rfl, rfl, ?_⟩
+    rw [Mem.read_write_of_ne _ _ hs]
+
+theorem wf_free {st : Store K} (h : Wf st) {k : K} (p : Ptr k) : Wf (st.free p) := by
+  by_cases hp : st.alive p = true
+  case neg => rw [free_of_not_alive st p hp]; exact h
+  refine ⟨fun d => ?_⟩
+  by_cases hd : cls k = d
+  · subst d
+    rw [tab_free_self st p hp]
+    exact tabWf_freeAt (h.tabs (cls k)) (by rwa [Store.alive_def] at hp)
+  · rw [tab_free_other st p d hd]
+    exact h.tabs d
 
 /-- Liveness and reads only look at the class's table, so an untouched table says nothing
 changed, and a pointer dead on both sides reads the default on both sides. -/
 theorem same_of_tab_eq {st st' : Store K} {k' : K} (q : Ptr k')
     (ht : st'.tab (cls k') = st.tab (cls k')) :
     st'.alive q = st.alive q ∧ ∀ g : Field k', st'.get q g = st.get q g := by
-  refine ⟨by unfold Store.alive;simp only [aliveRaw_eq]; rw [ht], fun g => ?_⟩
-  simp only [Store.get_eq]; unfold Store.alive readF
-  simp only [aliveRaw_eq]
-  rw [ht]
+  refine ⟨by simp only [Store.alive_def]; rw [ht], fun g => ?_⟩
+  simp only [Store.get_eq, Store.alive_def, ht]
 
 theorem same_of_dead {st st' : Store K} {k' : K} (q : Ptr k')
     (h1 : st'.alive q = false) (h2 : st.alive q = false) :
@@ -695,25 +947,12 @@ theorem same_of_dead {st st' : Store K} {k' : K} (q : Ptr k')
 /-- `free` writes no field word. -/
 theorem fld_free (st : Store K) {k : K} (p : Ptr k) (c : Fin numCls) :
     ((st.free p).tab c).fld = (st.tab c).fld := by
-  unfold Store.free
-  by_cases hp : st.alive p = true
-  case neg => rw [ite_eq_right hp]
-  case pos =>
-    rw [ite_eq_left hp]
-    by_cases hc : c = cls k
-    · subst hc
-      rw [tab_modifyTab_self st (cls k) _]
-      unfold freeAt
-      cases st.tab (cls k)
-      dsimp only
-      split <;> rfl
-    · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+  simp only [Store.tab, fmem_free]
 
 private theorem hdr_free (st : Store K) {k : K} (p : Ptr k) (hp : st.alive p) :
     ((st.free p).tab (cls k)).hdr = (st.tab (cls k)).hdr.write (slotOf p.raw)
       (deadHdr (if genOf p.raw < maxGen then (st.tab (cls k)).freeHead else 0) (genOf p.raw)) := by
-  unfold Store.free
-  rw [ite_eq_left hp, tab_modifyTab_self]
+  rw [tab_free_self st p hp]
   cases st.tab (cls k)
   simp only [freeAt]
   split <;> rfl
@@ -725,11 +964,9 @@ private theorem changed_free (st : Store K) {k : K} (p : Ptr k) (c : Fin numCls)
   · by_cases hc : c = cls k
     · refine ⟨hp, hc, Decidable.byContradiction fun hs => h ?_⟩
       rw [hc, hdr_free st p hp, Mem.read_write_of_ne _ _ hs]
-    · unfold Store.free at h
-      rw [ite_eq_left hp, tab_modifyTab_other st _ _ (Ne.symm hc)] at h
+    · rw [tab_free_other st p c (Ne.symm hc)] at h
       exact absurd rfl h
-  · unfold Store.free at h
-    rw [ite_eq_right hp] at h
+  · rw [free_of_not_alive st p hp] at h
     exact absurd rfl h
 
 /-- A free changes one header at most: the one of the freed object's slot. -/
@@ -752,14 +989,13 @@ theorem free_dead {st : Store K} {k : K} (p : Ptr k) :
   constructor
   · by_cases hp : st.alive p
     · exact hdead p hp rfl rfl
-    · unfold Store.free
-      rw [ite_eq_right hp, ← Bool.not_eq_true]
+    · rw [free_of_not_alive st p hp, ← Bool.not_eq_true]
       exact hp
   intro k' q hne
   by_cases he : ((st.free p).tab (cls k')).hdr.read (slotOf q.raw) =
       (st.tab (cls k')).hdr.read (slotOf q.raw)
-  · refine ⟨by simp only [Store.alive, aliveRaw_eq, he], fun g => ?_⟩
-    simp only [Store.get_eq, Store.alive, aliveRaw_eq, he]
+  · refine ⟨by simp only [Store.alive_def, aliveRaw_eq, he], fun g => ?_⟩
+    simp only [Store.get_eq, Store.alive_def, aliveRaw_eq, he]
     unfold readF
     rw [fld_free]
   obtain ⟨hp, hc, hs⟩ := changed_free st p _ _ he
@@ -784,7 +1020,7 @@ subtract. -/
 /-- The generation `claim` gives it. -/
 @[inline] def claimGen (t : Table) : Nat := genOfH (t.hdr.read (claimSlot t)) + 1
 
-/-- What `claim` is, in the pieces above. The never-used path writes the generation `1` without
+/-- What `claim` is, in the pieces above. The never-used path takes the generation `1` without
 reading the slot's header, so what makes it the generation the header asks for is that the header
 is zero: `TabWf.above` says it is, and that is the hypothesis here. -/
 theorem claim_eq {t : Table} (h : TabWf t) (kd : Nat) :
@@ -796,15 +1032,13 @@ theorem claim_eq {t : Table} (h : TabWf t) (kd : Nat) :
   cases t with
   | mk hdr fld next head =>
     by_cases hh : (head == 0) = true
-    · have hg : claimGen ⟨hdr, fld, next, head⟩ = 1 := by
-        show genOfH (hdr.read (claimSlot ⟨hdr, fld, next, head⟩)) + 1 = 1
-        rw [show claimSlot ⟨hdr, fld, next, head⟩ = next from by
-          unfold claimSlot; exact ite_eq_left hh]
-        rw [hz, genOfH_zero]
-      simp only [claim, claimSlot, claimGen, hh, ite_true, mkRawGen1_eq, writeHdrGen1_eq]
-      rw [show genOfH (hdr.read next) + 1 = 1 from by rw [hz, genOfH_zero]]
-    · simp only [claim, claimSlot, claimGen, hh, Bool.false_eq_true, ite_false, mkRawFast_eq,
-        writeHdr_eq]
+    · have hs : claimSlot ⟨hdr, fld, next, head⟩ = next := by
+        unfold claimSlot; exact ite_eq_left hh
+      have hg : claimGen ⟨hdr, fld, next, head⟩ = 1 := by
+        unfold claimGen; rw [hs]; dsimp only; rw [hz, genOfH_zero]
+      rw [hs, hg]
+      simp only [claim, hh, ite_true]
+    · simp only [claim, claimSlot, claimGen, hh, Bool.false_eq_true, ite_false]
 
 /-- The slot `claim` takes was dead and can take one more generation, and it is in use after. -/
 theorem claim_slot_dead {t : Table} (h : TabWf t) :
@@ -924,8 +1158,8 @@ theorem tabWf_claim {t : Table} (h : TabWf t) (kd : Nat) : TabWf (claim t kd).2.
 
 /-! ### `alloc`, as a claim and a run of field writes
 
-`alloc` takes the table out of the vector before it writes, so that nothing is shared; these two
-say what it leaves behind, by the table of each class.
+What an allocation does to the memories, and that on the view it is `claim` and the writes on the
+table of its class.
 -/
 
 /-- The table `alloc` leaves for the class it allocated in. -/
@@ -934,101 +1168,317 @@ def allocTab (t : Table) (k : K) (init : (f : Field k) → Ty f) : Table :=
   | (_, s, ⟨hdr, fld, next, head⟩) =>
     ⟨hdr, initFields (K := K) fld (baseOf (slotWidth k) s) init (fields k), next, head⟩
 
-/-- `alloc` swaps the table out, claims a slot in it and puts the changed table back: the two
-writes to the vector collapse into one `set`. -/
-theorem alloc_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
-    st.alloc k init =
-      (⟨(claim (st.tab (cls k)) (kindIdx k)).1⟩,
-        ⟨st.tabs.set (cls k).val (allocTab (st.tab (cls k)) k init) (ixLt (cls k))⟩) := by
-  cases st with
-  | mk tabs =>
-    simp only [Store.alloc, Store.allocW, Store.tab, allocTab, clearTab_eq, Vector.set_set]
-
-theorem fst_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
-    ((st.alloc k init).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 := by
-  rw [alloc_eq]
-
 /-- The table `allocW` leaves for the class it allocated in: `allocTab` with the run of writes
 written out rather than read off the field list. -/
 def allocTabW (t : Table) (k : K) (wr : Mem → Nat → Mem) : Table :=
   match claim t (kindIdx k) with
   | (_, s, ⟨hdr, fld, next, head⟩) => ⟨hdr, wr fld (baseOf (slotWidth k) s), next, head⟩
 
-/-- `alloc_eq` for a run of writes: the claim, and the writes on the table the claim left. -/
-theorem allocW_eq' (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
-    st.allocW k wr =
-      (⟨(claim (st.tab (cls k)) (kindIdx k)).1⟩,
-        ⟨st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (ixLt (cls k))⟩) := by
-  cases st with
-  | mk tabs => simp only [Store.allocW, Store.tab, allocTabW, clearTab_eq, Vector.set_set]
+/-! #### What `allocW` does to the memories -/
 
-/-- The batch loop is the sequence of `allocW`s, on the one table. -/
-theorem allocSeqW_eq (k : K) (wr : Nat → Mem → Nat → Mem) :
+theorem fst_allocW_raw (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
+    (st.allocW k wr).1 = ⟨(claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).1⟩ := by
+  unfold Store.allocW
+  dsimp only
+  rw [claimK_eq]
+  rfl
+
+/-- The memories `allocW` leaves. -/
+private theorem allocW_mems (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
+    (st.allocW k wr).2.mems =
+      (((st.mems.set (2 * (cls k).val) Mem.empty (hdrIx _)).set (2 * (cls k).val + 1) Mem.empty
+        (fldIx _)).set (2 * (cls k).val)
+          (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.2.1 (hdrIx _)).set
+        (2 * (cls k).val + 1)
+          (wr (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.2.2
+            (baseOf (slotWidth k)
+              (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.1)) (fldIx _) := by
+  unfold Store.allocW
+  dsimp only
+  rw [claimK_eq]
+  rfl
+
+/-- The handle an allocation hands out does not depend on the writes it is given. -/
+theorem fst_allocW_congr (st : Store K) (k : K) (wr wr' : Mem → Nat → Mem) :
+    (st.allocW k wr).1 = (st.allocW k wr').1 := by
+  rw [fst_allocW_raw, fst_allocW_raw]
+
+theorem hmem_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) (c : Fin numCls) :
+    (st.allocW k wr).2.hmem c =
+      if cls k = c then (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.2.1
+      else st.hmem c := by
+  have hm := allocW_mems st k wr
+  unfold Store.hmem at hm ⊢
+  rw [hm]
+  split
+  · rename_i e; subst e
+    rw [Vector.getElem_set_ne (fldIx _) (hdrIx _) (by omega), Vector.getElem_set_self]
+  · rename_i e
+    have : (cls k).val ≠ c.val := fun h => e (Fin.ext h)
+    rw [Vector.getElem_set_ne (fldIx _) (hdrIx c) (by omega),
+      Vector.getElem_set_ne (hdrIx _) (hdrIx c) (by omega),
+      Vector.getElem_set_ne (fldIx _) (hdrIx c) (by omega),
+      Vector.getElem_set_ne (hdrIx _) (hdrIx c) (by omega)]
+
+theorem fmem_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) (c : Fin numCls) :
+    (st.allocW k wr).2.fmem c =
+      if cls k = c then
+        wr (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.2.2
+          (baseOf (slotWidth k) (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.1)
+      else st.fmem c := by
+  have hm := allocW_mems st k wr
+  unfold Store.fmem at hm ⊢
+  rw [hm]
+  split
+  · rename_i e; subst e
+    rw [Vector.getElem_set_self]
+  · rename_i e
+    have : (cls k).val ≠ c.val := fun h => e (Fin.ext h)
+    rw [Vector.getElem_set_ne (fldIx _) (fldIx c) (by omega),
+      Vector.getElem_set_ne (hdrIx _) (fldIx c) (by omega),
+      Vector.getElem_set_ne (fldIx _) (fldIx c) (by omega),
+      Vector.getElem_set_ne (hdrIx _) (fldIx c) (by omega)]
+
+theorem heapHdr_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
+    (st.allocW k wr).2.heapHdr = st.heapHdr := by
+  have := (cls k).isLt
+  have hm := allocW_mems st k wr
+  unfold Store.heapHdr
+  rw [hm, Vector.getElem_set_ne (fldIx _) heapHdrIx (by omega),
+    Vector.getElem_set_ne (hdrIx _) heapHdrIx (by omega),
+    Vector.getElem_set_ne (fldIx _) heapHdrIx (by omega),
+    Vector.getElem_set_ne (hdrIx _) heapHdrIx (by omega)]
+
+theorem heapMem_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
+    (st.allocW k wr).2.heapMem = st.heapMem := by
+  have := (cls k).isLt
+  have hm := allocW_mems st k wr
+  unfold Store.heapMem
+  rw [hm, Vector.getElem_set_ne (fldIx _) heapFldIx (by omega),
+    Vector.getElem_set_ne (hdrIx _) heapFldIx (by omega),
+    Vector.getElem_set_ne (fldIx _) heapFldIx (by omega),
+    Vector.getElem_set_ne (hdrIx _) heapFldIx (by omega)]
+
+theorem tab_allocW_other (st : Store K) (k : K) (wr : Mem → Nat → Mem) (c : Fin numCls)
+    (hc : cls k ≠ c) : (st.allocW k wr).2.tab c = st.tab c :=
+  Store.tab_of_mem (by rw [hmem_allocW, ite_eq_right hc]) (by rw [fmem_allocW, ite_eq_right hc])
+
+/-! #### `claimM` is `claim` on the view -/
+
+/-- What `claimM` leaves, seen through the view, is what `claim` leaves. -/
+theorem claimM_eq (st : Store K) (c : Fin numCls) (hn : (st.tab c).next ≠ 0) (kd : Nat) :
+    claim (st.tab c) kd =
+      ((claimM (st.hmem c) (st.fmem c) kd).1, (claimM (st.hmem c) (st.fmem c) kd).2.1,
+        ⟨(claimM (st.hmem c) (st.fmem c) kd).2.2.1.write 0 (deadHdr 0 maxGen),
+          (claimM (st.hmem c) (st.fmem c) kd).2.2.2.write 0 0,
+          (claimM (st.hmem c) (st.fmem c) kd).2.2.2.read 0,
+          linkOf ((claimM (st.hmem c) (st.fmem c) kd).2.2.1.read 0)⟩) := by
+  change (st.fmem c).read 0 ≠ 0 at hn
+  unfold claim claimM Store.tab
+  dsimp only
+  by_cases hh : (linkOf ((st.hmem c).read 0) == 0) = true
+  · have hh0 := beq_iff_eq.mp hh
+    rw [ite_eq_left hh, ite_eq_left hh, ite_eq_right hn]
+    have h0 : (0 : Nat) ≠ (st.fmem c).read 0 := Ne.symm hn
+    dsimp only
+    rw [Mem.read_write_of_ne _ _ h0, hh0, Mem.write_write_self, Mem.read_write_self,
+      Mem.write_comm _ h0]
+  · have h0 : (0 : Nat) ≠ linkOf ((st.hmem c).read 0) := fun e => hh (by rw [← e]; rfl)
+    rw [ite_eq_right hh, ite_eq_right hh]
+    dsimp only
+    rw [Mem.read_write_of_ne _ _ (Ne.symm h0), Mem.read_write_of_ne _ _ h0, Mem.read_write_self,
+      linkOf_deadHdr (Nat.le_refl _)]
+    refine Prod.ext rfl (Prod.ext rfl ?_)
+    dsimp only
+    rw [Table.mk.injEq]
+    refine ⟨Mem.ext fun j => ?_, rfl, rfl, rfl⟩
+    by_cases h1 : j = 0
+    · subst h1
+      rw [Mem.read_write_of_ne _ _ h0, Mem.read_write_self, Mem.read_write_self]
+    by_cases h2 : j = linkOf ((st.hmem c).read 0)
+    · subst h2
+      rw [Mem.read_write_self, Mem.read_write_of_ne _ _ h1, Mem.read_write_self]
+    · rw [Mem.read_write_of_ne _ _ h2, Mem.read_write_of_ne _ _ h1, Mem.read_write_of_ne _ _ h1,
+        Mem.read_write_of_ne _ _ h2, Mem.read_write_of_ne _ _ h1]
+
+theorem fst_allocW {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem) :
+    ((st.allocW k wr).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 := by
+  have hn : (st.tab (cls k)).next ≠ 0 := by
+    have := next_pos (hw.tabs (cls k)); omega
+  rw [fst_allocW_raw, claimM_eq st _ hn]
+
+/-- `allocW` on the view: the claim, and the writes on the table the claim left. -/
+theorem tab_allocW {st : Store K} (hw : Wf st) (k : K) {wr : Mem → Nat → Mem}
+    (hwr : Safe fun m => wr m (baseOf (slotWidth k) (claimSlot (st.tab (cls k)))))
+    (c : Fin numCls) :
+    (st.allocW k wr).2.tab c =
+      if c = cls k then allocTabW (st.tab (cls k)) k wr else st.tab c := by
+  by_cases e : c = cls k
+  case neg => rw [ite_eq_right e, tab_allocW_other st k wr c (Ne.symm e)]
+  subst e
+  have hn : (st.tab (cls k)).next ≠ 0 := by
+    have := next_pos (hw.tabs (cls k)); omega
+  have hs : (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.1
+      = claimSlot (st.tab (cls k)) := by
+    have := congrArg (fun q => q.2.1) (claimM_eq st _ hn (kindIdx k))
+    rw [claim_eq (hw.tabs (cls k))] at this
+    exact this.symm
+  rw [ite_eq_left rfl]
+  unfold allocTabW
+  rw [claimM_eq st _ hn]
+  dsimp only
+  unfold Store.tab
+  rw [hmem_allocW, fmem_allocW, ite_eq_left rfl, ite_eq_left rfl, hs,
+    (hwr _).1, ← (hwr _).2]
+
+/-! #### The batch loop -/
+
+/-- The batch loop is the sequence of `allocW`s, on the two memories of one class. -/
+private theorem allocSeqW_mems (k : K) (wr : Nat → Mem → Nat → Mem) :
     ∀ (m i : Nat) (st : Store K) (out : Array (Ptr k)),
-      st.allocSeqW k wr m i out =
-        ((allocLoopW k wr m i (st.tab (cls k)) out).2,
-          ⟨st.tabs.set (cls k).val (allocLoopW k wr m i (st.tab (cls k)) out).1 (ixLt (cls k))⟩)
-  | 0, i, st, out => by
-    cases st with
-    | mk tabs =>
-      simp [Store.allocSeqW, allocLoopW, Store.tab]
+      let q := (allocLoopW k wr m i (st.hmem (cls k)) (st.dead0 (cls k)) (st.fmem (cls k)) out).val
+      let r := st.allocSeqW k wr m i out
+      r.1 = q.2.2 ∧ r.2.hmem (cls k) = q.1 ∧ r.2.fmem (cls k) = q.2.1 ∧
+        (∀ c, cls k ≠ c → r.2.hmem c = st.hmem c ∧ r.2.fmem c = st.fmem c) ∧
+        r.2.heapHdr = st.heapHdr ∧ r.2.heapMem = st.heapMem
+  | 0, _, _, _ => ⟨rfl, rfl, rfl, fun _ _ => ⟨rfl, rfl⟩, rfl, rfl⟩
   | m + 1, i, st, out => by
-    rw [Store.allocSeqW, allocW_eq' st k (wr i)]
-    simp only
-    rw [allocSeqW_eq k wr m (i + 1)]
-    simp only [Store.tab, Vector.getElem_set_self, Vector.set_set, allocLoopW, allocTabW]
+    have ih := allocSeqW_mems k wr m (i + 1) (st.allocW k (wr i)).2
+      (out.push (st.allocW k (wr i)).1)
+    -- The loop's arguments after one step are those of the store after one `allocW`.
+    have step : ∀ (h1 h2 : Mem) (f1 f2 : Mem) (d1 : hdrAlive (h1.read 0) = false)
+        (d2 : hdrAlive (h2.read 0) = false) (o1 o2 : Array (Ptr k)), h1 = h2 → f1 = f2 → o1 = o2 →
+        allocLoopW k wr m (i + 1) h1 d1 f1 o1 = allocLoopW k wr m (i + 1) h2 d2 f2 o2 := by
+      intro h1 h2 f1 f2 d1 d2 o1 o2 e1 e2 e3; subst e1 e2 e3; rfl
+    have e := allocLoopW_succ k wr m i (st.hmem (cls k)) (st.dead0 (cls k)) (st.fmem (cls k)) out
+    rw [step _ ((st.allocW k (wr i)).2.hmem (cls k)) _ ((st.allocW k (wr i)).2.fmem (cls k)) _
+      ((st.allocW k (wr i)).2.dead0 (cls k)) _ (out.push (st.allocW k (wr i)).1)
+      (by rw [hmem_allocW, ite_eq_left rfl]) (by rw [fmem_allocW, ite_eq_left rfl])
+      (by rw [fst_allocW_raw])] at e
+    dsimp only
+    rw [e]
+    dsimp only at ih
+    obtain ⟨h1, h2, h3, h4, h5, h6⟩ := ih
+    rw [heapHdr_allocW, heapMem_allocW] at *
+    refine ⟨h1, h2, h3, fun c hc => ?_, h5, h6⟩
+    have := h4 c hc
+    rw [hmem_allocW, fmem_allocW, ite_eq_right hc, ite_eq_right hc] at this
+    exact this
 
 theorem allocBatchW_eq (st : Store K) (k : K) (wr : Nat → Mem → Nat → Mem) (m : Nat)
     (out : Array (Ptr k)) : st.allocBatchW k wr m out = st.allocSeqW k wr m 0 out := by
-  rw [allocSeqW_eq]
-  cases st with
-  | mk tabs => simp only [Store.allocBatchW, clearTab_eq, Vector.set_set, Store.tab]
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := allocSeqW_mems k wr m 0 st out
+  have key : (st.allocBatchW k wr m out).1
+        = (allocLoopW k wr m 0 (st.hmem (cls k)) (st.dead0 (cls k)) (st.fmem (cls k)) out).val.2.2 ∧
+      (st.allocBatchW k wr m out).2.mems =
+        (((st.mems.set (2 * (cls k).val) Mem.empty (hdrIx _)).set (2 * (cls k).val + 1) Mem.empty
+          (fldIx _)).set (2 * (cls k).val)
+            (allocLoopW k wr m 0 (st.hmem (cls k)) (st.dead0 (cls k)) (st.fmem (cls k)) out).val.1 (hdrIx _)).set
+          (2 * (cls k).val + 1)
+            (allocLoopW k wr m 0 (st.hmem (cls k)) (st.dead0 (cls k)) (st.fmem (cls k)) out).val.2.1 (fldIx _) := by
+    exact ⟨rfl, rfl⟩
+  obtain ⟨k1, k2⟩ := key
+  refine Prod.ext (k1.trans h1.symm) (Store.ext_mem (fun c => ?_) (fun c => ?_) ?_ ?_)
+  · unfold Store.hmem at h2 h4 ⊢
+    rw [k2]
+    by_cases hc : cls k = c
+    · subst hc
+      rw [Vector.getElem_set_ne (fldIx _) (hdrIx _) (by omega), Vector.getElem_set_self]
+      exact h2.symm
+    · have : (cls k).val ≠ c.val := fun h => hc (Fin.ext h)
+      rw [Vector.getElem_set_ne (fldIx _) (hdrIx c) (by omega),
+        Vector.getElem_set_ne (hdrIx _) (hdrIx c) (by omega),
+        Vector.getElem_set_ne (fldIx _) (hdrIx c) (by omega),
+        Vector.getElem_set_ne (hdrIx _) (hdrIx c) (by omega)]
+      exact ((h4 c hc).1).symm
+  · unfold Store.fmem at h3 h4 ⊢
+    rw [k2]
+    by_cases hc : cls k = c
+    · subst hc
+      rw [Vector.getElem_set_self]
+      exact h3.symm
+    · have : (cls k).val ≠ c.val := fun h => hc (Fin.ext h)
+      rw [Vector.getElem_set_ne (fldIx _) (fldIx c) (by omega),
+        Vector.getElem_set_ne (hdrIx _) (fldIx c) (by omega),
+        Vector.getElem_set_ne (fldIx _) (fldIx c) (by omega),
+        Vector.getElem_set_ne (hdrIx _) (fldIx c) (by omega)]
+      exact ((h4 c hc).2).symm
+  · have := (cls k).isLt
+    rw [h5]
+    unfold Store.heapHdr
+    rw [k2, Vector.getElem_set_ne (fldIx _) heapHdrIx (by omega),
+      Vector.getElem_set_ne (hdrIx _) heapHdrIx (by omega),
+      Vector.getElem_set_ne (fldIx _) heapHdrIx (by omega),
+      Vector.getElem_set_ne (hdrIx _) heapHdrIx (by omega)]
+  · have := (cls k).isLt
+    rw [h6]
+    unfold Store.heapMem
+    rw [k2, Vector.getElem_set_ne (fldIx _) heapFldIx (by omega),
+      Vector.getElem_set_ne (hdrIx _) heapFldIx (by omega),
+      Vector.getElem_set_ne (fldIx _) heapFldIx (by omega),
+      Vector.getElem_set_ne (hdrIx _) heapFldIx (by omega)]
 
-theorem allocTabW_post (t : Table) (ht : TabWf t) (k : K) (wr : Mem → Nat → Mem) (j v : Nat) :
-    allocTabW t k (fun m base => (wr m base).write (base + j) v) =
-      (match allocTabW t k wr with
-       | ⟨hdr, fld, next, head⟩ =>
-         ⟨hdr, fld.write (slotBase (slotWidth k) (claim t (kindIdx k)).1 + j) v, next, head⟩) := by
-  unfold allocTabW
-  rw [claim_eq ht (kindIdx k)]
-  simp only
-  rw [baseOf_claimSlot ht (slotWidth k)]
-
-/-- One more write at the end of an allocation's run of writes is that write on the table the
+/-- More writes at the end of an allocation's run of writes are those writes on the memory the
 allocation left: the address the run is handed is the address of the new object's slot, which is
-`baseOf_claimSlot`. This is what lets a word of a new object be written in the one pass that
-writes its fields rather than by taking its table out again. -/
+`baseOf_claimSlot`. This is what lets words of a new object be written in the one pass that writes
+its fields rather than by taking its memory out again. -/
+theorem allocW_then (st : Store K) (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    (g : Nat → Mem → Mem) :
+    st.allocW k (fun m base => g base (wr m base)) =
+      ((st.allocW k wr).1,
+        (st.allocW k wr).2.modifyFld (cls k)
+          (g (slotBase (slotWidth k) (st.allocW k wr).1.raw))) := by
+  have hn : (st.tab (cls k)).next ≠ 0 := by
+    have := next_pos (hw.tabs (cls k)); omega
+  have hs : (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.1
+      = claimSlot (st.tab (cls k)) := by
+    have := congrArg (fun q => q.2.1) (claimM_eq st _ hn (kindIdx k))
+    rw [claim_eq (hw.tabs (cls k))] at this
+    exact this.symm
+  have hr : (st.allocW k wr).1.raw = mkRaw (claimSlot (st.tab (cls k)))
+      (claimGen (st.tab (cls k))) := by
+    rw [fst_allocW hw, claim_eq (hw.tabs (cls k))]
+  have hb : slotBase (slotWidth k) (st.allocW k wr).1.raw
+      = baseOf (slotWidth k) (claimSlot (st.tab (cls k))) := by
+    rw [hr, baseOf_claimSlot (hw.tabs (cls k))]
+  refine Prod.ext (by rw [fst_allocW_raw, fst_allocW_raw]) ?_
+  refine Store.ext_mem (fun c => ?_) (fun c => ?_) ?_ ?_
+  · rw [hmem_modifyFld, hmem_allocW, hmem_allocW]
+  · by_cases hc : cls k = c
+    · subst hc
+      rw [fmem_modifyFld_self, fmem_allocW, fmem_allocW, ite_eq_left rfl, ite_eq_left rfl, hs, hb]
+    · rw [fmem_modifyFld_other _ _ _ hc, fmem_allocW, fmem_allocW, ite_eq_right hc,
+        ite_eq_right hc]
+  · rw [heapHdr_modifyFld, heapHdr_allocW, heapHdr_allocW]
+  · rw [heapMem_modifyFld, heapMem_allocW, heapMem_allocW]
+
+/-- One more write at the end of an allocation's run of writes is that write on the memory the
+allocation left. -/
 theorem allocW_post (st : Store K) (hw : Wf st) (k : K) (wr : Mem → Nat → Mem) (j v : Nat) :
     st.allocW k (fun m base => (wr m base).write (base + j) v) =
       ((st.allocW k wr).1,
-        (st.allocW k wr).2.modifyTab (cls k) fun t =>
-          match t with
-          | ⟨hdr, fld, next, head⟩ =>
-            ⟨hdr, fld.write (slotBase (slotWidth k) (st.allocW k wr).1.raw + j) v, next,
-              head⟩) := by
-  rw [allocW_eq' st k (fun m base => (wr m base).write (base + j) v), allocW_eq' st k wr]
-  simp only
-  rw [Prod.mk.injEq]
-  refine ⟨rfl, ?_⟩
-  rw [modifyTab_eq]
-  congr 1
-  rw [show (⟨st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (ixLt (cls k))⟩
-        : Store K).tabs = st.tabs.set (cls k).val (allocTabW (st.tab (cls k)) k wr) (ixLt (cls k))
-      from rfl, Vector.getElem_set_self (ixLt (cls k)), Vector.set_set]
-  exact congrArg (fun T => st.tabs.set (cls k).val T (ixLt (cls k)))
-    (allocTabW_post (st.tab (cls k)) (hw.tabs (cls k)) k wr j v)
+        (st.allocW k wr).2.modifyFld (cls k) fun m =>
+          m.write (slotBase (slotWidth k) (st.allocW k wr).1.raw + j) v) :=
+  allocW_then st hw k wr fun base m => m.write (base + j) v
 
-theorem tab_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) (c : Fin numCls) :
+theorem fst_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f) :
+    ((st.alloc k init).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 :=
+  fst_allocW hw k _
+
+theorem tab_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
+    (c : Fin numCls) :
     (st.alloc k init).2.tab c =
       if c = cls k then allocTab (st.tab (cls k)) k init else st.tab c := by
-  rw [alloc_eq]
-  show (st.tabs.set (cls k).val
-    (allocTab (st.tab (cls k)) k init) (ixLt (cls k)))[c.val] = _
-  by_cases e : c = cls k
-  · rw [ite_eq_left e, e, Vector.getElem_set_self]
-  · rw [ite_eq_right e,
-      Vector.getElem_set_ne (ixLt (cls k)) (ixLt c) (fun ee => e (Fin.ext ee.symm))]
-    rfl
+  have hs : claimSlot (st.tab (cls k)) ≠ 0 := by
+    have h := hw.tabs (cls k)
+    have := next_pos h
+    unfold claimSlot
+    split
+    · omega
+    · rename_i hh; simpa using hh
+  unfold Store.alloc
+  rw [tab_allocW hw k (safe_initFields_slot hs init _)]
+  rfl
 
 /-- What a table keeps true depends on its header, `next` and free-list head, not on its fields. -/
 theorem tabWf_of_hdr {t t' : Table} (h : TabWf t) (hh : t'.hdr = t.hdr) (hn : t'.next = t.next)
@@ -1057,7 +1507,7 @@ theorem tabWf_allocTab {t : Table} (h : TabWf t) (k : K) (init : (f : Field k) �
 theorem wf_alloc {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) → Ty f) :
     Wf (st.alloc k init).2 := by
   refine ⟨fun c => ?_⟩
-  rw [tab_alloc st k init c]
+  rw [tab_alloc h k init c]
   by_cases e : c = cls k
   · rw [ite_eq_left e]
     exact tabWf_allocTab (h.tabs (cls k)) k init
@@ -1145,7 +1595,7 @@ private theorem hdr_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
     ((st.alloc k init).2.tab (cls k)).hdr =
       (st.tab (cls k)).hdr.write (claimSlot (st.tab (cls k)))
         (mkHdr (kindIdx k) (claimGen (st.tab (cls k)))) := by
-  rw [tab_alloc, ite_eq_left rfl]
+  rw [tab_alloc hw, ite_eq_left rfl]
   unfold allocTab
   rw [claim_eq (hw.tabs (cls k))]
 
@@ -1153,7 +1603,7 @@ private theorem fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
     ((st.alloc k init).2.tab (cls k)).fld =
       initFields (K := K) (st.tab (cls k)).fld
         (slotBase (slotWidth k) (st.alloc k init).1.raw) init (fields k) := by
-  rw [tab_alloc, ite_eq_left rfl, fst_alloc]
+  rw [tab_alloc hw, ite_eq_left rfl, fst_alloc hw]
   unfold allocTab
   rw [claim_eq (hw.tabs (cls k))]
   dsimp only
@@ -1175,7 +1625,7 @@ theorem read_fld_alloc {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k)
     unfold off at hf
     unfold slotEnd
     omega
-  · rw [tab_alloc, ite_eq_right hc]
+  · rw [tab_alloc hw, ite_eq_right hc]
 
 /-- `alloc` returns a pointer that was dead and is now alive with the given fields, and leaves
 every other object as it was. -/
@@ -1191,7 +1641,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
   -- The pointer, its slot and its generation.
   have hgle : claimGen (st.tab (cls k)) ≤ maxGen := by unfold claimGen; omega
   have hraw : ((st.alloc k init).1).raw = mkRaw (claimSlot (st.tab (cls k))) (claimGen (st.tab (cls k))) := by
-    rw [fst_alloc st k init, claim_eq hT (kindIdx k)]
+    rw [fst_alloc h k init, claim_eq hT (kindIdx k)]
   have hslot : slotOf ((st.alloc k init).1).raw = claimSlot (st.tab (cls k)) := by
     rw [hraw, slotOf_mkRaw _ hgle]
   have hgenp : genOf ((st.alloc k init).1).raw = claimGen (st.tab (cls k)) := by
@@ -1216,7 +1666,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
       exact read_initFields _ _ init (fields k) (mem_fields f) i _
     rw [hread, (codec f).decN_encN]
   by_cases hc : cls k' = cls k
-  case neg => exact same_of_tab_eq q (by rw [tab_alloc, ite_eq_right hc])
+  case neg => exact same_of_tab_eq q (by rw [tab_alloc h, ite_eq_right hc])
   by_cases hs : slotOf q.raw = claimSlot (st.tab (cls k))
   · -- Only the new pointer can be alive at the claimed slot.
     refine same_of_dead q ?_ ?_
@@ -1229,8 +1679,7 @@ theorem alloc_fresh {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) →
       rw [ha, mkHdr_alive _ (genOf_le _)] at hdead
       contradiction
   have hq : (st.alloc k init).2.alive q = st.alive q := by
-    unfold Store.alive
-    simp only [aliveRaw_eq, hc, hdr_alloc h k init, Mem.read_write_of_ne _ _ hs]
+    simp only [Store.alive_def, aliveRaw_eq, hc, hdr_alloc h k init, Mem.read_write_of_ne _ _ hs]
   refine ⟨hq, fun g => ?_⟩
   simp only [Store.get_eq, hq]
   have hreadeq : readF ((st.alloc k init).2.tab (cls k')) (slotBase (slotWidth k') q.raw) g =
@@ -1300,16 +1749,106 @@ theorem set_set_self (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v w : Ty 
     (st.set p f v).set p f w = st.set p f w := by
   rw [Store.set_eq, alive_set]
   by_cases hp : st.alive p = true
-  · simp only [Store.set_eq, hp, ite_true, modifyTab_modifyTab_self]
-    congr 1
-    funext t
-    cases t
-    congr 1
+  · simp only [Store.set_eq, hp, ite_true]
+    rw [modifyFld_modifyFld_self]
+    refine Store.modifyFld_congr st _ ?_
     apply Mem.ext
     intro j
     simp only [read_writeField]
     split <;> rfl
   · simp only [Store.set_eq, ite_eq_right hp]
+
+/-- A claim reads word `0` of the field memory and writes it, so it goes past a write that keeps
+away from that word. -/
+theorem claimM_safe (hdr fld : Mem) (kd : Nat) {g : Mem → Mem} (hg : Safe g) :
+    claimM hdr (g fld) kd =
+      ((claimM hdr fld kd).1, (claimM hdr fld kd).2.1, (claimM hdr fld kd).2.2.1,
+        g (claimM hdr fld kd).2.2.2) := by
+  unfold claimM
+  dsimp only
+  split
+  · simp only [(hg fld).1, (hg fld).2]
+  · rfl
+
+/-- An allocation and a write of a field memory commute, when the write keeps away from word `0`
+and commutes with the writes of the new object. -/
+theorem allocW_modifyFld (st : Store K) (c : Fin numCls) (k' : K) (wr : Mem → Nat → Mem)
+    {g : Mem → Mem} (hg : Safe g)
+    (h : c = cls k' → ∀ m : Mem,
+      wr (g m) (baseOf (slotWidth k') (claimM (st.hmem c) (st.fmem c) (kindIdx k')).2.1)
+        = g (wr m (baseOf (slotWidth k') (claimM (st.hmem c) (st.fmem c) (kindIdx k')).2.1))) :
+    (st.modifyFld c g).allocW k' wr
+      = ((st.allocW k' wr).1, (st.allocW k' wr).2.modifyFld c g) := by
+  have hcl : cls k' = c →
+      claimM ((st.modifyFld c g).hmem (cls k')) ((st.modifyFld c g).fmem (cls k')) (kindIdx k')
+      = ((claimM (st.hmem c) (st.fmem c) (kindIdx k')).1,
+          (claimM (st.hmem c) (st.fmem c) (kindIdx k')).2.1,
+          (claimM (st.hmem c) (st.fmem c) (kindIdx k')).2.2.1,
+          g (claimM (st.hmem c) (st.fmem c) (kindIdx k')).2.2.2) := by
+    intro e; subst e
+    rw [hmem_modifyFld, fmem_modifyFld_self, claimM_safe _ _ _ hg]
+  have hne : cls k' ≠ c →
+      claimM ((st.modifyFld c g).hmem (cls k')) ((st.modifyFld c g).fmem (cls k')) (kindIdx k')
+      = claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k') := by
+    intro e
+    rw [hmem_modifyFld, fmem_modifyFld_other _ _ _ (Ne.symm e)]
+  refine Prod.ext ?_ (Store.ext_mem (fun d => ?_) (fun d => ?_) ?_ ?_)
+  · dsimp only
+    rw [fst_allocW_raw, fst_allocW_raw]
+    by_cases e : cls k' = c
+    · subst e
+      simp only [hmem_modifyFld, fmem_modifyFld_self, claimM_safe _ _ _ hg]
+    · simp only [hmem_modifyFld, fmem_modifyFld_other _ _ _ (Ne.symm e)]
+  · dsimp only
+    rw [hmem_modifyFld, hmem_allocW, hmem_allocW]
+    by_cases e : cls k' = c
+    · subst e
+      simp only [hmem_modifyFld, fmem_modifyFld_self, claimM_safe _ _ _ hg]
+    · simp only [hmem_modifyFld, fmem_modifyFld_other _ _ _ (Ne.symm e)]
+  · dsimp only
+    by_cases ed : cls k' = d
+    · subst ed
+      rw [fmem_allocW, ite_eq_left rfl]
+      by_cases e : cls k' = c
+      · subst e
+        rw [hcl rfl, fmem_modifyFld_self, fmem_allocW, ite_eq_left rfl]
+        exact h rfl _
+      · rw [hne e, fmem_modifyFld_other _ _ _ (Ne.symm e), fmem_allocW, ite_eq_left rfl]
+    · rw [fmem_allocW, ite_eq_right ed]
+      by_cases ec : c = d
+      · subst ec
+        rw [fmem_modifyFld_self, fmem_modifyFld_self, fmem_allocW, ite_eq_right ed]
+      · rw [fmem_modifyFld_other _ _ _ ec, fmem_modifyFld_other _ _ _ ec, fmem_allocW,
+          ite_eq_right ed]
+  · dsimp only
+    rw [heapHdr_modifyFld, heapHdr_allocW, heapHdr_allocW, heapHdr_modifyFld]
+  · dsimp only
+    rw [heapMem_modifyFld, heapMem_allocW, heapMem_allocW, heapMem_modifyFld]
+
+/-- The slot a claim takes in the class of a live object is not that object's. -/
+theorem claimM_slot_ne {st : Store K} (hw : Wf st) {k k' : K} (p : Ptr k) (hp : st.alive p)
+    (hc : cls k = cls k') :
+    slotOf p.raw ≠ (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1 ∧
+      (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1 ≠ 0 := by
+  have ht := hw.tabs (cls k')
+  have hn : (st.tab (cls k')).next ≠ 0 := by have := next_pos ht; omega
+  have hs : (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1
+      = claimSlot (st.tab (cls k')) := by
+    have := congrArg (fun q => q.2.1) (claimM_eq st _ hn (kindIdx k'))
+    rw [claim_eq ht] at this
+    exact this.symm
+  rw [hs]
+  constructor
+  · intro h
+    have hd := (claim_slot_dead ht).1
+    have hl := (alive_iff st p).mp hp
+    rw [hc, h] at hl
+    rw [hl, mkHdr_alive _ (genOf_le _)] at hd
+    contradiction
+  · unfold claimSlot
+    split
+    · exact hn
+    · rename_i hh; simpa using hh
 
 /-- Allocation and a write to a live object commute. The handle returned is unchanged too. -/
 theorem alloc_set {st : Store K} (hw : Wf st) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
@@ -1328,34 +1867,11 @@ theorem alloc_set {st : Store K} (hw : Wf st) {k : K} (p : Ptr k) (f : Field k) 
       rw [he', (alloc_fresh hw k init).2.1] at hp
       contradiction
     · exact Or.inl hk
-  let upd := fun t : Table =>
-    { t with fld := writeField t.fld (off (slotWidth k) p.raw (index f)) f v }
-  have eq (u : Store K) : u.alloc k' init =
-      (⟨(claim (u.tab (cls k')) (kindIdx k')).1⟩,
-        u.modifyTab (cls k') (fun t => allocTab t k' init)) := by
-    rw [alloc_eq, modifyTab_eq]; rfl
+  have hr := Store.slot_ne_zero_of_alive hp
   rw [Store.set_eq (st.alloc k' init).2, ite_eq_left ha, Store.set_eq, ite_eq_left hp]
-  change (st.modifyTab (cls k) upd).alloc k' init =
-    ((st.alloc k' init).1, (st.alloc k' init).2.modifyTab (cls k) upd)
-  rw [eq, eq st]
-  by_cases hc : cls k = cls k'
-  · rw [hc, tab_modifyTab_self, modifyTab_modifyTab_self, modifyTab_modifyTab_self]
-    -- A live slot cannot be the dead slot at the free-list head or the next unused slot.
-    have ht := hw.tabs (cls k')
-    have hs : slotOf p.raw ≠ claimSlot (st.tab (cls k')) := by
-      intro h
-      have hd := (claim_slot_dead ht).1
-      have hl := (alive_iff st p).mp hp
-      rw [hc, h] at hl
-      rw [hl, mkHdr_alive _ (genOf_le _)] at hd
-      contradiction
-    have hu : TabWf (upd (st.tab (cls k'))) := tabWf_fld ht _
-    have proj : st.tabs[(cls k').val] = st.tab (cls k') := rfl
-    have slot : claimSlot (upd (st.tab (cls k'))) = claimSlot (st.tab (cls k')) := rfl
-    simp only [modifyTab_eq, proj, allocTab, claim_eq ht, claim_eq hu, slot]
-    simp only [upd, initFields_writeField p f v init _ hc hs]
-    rfl
-  · rw [tab_modifyTab_other _ _ _ hc, modifyTab_modifyTab_comm _ _ _ hc]
+  refine allocW_modifyFld st _ k' _ (safe_writeField_slot hr f v) fun hc m => ?_
+  rw [hc]
+  exact initFields_writeField p f v init _ hc (claimM_slot_ne hw p hp hc).1 (fields k') m
 
 /-! ## A freed pointer stays dead
 
@@ -1419,7 +1935,7 @@ theorem freed_alloc {st : Store K} (hwf : Wf st) {k : K} (p : Ptr k) (k' : K)
   unfold Freed at h ⊢
   by_cases hc : cls k = cls k'
   case neg =>
-    rw [tab_alloc, ite_eq_right hc]
+    rw [tab_alloc hwf, ite_eq_right hc]
     exact h
   rw [hc] at h
   rw [hc, hdr_alloc hwf k' init]
@@ -1447,7 +1963,8 @@ theorem wf_set {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (f : Field k) (v :
     Wf (st.set p f v) := by
   rw [Store.set_eq]
   split
-  · exact wf_modifyTab h _ _ (tabWf_fld (h.tabs (cls k)) _)
+  · rename_i hp
+    exact wf_modifyFld h _ (safe_writeField_slot (Store.slot_ne_zero_of_alive hp) f v)
   · exact h
 
 /-- `setA` is the field write of a live pointer, so it keeps the invariant. -/
@@ -1481,7 +1998,7 @@ theorem hdr_alloc_dead {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k)
       exact (claim_slot_dead (hw.tabs (cls k))).1
     · rw [hdr_alloc hw k init, Mem.read_write_of_ne _ _ hs] at h
       exact h
-  · rw [tab_alloc, ite_eq_right e] at h
+  · rw [tab_alloc hw, ite_eq_right e] at h
     exact h
 
 /-- The header of a live object's slot is a live header. -/
@@ -1500,34 +2017,128 @@ The second allocator, `vmalloc` and `vfree` over size classes, is below, under "
 allocator". Its blocks *are* reused, so its laws are not of that shape: which block it hands out
 depends on the free lists, and what keeps the blocks apart is `VecWf`, not the top alone.
 
-The heap is an entry of the vector next to the classes' tables, and no class is that entry, so the
-two halves of this section — the heap operations leave every class's table alone, and the slot-map
-operations leave the heap's table alone — are statements about two different indices of one vector.
+The heap has two memories of its own after the classes', so the two halves of this section — the
+heap operations leave every class's table alone, and the slot-map operations leave the heap's table
+alone — are statements about different memories of one array.
 -/
 
-theorem Store.heapIx_ne (c : Fin numCls) : c.val ≠ Store.heapIx := Nat.ne_of_lt c.isLt
+/-- A change of the heap's table that does not read or write word `0` of its first memory, which is
+where the top is kept, nor use the `freeHead` it has no word for. -/
+def HeapSafe (f : Table → Table) : Prop :=
+  ∀ (h d : Mem) (n : Nat),
+    f ⟨h.write 0 0, d, n, 0⟩ =
+      ⟨(f ⟨h, d, n, 0⟩).hdr.write 0 0, (f ⟨h, d, n, 0⟩).fld, (f ⟨h, d, n, 0⟩).next, 0⟩
 
-/-- The heap's table after a `modifyHeap`. -/
-theorem heapTab_modifyHeap (st : Store K) (f : Table → Table) :
-    (st.modifyHeap f).heapTab = f st.heapTab := by
-  cases st with
-  | mk tabs =>
-    simp only [Store.modifyHeap, clearTab_eq, Vector.set_set, Store.heapTab]
-    exact Vector.getElem_set_self _
+/-- The blocks, the top and the heads, as the view holds them. -/
+theorem heapRead_tab (st : Store K) (a : Nat) : st.heapRead a = st.heapTab.fld.read a := rfl
+
+theorem heapTop_tab (st : Store K) : st.heapTop = st.heapTab.next := rfl
+
+/-- A class's head is the word of the view one above its class number: word `0` is the top. -/
+theorem heapHead_eq (st : Store K) (c : Nat) : st.heapHead c = st.heapTab.hdr.read (c + 1) :=
+  (Mem.read_write_of_ne _ _ (Nat.succ_ne_zero c)).symm
+
+/-! #### What running on the heap does to the memories -/
+
+theorem hmem_withHeap {α : Type} (st : Store K) (f : Table → α × Table) (c : Fin numCls) :
+    (st.withHeap f).2.hmem c = st.hmem c := by
+  have := c.isLt
+  unfold Store.withHeap Store.hmem
+  dsimp only
+  rw [Vector.getElem_set_ne heapFldIx (hdrIx c) (by omega),
+    Vector.getElem_set_ne heapHdrIx (hdrIx c) (by omega),
+    Vector.getElem_set_ne heapFldIx (hdrIx c) (by omega),
+    Vector.getElem_set_ne heapHdrIx (hdrIx c) (by omega)]
+
+theorem fmem_withHeap {α : Type} (st : Store K) (f : Table → α × Table) (c : Fin numCls) :
+    (st.withHeap f).2.fmem c = st.fmem c := by
+  have := c.isLt
+  unfold Store.withHeap Store.fmem
+  dsimp only
+  rw [Vector.getElem_set_ne heapFldIx (fldIx c) (by omega),
+    Vector.getElem_set_ne heapHdrIx (fldIx c) (by omega),
+    Vector.getElem_set_ne heapFldIx (fldIx c) (by omega),
+    Vector.getElem_set_ne heapHdrIx (fldIx c) (by omega)]
+
+theorem withHeap_fst {α : Type} (st : Store K) (f : Table → α × Table) :
+    (st.withHeap f).1 = (f ⟨st.heapHdr, st.heapMem, st.heapHdr.read 0, 0⟩).1 := rfl
+
+theorem heapHdr_withHeap {α : Type} (st : Store K) (f : Table → α × Table) :
+    (st.withHeap f).2.heapHdr =
+      (f ⟨st.heapHdr, st.heapMem, st.heapHdr.read 0, 0⟩).2.hdr.write 0
+        (f ⟨st.heapHdr, st.heapMem, st.heapHdr.read 0, 0⟩).2.next := by
+  change (st.withHeap f).2.mems[2 * numCls]'heapHdrIx = _
+  unfold Store.withHeap
+  dsimp only
+  rw [Vector.getElem_set_ne heapFldIx heapHdrIx (by omega), Vector.getElem_set_self]
+  rfl
+
+theorem heapMem_withHeap {α : Type} (st : Store K) (f : Table → α × Table) :
+    (st.withHeap f).2.heapMem =
+      (f ⟨st.heapHdr, st.heapMem, st.heapHdr.read 0, 0⟩).2.fld := by
+  change (st.withHeap f).2.mems[2 * numCls + 1]'heapFldIx = _
+  unfold Store.withHeap
+  dsimp only
+  rw [Vector.getElem_set_self]
+  rfl
 
 /-- A heap operation changes no class's table. -/
 theorem tab_modifyHeap (st : Store K) (f : Table → Table) (c : Fin numCls) :
-    (st.modifyHeap f).tab c = st.tab c := by
-  cases st with
-  | mk tabs =>
-    simp only [Store.modifyHeap, clearTab_eq, Vector.set_set, Store.tab]
-    exact Vector.getElem_set_ne _ _ (fun e => Store.heapIx_ne c e.symm)
+    (st.modifyHeap f).tab c = st.tab c :=
+  Store.tab_of_mem (hmem_withHeap _ _ _) (fmem_withHeap _ _ _)
 
-/-- A write to a class's table leaves the heap's table alone. -/
-theorem heapTab_modifyTab (st : Store K) (c : Fin numCls) (g : Table → Table) :
-    (st.modifyTab c g).heapTab = st.heapTab := by
-  rw [modifyTab_eq]
-  exact Vector.getElem_set_ne (ixLt c) Store.heapIx_lt (fun e => Store.heapIx_ne c e)
+/-- The heap's table after a `modifyHeap`. -/
+theorem heapTab_modifyHeap (st : Store K) {f : Table → Table} (hf : HeapSafe f) :
+    (st.modifyHeap f).heapTab = f st.heapTab := by
+  have e := hf st.heapHdr st.heapMem (st.heapHdr.read 0)
+  unfold Store.modifyHeap Store.heapTab
+  rw [heapHdr_withHeap, heapMem_withHeap, Mem.write_write_self, Mem.read_write_self, e]
+
+theorem hmem_modifyHeapMem (st : Store K) (g : Mem → Mem) (c : Fin numCls) :
+    (st.modifyHeapMem g).hmem c = st.hmem c := by
+  have := c.isLt
+  unfold Store.modifyHeapMem Store.hmem
+  dsimp only
+  rw [Vector.getElem_set_ne heapFldIx (hdrIx c) (by omega),
+    Vector.getElem_set_ne heapFldIx (hdrIx c) (by omega)]
+
+theorem fmem_modifyHeapMem (st : Store K) (g : Mem → Mem) (c : Fin numCls) :
+    (st.modifyHeapMem g).fmem c = st.fmem c := by
+  have := c.isLt
+  unfold Store.modifyHeapMem Store.fmem
+  dsimp only
+  rw [Vector.getElem_set_ne heapFldIx (fldIx c) (by omega),
+    Vector.getElem_set_ne heapFldIx (fldIx c) (by omega)]
+
+theorem heapHdr_modifyHeapMem (st : Store K) (g : Mem → Mem) :
+    (st.modifyHeapMem g).heapHdr = st.heapHdr := by
+  change (st.modifyHeapMem g).mems[2 * numCls]'heapHdrIx = st.mems[2 * numCls]'heapHdrIx
+  unfold Store.modifyHeapMem
+  dsimp only
+  rw [Vector.getElem_set_ne heapFldIx heapHdrIx (by omega),
+    Vector.getElem_set_ne heapFldIx heapHdrIx (by omega)]
+
+theorem heapMem_modifyHeapMem (st : Store K) (g : Mem → Mem) :
+    (st.modifyHeapMem g).heapMem = g st.heapMem := by
+  change (st.modifyHeapMem g).mems[2 * numCls + 1]'heapFldIx = _
+  unfold Store.modifyHeapMem
+  dsimp only
+  rw [Vector.getElem_set_self]
+  rfl
+
+theorem tab_modifyHeapMem (st : Store K) (g : Mem → Mem) (c : Fin numCls) :
+    (st.modifyHeapMem g).tab c = st.tab c :=
+  Store.tab_of_mem (hmem_modifyHeapMem _ _ _) (fmem_modifyHeapMem _ _ _)
+
+theorem heapTab_modifyHeapMem (st : Store K) (g : Mem → Mem) :
+    (st.modifyHeapMem g).heapTab =
+      ⟨st.heapTab.hdr, g st.heapTab.fld, st.heapTab.next, st.heapTab.freeHead⟩ := by
+  simp only [Store.heapTab, heapHdr_modifyHeapMem, heapMem_modifyHeapMem]
+
+/-- A write to a class's field memory leaves the heap's table alone. -/
+theorem heapHead_modifyHeapMem (st : Store K) (g : Mem → Mem) (c : Nat) :
+    (st.modifyHeapMem g).heapHead c = st.heapHead c := by
+  simp only [Store.heapHead, heapHdr_modifyHeapMem]
 
 /-! ### What a heap operation does to the heap -/
 
@@ -1537,24 +2148,36 @@ theorem malloc_fst (st : Store K) (n : Nat) : (st.malloc n).1 = st.heapTop := by
 
 /-- `malloc` as a change to the heap's table: the top moves `n` words and nothing is written. -/
 theorem malloc_eq (st : Store K) (n : Nat) :
-    (st.malloc n).2 = st.modifyHeap fun t => ⟨t.hdr, t.fld, t.next + n, t.freeHead⟩ := by
-  cases st with
-  | mk tabs => simp [Store.malloc, Store.modifyHeap, clearTab_eq, Vector.set_set]
+    (st.malloc n).2 = st.modifyHeap fun t => ⟨t.hdr, t.fld, t.next + n, t.freeHead⟩ := rfl
 
-theorem heapTop_malloc (st : Store K) (n : Nat) : (st.malloc n).2.heapTop = st.heapTop + n := by
-  rw [malloc_eq]; simp only [Store.heapTop, heapTab_modifyHeap]
+theorem heapSafe_bump (g : Mem → Nat → Mem) (n : Nat) :
+    HeapSafe fun t => ⟨t.hdr, g t.fld t.next, t.next + n, t.freeHead⟩ := fun _ _ _ => rfl
+
+theorem heapTab_malloc_eq (st : Store K) (n : Nat) :
+    (st.malloc n).2.heapTab =
+      ⟨st.heapTab.hdr, st.heapTab.fld, st.heapTab.next + n, st.heapTab.freeHead⟩ := by
+  rw [malloc_eq, heapTab_modifyHeap st (heapSafe_bump (fun m _ => m) n)]
+
+theorem heapTop_malloc (st : Store K) (n : Nat) : (st.malloc n).2.heapTop = st.heapTop + n :=
+  congrArg Table.next (heapTab_malloc_eq st n)
 
 /-- `malloc` writes nothing: every address of the heap reads as before. -/
 theorem heapRead_malloc (st : Store K) (n a : Nat) :
-    (st.malloc n).2.heapRead a = st.heapRead a := by
-  rw [malloc_eq]; simp only [Store.heapRead, heapTab_modifyHeap]
+    (st.malloc n).2.heapRead a = st.heapRead a :=
+  congrArg (fun t => t.fld.read a) (heapTab_malloc_eq st n)
 
-theorem heapTop_heapWrite (st : Store K) (a v : Nat) : (st.heapWrite a v).heapTop = st.heapTop := by
-  simp only [Store.heapWrite, Store.heapTop, heapTab_modifyHeap]
+theorem heapTab_heapWrite (st : Store K) (a v : Nat) :
+    (st.heapWrite a v).heapTab =
+      ⟨st.heapTab.hdr, st.heapTab.fld.write a v, st.heapTab.next, st.heapTab.freeHead⟩ :=
+  heapTab_modifyHeapMem st _
+
+theorem heapTop_heapWrite (st : Store K) (a v : Nat) : (st.heapWrite a v).heapTop = st.heapTop :=
+  congrArg Table.next (heapTab_heapWrite st a v)
 
 theorem heapRead_heapWrite (st : Store K) (a v j : Nat) :
     (st.heapWrite a v).heapRead j = if j = a then v else st.heapRead j := by
-  simp only [Store.heapWrite, Store.heapRead, heapTab_modifyHeap, Mem.read_write]
+  have := congrArg (fun t => t.fld.read j) (heapTab_heapWrite st a v)
+  exact this.trans (Mem.read_write _ _ _ _)
 
 @[simp] theorem heapRead_heapWrite_self (st : Store K) (a v : Nat) :
     (st.heapWrite a v).heapRead a = v := by
@@ -1591,13 +2214,19 @@ theorem mallocWrite_fst (st : Store K) (ws : Array Nat) : (st.mallocWrite ws).1 
 
 theorem mallocWrite_eq (st : Store K) (ws : Array Nat) :
     (st.mallocWrite ws).2 =
-      st.modifyHeap fun t => ⟨t.hdr, writeWords t.fld t.next ws, t.next + ws.size, t.freeHead⟩ := by
-  cases st with
-  | mk tabs => simp [Store.mallocWrite, Store.modifyHeap, clearTab_eq, Vector.set_set]
+      st.modifyHeap fun t => ⟨t.hdr, writeWords t.fld t.next ws, t.next + ws.size, t.freeHead⟩ :=
+  rfl
+
+theorem heapTab_mallocWrite_eq (st : Store K) (ws : Array Nat) :
+    (st.mallocWrite ws).2.heapTab =
+      ⟨st.heapTab.hdr, writeWords st.heapTab.fld st.heapTab.next ws, st.heapTab.next + ws.size,
+        st.heapTab.freeHead⟩ := by
+  rw [mallocWrite_eq,
+    heapTab_modifyHeap st (heapSafe_bump (fun m a => writeWords m a ws) ws.size)]
 
 theorem heapTop_mallocWrite (st : Store K) (ws : Array Nat) :
-    (st.mallocWrite ws).2.heapTop = st.heapTop + ws.size := by
-  rw [mallocWrite_eq]; simp only [Store.heapTop, heapTab_modifyHeap]
+    (st.mallocWrite ws).2.heapTop = st.heapTop + ws.size :=
+  congrArg Table.next (heapTab_mallocWrite_eq st ws)
 
 /-- A block that was allocated and written reads back its words at the block's addresses, and
 everything else reads as it did: below the block that is every earlier block, untouched. -/
@@ -1605,9 +2234,8 @@ theorem heapRead_mallocWrite (st : Store K) (ws : Array Nat) (j : Nat) :
     (st.mallocWrite ws).2.heapRead j =
       if st.heapTop ≤ j ∧ j < st.heapTop + ws.size then ws.getD (j - st.heapTop) 0
       else st.heapRead j := by
-  rw [mallocWrite_eq]
-  simp only [Store.heapRead, Store.heapTop, heapTab_modifyHeap, read_writeWords]
-  rfl
+  have := congrArg (fun t => t.fld.read j) (heapTab_mallocWrite_eq st ws)
+  exact this.trans (read_writeWords _ _ _ _)
 
 /-- Word `i` of a block that was allocated and written. -/
 theorem heapRead_mallocWrite_block (st : Store K) (ws : Array Nat) {i : Nat} (h : i < ws.size) :
@@ -1627,7 +2255,7 @@ theorem mallocWrite_eq_malloc (st : Store K) (ws : Array Nat) :
     (st.mallocWrite ws).2.heapTab = ⟨(st.malloc ws.size).2.heapTab.hdr,
       writeWords (st.malloc ws.size).2.heapTab.fld st.heapTop ws,
       (st.malloc ws.size).2.heapTab.next, (st.malloc ws.size).2.heapTab.freeHead⟩ := by
-  rw [mallocWrite_eq, malloc_eq, heapTab_modifyHeap, heapTab_modifyHeap]
+  rw [heapTab_mallocWrite_eq, heapTab_malloc_eq]
   rfl
 
 /-! ### The size-class allocator
@@ -1694,39 +2322,71 @@ theorem szCls_add_eq_iff (n d : Nat) : szCls (n + d) = szCls n ↔ n + d ≤ 2 ^
   ⟨fun h => h ▸ le_two_pow_szCls (n + d),
    fun h => Nat.le_antisymm ((szCls_le_iff _ _).mpr h) (szCls_mono (Nat.le_add_right _ _))⟩
 
-theorem heapHead_modifyHeap (st : Store K) (f : Table → Table) (c : Nat) :
-    (st.modifyHeap f).heapHead c = (f st.heapTab).hdr.read c := by
-  simp only [Store.heapHead, heapTab_modifyHeap]
-
-/-- `modifyHeap` of nothing is nothing: the table is put back where it was taken from. -/
+/-- `modifyHeap` of nothing is nothing: the memories are put back where they were taken from. -/
 theorem modifyHeap_id (st : Store K) : (st.modifyHeap fun t => t) = st := by
-  cases st with
-  | mk tabs =>
-    simp only [Store.modifyHeap, clearTab_eq, Vector.set_set]
-    exact congrArg _ (Vector.set_getElem_self _)
+  refine Store.ext_mem (fun c => hmem_withHeap _ _ _) (fun c => fmem_withHeap _ _ _) ?_ ?_
+  · unfold Store.modifyHeap
+    rw [heapHdr_withHeap]
+    exact Mem.write_eq_self _ rfl
+  · unfold Store.modifyHeap
+    rw [heapMem_withHeap]
 
-theorem vmallocT_grow {t : Table} {n : Nat} (hc : t.hdr.read (szCls n) = 0) :
+theorem vmallocT_grow {t : Table} {n : Nat} (hc : t.hdr.read (szCls n + 1) = 0) :
     t.vmallocT n = (t.next, ⟨t.hdr, t.fld, t.next + 2 ^ szCls n, t.freeHead⟩) := by
   simp only [Table.vmallocT, hc, ite_true]
 
-theorem vmallocT_reuse {t : Table} {n : Nat} (hc : t.hdr.read (szCls n) ≠ 0) :
-    t.vmallocT n = (t.hdr.read (szCls n),
-      ⟨t.hdr.write (szCls n) (linkOf (t.fld.read (t.hdr.read (szCls n)))), t.fld, t.next,
+theorem vmallocT_reuse {t : Table} {n : Nat} (hc : t.hdr.read (szCls n + 1) ≠ 0) :
+    t.vmallocT n = (t.hdr.read (szCls n + 1),
+      ⟨t.hdr.write (szCls n + 1) (linkOf (t.fld.read (t.hdr.read (szCls n + 1)))), t.fld, t.next,
         t.freeHead⟩) := by
   simp only [Table.vmallocT, hc, ite_false]
 
+/-- `vmallocT` reads the heads above word `0`, so it does not see the top that is kept there. -/
+theorem vmallocT_write0 (h d : Mem) (top n : Nat) :
+    (⟨h.write 0 0, d, top, 0⟩ : Table).vmallocT n =
+      ((⟨h, d, top, 0⟩ : Table).vmallocT n |>.1,
+        ⟨((⟨h, d, top, 0⟩ : Table).vmallocT n).2.hdr.write 0 0,
+          ((⟨h, d, top, 0⟩ : Table).vmallocT n).2.fld,
+          ((⟨h, d, top, 0⟩ : Table).vmallocT n).2.next, 0⟩) := by
+  have hne : szCls n + 1 ≠ 0 := Nat.succ_ne_zero _
+  simp only [Table.vmallocT, Mem.read_write_of_ne _ _ hne]
+  split
+  · rfl
+  · rw [Mem.write_comm _ (Ne.symm hne)]
+
+theorem heapSafe_vmallocFn (n : Nat) (w : Nat → Nat) :
+    HeapSafe fun t => (t.vmallocFnT n w).2 := by
+  intro h d top
+  simp only [Table.vmallocFnT, vmallocT_write0]
+
+theorem heapSafe_vfreeT (a n : Nat) : HeapSafe fun t => t.vfreeT a n := by
+  intro h d top
+  have hne : szCls n + 1 ≠ 0 := Nat.succ_ne_zero _
+  unfold Table.vfreeT
+  dsimp only
+  split
+  · rfl
+  · dsimp only
+    rw [Mem.read_write_of_ne _ _ hne, Mem.write_comm _ (Ne.symm hne)]
+
 theorem vmallocFn_fst (st : Store K) (n : Nat) (w : Nat → Nat) :
     (st.vmallocFn n w).1 = (st.heapTab.vmallocT n).1 := by
-  cases st with
-  | mk tabs => simp only [Store.vmallocFn, Table.vmallocFnT, Store.heapTab]
+  unfold Store.vmallocFn
+  rw [withHeap_fst]
+  simp only [Table.vmallocFnT, Store.heapTab, vmallocT_write0]
 
 theorem vmallocFn_snd (st : Store K) (n : Nat) (w : Nat → Nat) :
     (st.vmallocFn n w).2 = st.modifyHeap fun t =>
       ⟨(t.vmallocT n).2.hdr, writeFnAux w (t.vmallocT n).1 n 0 (t.vmallocT n).2.fld,
-        (t.vmallocT n).2.next, (t.vmallocT n).2.freeHead⟩ := by
-  cases st with
-  | mk tabs =>
-    simp only [Store.vmallocFn, Store.modifyHeap, clearTab_eq, Vector.set_set, Table.vmallocFnT]
+        (t.vmallocT n).2.next, (t.vmallocT n).2.freeHead⟩ := rfl
+
+theorem heapTab_vmallocFn (st : Store K) (n : Nat) (w : Nat → Nat) :
+    (st.vmallocFn n w).2.heapTab =
+      ⟨(st.heapTab.vmallocT n).2.hdr,
+        writeFnAux w (st.heapTab.vmallocT n).1 n 0 (st.heapTab.vmallocT n).2.fld,
+        (st.heapTab.vmallocT n).2.next, (st.heapTab.vmallocT n).2.freeHead⟩ := by
+  rw [vmallocFn_snd]
+  exact heapTab_modifyHeap st (heapSafe_vmallocFn n w)
 
 /-- `vmallocFn` when the class's list is empty: the block is the old top. -/
 theorem vmallocFn_grow (st : Store K) (n : Nat) (w : Nat → Nat)
@@ -1738,12 +2398,13 @@ theorem vmallocFn_grow (st : Store K) (n : Nat) (w : Nat → Nat)
       if st.heapTop ≤ j ∧ j < st.heapTop + n then w (j - st.heapTop) else st.heapRead j) := by
   have hg : st.heapTab.vmallocT n =
       (st.heapTop, ⟨st.heapTab.hdr, st.heapTab.fld, st.heapTop + 2 ^ szCls n,
-        st.heapTab.freeHead⟩) := vmallocT_grow hc
+        st.heapTab.freeHead⟩) := vmallocT_grow (by rw [← heapHead_eq]; exact hc)
   refine ⟨by rw [vmallocFn_fst, hg], ?_, fun c => ?_, fun j => ?_⟩
-  · simp only [Store.heapTop, vmallocFn_snd, heapTab_modifyHeap, hg]
-  · simp only [Store.heapHead, vmallocFn_snd, heapTab_modifyHeap, hg]
-  · simp only [Store.heapRead, Store.heapTop, vmallocFn_snd, heapTab_modifyHeap, hg,
-      read_writeFnAux, Nat.add_zero]
+  · exact congrArg Table.next (heapTab_vmallocFn st n w) |>.trans (by rw [hg])
+  · simp only [heapHead_eq, heapTab_vmallocFn, hg]
+  · have := congrArg (fun t => t.fld.read j) (heapTab_vmallocFn st n w)
+    refine this.trans ?_
+    simp only [hg, read_writeFnAux, Nat.add_zero]
     rfl
 
 /-- `vmallocFn` when the class's list is not empty: the block is the list's first, and the head
@@ -1760,13 +2421,17 @@ theorem vmallocFn_reuse (st : Store K) (n : Nat) (w : Nat → Nat)
       else st.heapRead j) := by
   have hg : st.heapTab.vmallocT n =
       (st.heapHead (szCls n),
-        ⟨st.heapTab.hdr.write (szCls n) (linkOf (st.heapRead (st.heapHead (szCls n)))),
-          st.heapTab.fld, st.heapTop, st.heapTab.freeHead⟩) := vmallocT_reuse hc
+        ⟨st.heapTab.hdr.write (szCls n + 1) (linkOf (st.heapRead (st.heapHead (szCls n)))),
+          st.heapTab.fld, st.heapTop, st.heapTab.freeHead⟩) := by
+    rw [heapHead_eq]
+    exact vmallocT_reuse (by rw [← heapHead_eq]; exact hc)
   refine ⟨by rw [vmallocFn_fst, hg], ?_, fun c => ?_, fun j => ?_⟩
-  · simp only [Store.heapTop, vmallocFn_snd, heapTab_modifyHeap, hg]
-  · simp only [Store.heapHead, vmallocFn_snd, heapTab_modifyHeap, hg, Mem.read_write]
-  · simp only [Store.heapRead, Store.heapHead, vmallocFn_snd, heapTab_modifyHeap, hg,
-      read_writeFnAux, Nat.add_zero]
+  · exact congrArg Table.next (heapTab_vmallocFn st n w) |>.trans (by rw [hg])
+  · simp only [heapHead_eq st, heapHead_eq (st.vmallocFn n w).2, heapTab_vmallocFn, hg,
+      Mem.read_write, Nat.add_right_cancel_iff]
+  · have := congrArg (fun t => t.fld.read j) (heapTab_vmallocFn st n w)
+    refine this.trans ?_
+    simp only [hg, read_writeFnAux, Nat.add_zero]
     rfl
 
 theorem vmallocWrite_eq (st : Store K) (ws : Array Nat) :
@@ -1801,15 +2466,21 @@ theorem vfree_eq (st : Store K) {a : Nat} (n : Nat) (ha : a ≠ 0) :
     (∀ j, (st.vfree a n).heapRead j =
       if j = a then deadHdr (st.heapHead (szCls n)) 0 else st.heapRead j) := by
   have hf : st.heapTab.vfreeT a n =
-      ⟨st.heapTab.hdr.write (szCls n) a,
+      ⟨st.heapTab.hdr.write (szCls n + 1) a,
         st.heapTab.fld.write a (deadHdr (st.heapHead (szCls n)) 0), st.heapTop,
         st.heapTab.freeHead⟩ := by
-    simp only [Table.vfreeT, ha, ite_false, Store.heapHead, Store.heapTop]
+    simp only [Table.vfreeT, ha, ite_false, heapHead_eq]
+    rfl
+  have ht : (st.vfree a n).heapTab = st.heapTab.vfreeT a n :=
+    heapTab_modifyHeap st (heapSafe_vfreeT a n)
   refine ⟨?_, fun c => ?_, fun j => ?_⟩
-  · simp only [Store.vfree, Store.heapTop, heapTab_modifyHeap, hf]
-  · simp only [Store.vfree, Store.heapHead, heapTab_modifyHeap, hf, Mem.read_write]
-  · simp only [Store.vfree, Store.heapRead, Store.heapHead, heapTab_modifyHeap, hf,
-      Mem.read_write]
+  · exact (congrArg Table.next ht).trans (by rw [hf])
+  · simp only [heapHead_eq st, heapHead_eq (st.vfree a n), ht, hf, Mem.read_write,
+      Nat.add_right_cancel_iff]
+  · have := congrArg (fun t => t.fld.read j) ht
+    refine this.trans ?_
+    simp only [hf, Mem.read_write]
+    rfl
 
 /-! ### The top only grows, so blocks never overlap -/
 
@@ -1848,12 +2519,11 @@ theorem heapTop_malloc_le_trans (st st' : Store K) (n : Nat) (h : st.heapTop ≤
 
 theorem alive_of_tabs {st st' : Store K} (h : ∀ c, st'.tab c = st.tab c) {k : K} (p : Ptr k) :
     st'.alive p = st.alive p := by
-  simp only [Store.alive, h]
+  simp only [Store.alive_def, h]
 
 theorem get_of_tabs {st st' : Store K} (h : ∀ c, st'.tab c = st.tab c) {k : K} (p : Ptr k)
     (f : Field k) : st'.get p f = st.get p f := by
-  simp only [Store.get_eq, Store.alive, h]
-  rfl
+  simp only [Store.get_eq, Store.alive_def, h]
 
 theorem getA_of_tabs {st st' : Store K} (h : ∀ c, st'.tab c = st.tab c) {k : K} (p : Ptr k)
     (f : Field k) (h1 : st'.alive p) (h2 : st.alive p) : st'.getA p f h1 = st.getA p f h2 := by
@@ -1864,7 +2534,7 @@ theorem get2_of_tabs {st st' : Store K} (h : ∀ c, st'.tab c = st.tab c) {k : K
   rw [Store.get2_eq, Store.get2_eq, get_of_tabs h, get_of_tabs h]
 
 theorem tab_heapWrite (st : Store K) (a v : Nat) (c : Fin numCls) :
-    (st.heapWrite a v).tab c = st.tab c := tab_modifyHeap _ _ _
+    (st.heapWrite a v).tab c = st.tab c := tab_modifyHeapMem _ _ _
 
 theorem tab_malloc (st : Store K) (n : Nat) (c : Fin numCls) :
     (st.malloc n).2.tab c = st.tab c := by
@@ -1878,7 +2548,7 @@ theorem wf_modifyHeap {st : Store K} (h : Wf st) (f : Table → Table) : Wf (st.
   ⟨fun c => by rw [tab_modifyHeap]; exact h.tabs c⟩
 
 theorem wf_heapWrite {st : Store K} (h : Wf st) (a v : Nat) : Wf (st.heapWrite a v) :=
-  wf_modifyHeap h _
+  ⟨fun c => by rw [tab_heapWrite]; exact h.tabs c⟩
 
 theorem wf_malloc {st : Store K} (h : Wf st) (n : Nat) : Wf (st.malloc n).2 := by
   rw [malloc_eq]; exact wf_modifyHeap h _
@@ -1907,31 +2577,26 @@ theorem wf_vfree {st : Store K} (h : Wf st) (a n : Nat) : Wf (st.vfree a n) :=
 /-! ### The slot map's operations leave the heap alone -/
 
 theorem heapTab_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
-    (st.allocW k wr).2.heapTab = st.heapTab := by
-  rw [allocW_eq']
-  exact Vector.getElem_set_ne (ixLt (cls k)) Store.heapIx_lt (fun e => Store.heapIx_ne (cls k) e)
+    (st.allocW k wr).2.heapTab = st.heapTab :=
+  Store.heapTab_of_mem (heapHdr_allocW _ _ _) (heapMem_allocW _ _ _)
 
 theorem heapTab_alloc (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
-    (st.alloc k init).2.heapTab = st.heapTab := by
-  rw [alloc_eq]
-  exact Vector.getElem_set_ne (ixLt (cls k)) Store.heapIx_lt (fun e => Store.heapIx_ne (cls k) e)
+    (st.alloc k init).2.heapTab = st.heapTab := heapTab_allocW _ _ _
 
 theorem heapTab_allocBatchW (st : Store K) (k : K) (wr : Nat → Mem → Nat → Mem) (m : Nat)
     (out : Array (Ptr k)) : (st.allocBatchW k wr m out).2.heapTab = st.heapTab := by
-  rw [allocBatchW_eq, allocSeqW_eq]
-  exact Vector.getElem_set_ne (ixLt (cls k)) Store.heapIx_lt (fun e => Store.heapIx_ne (cls k) e)
+  rw [allocBatchW_eq]
+  obtain ⟨-, -, -, -, h5, h6⟩ := allocSeqW_mems k wr m 0 st out
+  exact Store.heapTab_of_mem h5 h6
 
-theorem heapTab_free (st : Store K) {k : K} (p : Ptr k) : (st.free p).heapTab = st.heapTab := by
-  unfold Store.free
-  split
-  · exact heapTab_modifyTab _ _ _
-  · rfl
+theorem heapTab_free (st : Store K) {k : K} (p : Ptr k) : (st.free p).heapTab = st.heapTab :=
+  Store.heapTab_of_mem (heapHdr_free _ _) (heapMem_free _ _)
 
 theorem heapTab_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f) :
     (st.set p f v).heapTab = st.heapTab := by
   rw [Store.set_eq]
   split
-  · exact heapTab_modifyTab _ _ _
+  · exact heapTab_modifyFld _ _ _
   · rfl
 
 theorem heapTab_modify (st : Store K) {k : K} (p : Ptr k) (f : Field k) (g : Ty f → Ty f) :
@@ -1956,10 +2621,20 @@ set_option linter.unusedSectionVars false
 
 variable [VecSchema K]
 
+/-- A vector field's word as the view holds it: it is in a slot after `0`, where the view and the
+field memory agree. -/
+theorem vword_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
+    st.vword p v = if st.alive p then
+      (st.tab (cls k)).fld.read (slotBase (slotWidth k) p.raw + vindex v) else 0 := by
+  unfold Store.vword
+  by_cases h : st.alive p = true
+  · rw [ite_eq_left h, ite_eq_left h, read_fld_tab]
+    exact field_addr_ne_zero (k := k) (Store.slot_ne_zero_of_alive h) (vindex_lt v)
+  · rw [ite_eq_right h, ite_eq_right h]
+
 theorem vword_of_tabs {st st' : Store K} (h : ∀ c, st'.tab c = st.tab c) {k : K} (p : Ptr k)
     (v : Vec k) : st'.vword p v = st.vword p v := by
-  simp only [Store.vword, Store.alive, h]
-  rfl
+  simp only [vword_eq, Store.alive_def, h]
 
 theorem vlen_of_heap {st st' : Store K} (hw : ∀ {k : K} (p : Ptr k) (v : Vec k),
       st'.vword p v = st.vword p v)
@@ -1970,7 +2645,7 @@ theorem vlen_of_heap {st st' : Store K} (hw : ∀ {k : K} (p : Ptr k) (v : Vec k
 /-- A data write leaves every vector word alone. -/
 theorem vword_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (x : Ty f) {k' : K}
     (q : Ptr k') (w : Vec k') : (st.set p f x).vword q w = st.vword q w := by
-  unfold Store.vword
+  simp only [vword_eq]
   rw [alive_set st p f x q]
   by_cases hq : st.alive q = true
   case neg => rw [ite_eq_right hq, ite_eq_right hq]
@@ -2003,7 +2678,7 @@ theorem vword_free (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k') (w :
     (h : (st.free p).vword q w ≠ 0) : st.vword q w = (st.free p).vword q w := by
   by_cases hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw
   · have ha := ((free_dead (st := st) p).2 q hne).1
-    unfold Store.vword at h ⊢
+    simp only [vword_eq] at h ⊢
     rw [ha] at h ⊢
     by_cases hq : st.alive q = true
     · rw [ite_eq_left hq, ite_eq_left hq]
@@ -2018,7 +2693,7 @@ theorem vword_free (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k') (w :
     have hqp : q = p := by cases q; cases p; simp_all
     subst hqp
     apply h
-    unfold Store.vword
+    simp only [vword_eq]
     rw [(free_dead (st := st) q).1]
     rfl
 
@@ -2069,11 +2744,11 @@ theorem vecWf_empty : VecWf (Store.empty (K := K)) := by
     simp [Store.vword, alive_empty]
   have hhd : ∀ c, (Store.empty (K := K)).heapHead c = 0 := by
     intro c
-    show Table.heapEmpty.hdr.read c = 0
-    exact Mem.read_empty c
+    rw [heapHead_eq, heapTab_empty]
+    exact Mem.read_empty _
   refine ⟨?_, fun p v h => absurd (hv p v) h, fun p q v w _ h => absurd (hv p v) h,
     ⟨fun _ => [], ?_, fun _ => List.nodup_nil, ?_, ?_, ?_⟩⟩
-  · show 1 ≤ Table.heapEmpty.next
+  · rw [heapTop_tab, heapTab_empty]
     exact Nat.le_refl _
   · intro c; rw [hhd c]; exact .nil
   · intro c a hm; exact absurd hm (by simp)
@@ -2115,9 +2790,9 @@ theorem FreeWf.congr {st st' : Store K} {fl : Nat → List Nat} (h : FreeWf st f
     (hw : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st.vword p v = st'.vword p v)
     (hl : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vlen p v = st.vlen p v) :
     FreeWf st' fl :=
-  h.step (fun c => by simp only [Store.heapHead, hh])
-    (by simp only [Store.heapTop, hh]; exact Nat.le_refl _)
-    (fun _ => by simp only [Store.heapRead, hh]) hw hl
+  h.step (fun c => by simp only [heapHead_eq, hh])
+    (by simp only [heapTop_tab, hh]; exact Nat.le_refl _)
+    (fun _ => by simp only [heapRead_tab, hh]) hw hl
 
 /-- The invariant survives a step that moves no block and moves no block's end. `fit` and `disj`
 read `vword` and `vend` and nothing else, so a field whose block holds one element more — which is
@@ -2149,31 +2824,26 @@ theorem VecWf.congrHeap {st st' : Store K} (h : VecWf st) (hh : st'.heapTab = st
     (hw : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st.vword p v = st'.vword p v)
     (hl : ∀ {k : K} (p : Ptr k) (v : Vec k), st'.vword p v ≠ 0 → st'.vlen p v = st.vlen p v) :
     VecWf st' :=
-  h.congr (by simp only [Store.heapTop, hh]; exact Nat.le_refl _) hw hl
+  h.congr (by simp only [heapTop_tab, hh]; exact Nat.le_refl _) hw hl
     (h.freeEx.imp fun _ hf => hf.congr hh hw hl)
 
 /-! ### Allocation with empty vectors -/
 
-theorem tab_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) (c : Fin numCls) :
-    (st.allocW k wr).2.tab c =
-      if c = cls k then allocTabW (st.tab (cls k)) k wr else st.tab c := by
-  rw [allocW_eq']
-  show (st.tabs.set (cls k).val
-    (allocTabW (st.tab (cls k)) k wr) (ixLt (cls k)))[c.val] = _
-  by_cases e : c = cls k
-  · rw [ite_eq_left e, e, Vector.getElem_set_self]
-  · rw [ite_eq_right e,
-      Vector.getElem_set_ne (ixLt (cls k)) (ixLt c) (fun ee => e (Fin.ext ee.symm))]
-    rfl
+/-- The slot a claim takes is never `0`, in any store. -/
+theorem claimM_slot_ne_zero (hdr fld : Mem) (kd : Nat) : (claimM hdr fld kd).2.1 ≠ 0 := by
+  unfold claimM
+  dsimp only
+  split
+  · dsimp only
+    split <;> omega
+  · rename_i hh
+    simpa using hh
 
-theorem fst_allocW (st : Store K) (k : K) (wr : Mem → Nat → Mem) :
-    ((st.allocW k wr).1).raw = (claim (st.tab (cls k)) (kindIdx k)).1 := by
-  rw [allocW_eq']
-
-theorem fld_allocW {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem) :
+theorem fld_allocW {st : Store K} (hw : Wf st) (k : K) (wr : Mem → Nat → Mem)
+    (hwr : Safe fun m => wr m (baseOf (slotWidth k) (claimSlot (st.tab (cls k))))) :
     ((st.allocW k wr).2.tab (cls k)).fld =
       wr (st.tab (cls k)).fld (slotBase (slotWidth k) (st.allocW k wr).1.raw) := by
-  rw [tab_allocW, ite_eq_left rfl, fst_allocW]
+  rw [tab_allocW hw k hwr, ite_eq_left rfl, fst_allocW hw]
   unfold allocTabW
   rw [claim_eq (hw.tabs (cls k))]
   dsimp only
@@ -2203,29 +2873,56 @@ theorem allocZ_eq (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
     st.allocZ k init =
       st.allocW k (zeroW k fun m base => initFields (K := K) m base init (fields k)) := rfl
 
+theorem safe_zeroVecs {k : K} {s : Nat} (hs : s ≠ 0) :
+    ∀ vs : List (Vec k), Safe fun m => zeroVecs m (baseOf (slotWidth k) s) vs
+  | [] => safe_id
+  | v :: vs => by
+    have h : baseOf (slotWidth k) s + vindex v ≠ 0 := by
+      have := vindex_lt v
+      have : 0 < s * slotWidth k := Nat.mul_pos (Nat.pos_of_ne_zero hs) (by omega)
+      unfold baseOf; omega
+    exact (safe_write h 0).comp (safe_zeroVecs hs vs)
+
+/-- The claimed slot of a well-formed table is not `0`. -/
+theorem claimSlot_ne_zero {t : Table} (h : TabWf t) : claimSlot t ≠ 0 := by
+  have := next_pos h
+  unfold claimSlot
+  split
+  · omega
+  · rename_i hh; simpa using hh
+
+theorem safe_zeroW {k : K} {s : Nat} (hs : s ≠ 0) {wr : Mem → Nat → Mem}
+    (hwr : Safe fun m => wr m (baseOf (slotWidth k) s)) :
+    Safe fun m => zeroW k wr m (baseOf (slotWidth k) s) := by
+  simp only [zeroW, zeroVecsI_eq]
+  exact hwr.comp (safe_zeroVecs hs _)
+
 theorem allocZ_hdr (st : Store K) (k : K) (init : (f : Field k) → Ty f) (c : Fin numCls) :
     ((st.allocZ k init).2.tab c).hdr = ((st.alloc k init).2.tab c).hdr ∧
     ((st.allocZ k init).2.tab c).next = ((st.alloc k init).2.tab c).next ∧
     ((st.allocZ k init).2.tab c).freeHead = ((st.alloc k init).2.tab c).freeHead := by
   unfold Store.allocZ Store.alloc
-  rw [tab_allocW, tab_allocW]
-  by_cases e : c = cls k
-  · rw [ite_eq_left e, ite_eq_left e]
-    unfold allocTabW
+  have hh : ∀ wr : Mem → Nat → Mem, (st.allocW k wr).2.hmem c =
+      if cls k = c then (claimM (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)).2.2.1
+      else st.hmem c := fun wr => hmem_allocW st k wr c
+  have hs := claimM_slot_ne_zero (st.hmem (cls k)) (st.fmem (cls k)) (kindIdx k)
+  refine ⟨?_, ?_, ?_⟩
+  · simp only [Store.tab, hh]
+  · simp only [Store.tab, fmem_allocW]
     split
-    exact ⟨rfl, rfl, rfl⟩
-  · rw [ite_eq_right e, ite_eq_right e]
-    exact ⟨rfl, rfl, rfl⟩
+    · simp only [zeroW, zeroVecsI_eq]
+      exact (safe_zeroVecs hs _ _).1
+    · rfl
+  · simp only [Store.tab, hh]
 
 theorem allocZ_fst (st : Store K) (k : K) (init : (f : Field k) → Ty f) :
     (st.allocZ k init).1 = (st.alloc k init).1 := by
   unfold Store.allocZ Store.alloc
-  rw [allocW_eq', allocW_eq']
+  rw [fst_allocW_raw, fst_allocW_raw]
 
 theorem alive_allocZ (st : Store K) (k : K) (init : (f : Field k) → Ty f) {k' : K} (q : Ptr k') :
     (st.allocZ k init).2.alive q = (st.alloc k init).2.alive q := by
-  unfold Store.alive
-  simp only [aliveRaw_eq, (allocZ_hdr st k init _).1]
+  simp only [Store.alive_def, aliveRaw_eq, (allocZ_hdr st k init _).1]
 
 theorem wf_allocZ {st : Store K} (h : Wf st) (k : K) (init : (f : Field k) → Ty f) :
     Wf (st.allocZ k init).2 := by
@@ -2268,7 +2965,8 @@ theorem read_fld_allocZ {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k
   by_cases hc : c = cls k
   · subst c
     have hj' := hj.resolve_left (fun h => h rfl)
-    rw [allocZ_eq, fld_allocW hw k, ← allocZ_eq, allocZ_fst]
+    rw [allocZ_eq, fld_allocW hw k _ (safe_zeroW (claimSlot_ne_zero (hw.tabs (cls k)))
+      (safe_initFields_slot (claimSlot_ne_zero (hw.tabs (cls k))) init _)), ← allocZ_eq, allocZ_fst]
     simp only [zeroW, zeroVecsI_eq]
     show (zeroVecs _ _ (vecs k)).read j = _
     rw [read_zeroVecs_out _ _ _ _ (fun v _ e => hj' ⟨by omega, ?_⟩)]
@@ -2279,15 +2977,16 @@ theorem read_fld_allocZ {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k
         exact ⟨by omega, by omega⟩)) _
     · have := vindex_lt (K := K) v
       unfold slotEnd; omega
-  · rw [allocZ_eq, tab_allocW, ite_eq_right hc]
+  · rw [allocZ_eq, tab_allocW_other _ _ _ _ (Ne.symm hc)]
 
 /-- A new object's vector words are `0`. -/
 theorem vword_allocZ_new {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
     (w : Vec k) : (st.allocZ k init).2.vword (st.allocZ k init).1 w = 0 := by
-  unfold Store.vword
+  simp only [vword_eq]
   by_cases ha : (st.allocZ k init).2.alive (st.allocZ k init).1 = true
   · rw [ite_eq_left ha]
-    rw [allocZ_eq, fld_allocW hw k, ← allocZ_eq]
+    rw [allocZ_eq, fld_allocW hw k _ (safe_zeroW (claimSlot_ne_zero (hw.tabs (cls k)))
+      (safe_initFields_slot (claimSlot_ne_zero (hw.tabs (cls k))) init _)), ← allocZ_eq]
     simp only [zeroW, zeroVecsI_eq]
     show (zeroVecs _ _ (vecs k)).read _ = 0
     exact read_zeroVecs_in _ _ _ w (mem_vecs w)
@@ -2299,7 +2998,7 @@ theorem vword_allocZ_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Fiel
     (st.allocZ k init).2.vword q w = st.vword q w := by
   have ha : (st.allocZ k init).2.alive q = st.alive q := by
     rw [alive_allocZ]; exact alive_alloc_other hw k init q hne
-  unfold Store.vword
+  simp only [vword_eq]
   rw [ha]
   by_cases hq : st.alive q = true
   case neg => rw [ite_eq_right hq, ite_eq_right hq]
@@ -2321,7 +3020,7 @@ theorem VecWf.allocZ {st : Store K} (hw : Wf st) (h : VecWf st) (k : K)
     (init : (f : Field k) → Ty f) : VecWf (st.allocZ k init).2 := by
   have hh : (st.allocZ k init).2.heapTab = st.heapTab := heapTab_allocW _ _ _
   have hr : ∀ a, (st.allocZ k init).2.heapRead a = st.heapRead a := by
-    intro a; simp only [Store.heapRead, hh]
+    intro a; simp only [heapRead_tab, hh]
   have hw' : ∀ {k' : K} (q : Ptr k') (w : Vec k'), (st.allocZ k init).2.vword q w ≠ 0 →
       st.vword q w = (st.allocZ k init).2.vword q w := by
     intro k' q w hv
@@ -2376,7 +3075,7 @@ theorem VecWf.mallocWrite {st : Store K} (h : VecWf st) (ws : Array Nat) :
     · rw [ite_eq_right h0, ite_eq_right h0]
       exact heapRead_mallocWrite_of_lt st ws (h.vword_lt p v h0)
   refine h.congr (heapTop_le_mallocWrite st ws) hw hl (h.freeEx.imp fun fl hf => hf.step
-    (fun c => by simp only [Store.heapHead, mallocWrite_eq, heapTab_modifyHeap])
+    (fun c => by simp only [heapHead_eq, heapTab_mallocWrite_eq])
     (heapTop_le_mallocWrite st ws) (fun {c a} hm => ?_) hw hl)
   have h1 := (hf.mem hm).2
   have h2 : 0 < 2 ^ c := Nat.two_pow_pos c
@@ -2391,7 +3090,7 @@ theorem VecWf.malloc {st : Store K} (h : VecWf st) (n : Nat) : VecWf (st.malloc 
     intro k p v _
     simp only [Store.vlen, vword_malloc, heapRead_malloc]
   exact h.congr (heapTop_le_malloc st n) hw hl (h.freeEx.imp fun fl hf => hf.step
-    (fun c => by simp only [Store.heapHead, malloc_eq, heapTab_modifyHeap])
+    (fun c => by simp only [heapHead_eq, heapTab_malloc_eq])
     (heapTop_le_malloc st n) (fun _ => heapRead_malloc st n _) hw hl)
 
 /-! ### Writing the words of an element -/
@@ -2400,7 +3099,7 @@ theorem tab_vset (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) (x : V
     (c : Fin numCls) : (st.vset p v i x).tab c = st.tab c := by
   unfold Store.vset
   split
-  · exact tab_modifyHeap _ _ _
+  · exact tab_modifyHeapMem _ _ _
   · rfl
 
 theorem vword_vset (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) (x : VecTy v)
@@ -2411,7 +3110,7 @@ theorem heapTop_vset (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) (x
     (st.vset p v i x).heapTop = st.heapTop := by
   unfold Store.vset
   split
-  · simp only [Store.heapTop, heapTab_modifyHeap]
+  · simp only [heapTop_tab, heapTab_modifyHeapMem]
   · rfl
 
 /-- `vset` writes to the heap's memory and never to its free lists' heads. -/
@@ -2419,7 +3118,7 @@ theorem heapHead_vset (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) (
     (c : Nat) : (st.vset p v i x).heapHead c = st.heapHead c := by
   unfold Store.vset
   split
-  · simp only [Store.heapHead, heapTab_modifyHeap]
+  · simp only [heapHead_eq, heapTab_modifyHeapMem]
   · rfl
 
 /-- What the heap reads after `vset`: the element's words inside its range, the old words
@@ -2434,7 +3133,7 @@ theorem heapRead_vset (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (i : Nat) (
       else st.heapRead j := by
   unfold Store.vset
   rw [ite_eq_left hi]
-  simp only [Store.heapRead, heapTab_modifyHeap, read_writeFnAux]
+  simp only [heapRead_tab, heapTab_modifyHeapMem, read_writeFnAux]
   simp
 
 theorem vlen_pos_of_lt {st : Store K} {k : K} {p : Ptr k} {v : Vec k} {i : Nat}
@@ -2540,21 +3239,17 @@ theorem hdr_setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) (c
   unfold Store.setVword Store.setVwordU
   by_cases hp : st.alive p = true
   case neg => rw [ite_eq_right hp]
-  rw [ite_eq_left hp]
-  by_cases hc : c = cls k
-  · subst hc
-    rw [tab_modifyTab_self st (cls k) _]
-  · rw [tab_modifyTab_other st (cls k) c (fun e => hc e.symm) _]
+  rw [ite_eq_left hp, hdr_modifyFld]
 
 theorem alive_setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) {k' : K}
     (q : Ptr k') : (st.setVword p v a).alive q = st.alive q := by
-  simp only [Store.alive, aliveRaw_eq, hdr_setVword]
+  simp only [Store.alive_def, aliveRaw_eq, hdr_setVword]
 
 theorem tab_setVword_next (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat) :
     (st.setVword p v a).heapTab = st.heapTab := by
   unfold Store.setVword Store.setVwordU
   split
-  · exact heapTab_modifyTab _ _ _
+  · exact heapTab_modifyFld _ _ _
   · rfl
 
 /-- A write of a block address changes no other word of any slot. -/
@@ -2566,9 +3261,10 @@ theorem read_setVword (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat)
   unfold Store.setVword Store.setVwordU
   rw [ite_eq_left hp]
   by_cases hc : cls k' = cls k
-  case neg => rw [tab_modifyTab_other st (cls k) (cls k') (fun e => hc e.symm) _]
-  rw [hc, tab_modifyTab_self st (cls k) _]
-  show (Mem.write _ _ _).read _ = _
+  case neg => rw [tab_modifyFld_other st (cls k) (cls k') (fun e => hc e.symm) _]
+  have h0 : slotBase (slotWidth k') q.raw + j ≠ 0 :=
+    field_addr_ne_zero (k := k') (Store.slot_ne_zero_of_alive hq) hj
+  rw [hc, read_fld_tab _ _ h0, read_fld_tab _ _ h0, fmem_modifyFld_self]
   apply Mem.read_write_of_ne
   intro e
   have hvl := vindex_lt v
@@ -2582,7 +3278,7 @@ theorem vword_setVword_other (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a :
     {k' : K} (q : Ptr k') (w : Vec k')
     (hne : (kindIdx k', q.raw, vindex w) ≠ (kindIdx k, p.raw, vindex v)) :
     (st.setVword p v a).vword q w = st.vword q w := by
-  unfold Store.vword
+  simp only [vword_eq]
   rw [alive_setVword]
   by_cases hq : st.alive q = true
   case neg => rw [ite_eq_right hq, ite_eq_right hq]
@@ -2593,11 +3289,11 @@ theorem vword_setVword_other (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a :
 
 theorem vword_setVword_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (a : Nat)
     (hp : st.alive p) : (st.setVword p v a).vword p v = a := by
-  unfold Store.vword
+  simp only [vword_eq]
   rw [alive_setVword, ite_eq_left hp]
   unfold Store.setVword Store.setVwordU
-  rw [ite_eq_left hp, tab_modifyTab_self st (cls k) _]
-  show (Mem.write _ _ _).read _ = _
+  rw [ite_eq_left hp, read_fld_tab _ _ (field_addr_ne_zero (k := k)
+    (Store.slot_ne_zero_of_alive hp) (vindex_lt v)), fmem_modifyFld_self]
   exact Mem.read_write_self _ _ _
 
 /-- A data field reads as before a block address is written. -/
@@ -2702,16 +3398,16 @@ structure Handout (st st' : Store K) (fl : Nat → List Nat) (a s : Nat) : Prop 
 theorem Handout.congr {st st' st'' : Store K} {fl : Nat → List Nat} {a s : Nat}
     (hd : Handout st st' fl a s) (hh : st''.heapTab = st'.heapTab) : Handout st st'' fl a s where
   ne_zero := hd.ne_zero
-  room := by simp only [Store.heapTop, hh]; exact hd.room
-  grows := by simp only [Store.heapTop, hh]; exact hd.grows
+  room := by simp only [heapTop_tab, hh]; exact hd.room
+  grows := by simp only [heapTop_tab, hh]; exact hd.grows
   live := hd.live
   free := hd.free
-  list c := by simp only [Store.heapHead, hh]; exact hd.list c
+  list c := by simpa only [heapHead_eq, hh] using hd.list c
   nodup := hd.nodup
-  mem hm := by simp only [Store.heapTop, hh]; exact hd.mem hm
+  mem hm := by simp only [heapTop_tab, hh]; exact hd.mem hm
   freeLive := hd.freeLive
   apart := hd.apart
-  reads j hj := by simp only [Store.heapRead, hh]; exact hd.reads j hj
+  reads j hj := by simp only [heapRead_tab, hh]; exact hd.reads j hj
 
 /-- Case (a): a block grown at the top. It is apart from everything because everything else — a
 block a field holds, a block still free — ends at or below the old top, and the free lists are
@@ -2897,26 +3593,13 @@ theorem alive_of_vword_ne_zero {st : Store K} {k : K} {p : Ptr k} {v : Vec k}
     (h : st.vword p v ≠ 0) : st.alive p = true := by
   by_cases hp : st.alive p = true
   · exact hp
-  · exact absurd (show st.vword p v = 0 by unfold Store.vword; exact ite_eq_right hp) h
-
-/-- Putting back a table that was not changed changes nothing. -/
-theorem modifyTab_id_of (st : Store K) (c : Fin numCls) (g : Table → Table)
-    (h : g (st.tab c) = st.tab c) : st.modifyTab c g = st := by
-  rw [modifyTab_eq]
-  show (⟨st.tabs.set c.val (g (st.tab c)) (ixLt c)⟩ : Store K) = st
-  rw [h]
-  cases st with
-  | mk tabs => exact congrArg _ (Vector.set_getElem_self _)
+  · exact absurd (show st.vword p v = 0 by simp only [vword_eq]; exact ite_eq_right hp) h
 
 /-- Writing a word the slot already holds changes nothing. -/
 theorem setVwordU_of_read_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {a : Nat}
-    (h : (st.tab (cls k)).fld.read (slotBase (slotWidth k) p.raw + vindex v) = a) :
-    st.setVwordU p v a = st := by
-  refine modifyTab_id_of st (cls k) _ ?_
-  show (⟨(st.tab (cls k)).hdr,
-      (st.tab (cls k)).fld.write (slotBase (slotWidth k) p.raw + vindex v) a,
-      (st.tab (cls k)).next, (st.tab (cls k)).freeHead⟩ : Table) = st.tab (cls k)
-  rw [Mem.write_eq_self _ h]
+    (h : (st.fmem (cls k)).read (slotBase (slotWidth k) p.raw + vindex v) = a) :
+    st.setVwordU p v a = st :=
+  modifyFld_id_of st (cls k) _ (Mem.write_eq_self _ h)
 
 /-- Zeroing the word of a field that has no block changes nothing. -/
 theorem setVword_of_vword_zero (st : Store K) {k : K} (p : Ptr k) (v : Vec k)
@@ -2940,7 +3623,7 @@ theorem setVword_zero_vword_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k
 theorem setVword_zero_vlen_eq (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {k' : K} (q : Ptr k')
     (w : Vec k') (hq : (st.setVword p v 0).vword q w ≠ 0) :
     (st.setVword p v 0).vlen q w = st.vlen q w := by
-  simp only [Store.vlen, ← setVword_zero_vword_eq st p v q w hq, Store.heapRead,
+  simp only [Store.vlen, ← setVword_zero_vword_eq st p v q w hq, heapRead_tab,
     heapTab_setVword_zero]
 
 theorem FreeWf.setVword_zero {st : Store K} {fl : Nat → List Nat} (hf : FreeWf st fl) {k : K}
@@ -2964,12 +3647,14 @@ theorem freeList_vfree {st : Store K} {fl : Nat → List Nat}
     FreeList (st.vfree a n).heapTab.fld ((st.vfree a n).heapHead c)
       (if c = szCls n then a :: fl c else fl c) := by
   have he : (st.vfree a n).heapTab =
-      ⟨st.heapTab.hdr.write (szCls n) a,
+      ⟨st.heapTab.hdr.write (szCls n + 1) a,
         st.heapTab.fld.write a (deadHdr (st.heapHead (szCls n)) 0), st.heapTab.next,
         st.heapTab.freeHead⟩ := by
-    simp only [Store.vfree, heapTab_modifyHeap, Table.vfreeT, ha, ite_false, Store.heapHead]
+    refine (heapTab_modifyHeap st (heapSafe_vfreeT a n)).trans ?_
+    simp only [Table.vfreeT, ha, ite_false, heapHead_eq]
   have hhd : (st.vfree a n).heapHead c = if c = szCls n then a else st.heapHead c := by
-    simp only [Store.heapHead, he, Mem.read_write]
+    simp only [heapHead_eq st, heapHead_eq (st.vfree a n), he, Mem.read_write,
+      Nat.add_right_cancel_iff]
   have hfld : (st.vfree a n).heapTab.fld =
       st.heapTab.fld.write a (deadHdr (st.heapHead (szCls n)) 0) := by rw [he]
   have hw := (hl c).write_other a (deadHdr (st.heapHead (szCls n)) 0) (hnotin c)
@@ -3038,9 +3723,9 @@ theorem heapTop_vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
   rw [vclear_eq]
   by_cases ha : st.vword p v = 0
   · rw [ha, vfree_zero]
-    simp only [Store.heapTop, heapTab_setVword_zero]
+    simp only [heapTop_tab, heapTab_setVword_zero]
   · rw [(vfree_eq (st.setVword p v 0) (st.vsize p v) ha).1]
-    simp only [Store.heapTop, heapTab_setVword_zero]
+    simp only [heapTop_tab, heapTab_setVword_zero]
 
 /-- `vclear` writes one word, the link, and that word is the first of the block it gives back. -/
 theorem heapRead_vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {j : Nat}
@@ -3048,9 +3733,9 @@ theorem heapRead_vclear (st : Store K) {k : K} (p : Ptr k) (v : Vec k) {j : Nat}
   rw [vclear_eq]
   by_cases ha : st.vword p v = 0
   · rw [ha, vfree_zero]
-    simp only [Store.heapRead, heapTab_setVword_zero]
+    simp only [heapRead_tab, heapTab_setVword_zero]
   · rw [(vfree_eq (st.setVword p v 0) (st.vsize p v) ha).2.2 j, ite_eq_right hj]
-    simp only [Store.heapRead, heapTab_setVword_zero]
+    simp only [heapRead_tab, heapTab_setVword_zero]
 
 /-- A field other than the one cleared keeps its block, so it keeps its length. -/
 theorem vlen_vclear_other {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (v : Vec k)
@@ -3125,8 +3810,7 @@ theorem FreeWf.vclear {st : Store K} {fl : Nat → List Nat} (h : VecWf st) (hf 
   · -- The lists, with the block at the front of its class's.
     rw [vclear_eq]
     refine freeList_vfree (fun c => ?_) ha (fun c => hnotin c)
-    simp only [Store.heapHead, heapTab_setVword_zero]
-    exact hf.list c
+    simpa only [heapHead_eq, heapTab_setVword_zero] using hf.list c
   · intro c
     by_cases hc : c = szCls (st.vsize p v)
     · subst hc; rw [ite_eq_left rfl]; exact List.nodup_cons.mpr ⟨hnotin _, hf.nodup _⟩
@@ -3277,7 +3961,7 @@ theorem heapRead_vclearList {k : K} (p : Ptr k) :
     have hstep : (st.vclear p v).heapRead j = st.heapRead j := by
       by_cases h0 : st.vword p v = 0
       · rw [vclear_of_zero st p v h0]
-        simp only [Store.heapRead, heapTab_setVword_zero]
+        simp only [heapRead_tab, heapTab_setVword_zero]
       · exact heapRead_vclear st p v (hj v List.mem_cons_self h0)
     rw [vclearList_cons, heapRead_vclearList p vs (st.vclear p v) (fun u hu h0 => ?_), hstep]
     by_cases hk : vindex u = vindex v
@@ -3459,13 +4143,13 @@ end VnewFacts
 theorem heapTop_vnewWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
     (hp : st.alive p) : (st.vnewWords p v ws).heapTop = (vnewBlockW st p v ws).2.heapTop := by
   rw [vnewWords_eq st p v ws hp]
-  simp only [Store.heapTop, tab_setVword_next]
+  simp only [heapTop_tab, tab_setVword_next]
 
 theorem heapRead_vnewWords (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
     (hp : st.alive p) (j : Nat) :
     (st.vnewWords p v ws).heapRead j = (vnewBlockW st p v ws).2.heapRead j := by
   rw [vnewWords_eq st p v ws hp]
-  simp only [Store.heapRead, tab_setVword_next]
+  simp only [heapRead_tab, tab_setVword_next]
 
 theorem vword_vnewWords_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (ws : Array Nat)
     (hp : st.alive p) : (st.vnewWords p v ws).vword p v = (vnewBlockW st p v ws).1 := by
@@ -3656,7 +4340,7 @@ the push gives back be a block the push itself takes.
 -/
 
 theorem tab_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (c : Fin numCls) :
-    (st.vpushIn p v x).tab c = st.tab c := tab_modifyHeap _ _ _
+    (st.vpushIn p v x).tab c = st.tab c := tab_modifyHeapMem _ _ _
 
 theorem vword_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) {k' : K}
     (q : Ptr k') (w : Vec k') : (st.vpushIn p v x).vword q w = st.vword q w :=
@@ -3673,11 +4357,11 @@ theorem get_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v)
 /-- A push in place does not move the top: it writes inside a block that is already there. -/
 theorem heapTop_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
     (st.vpushIn p v x).heapTop = st.heapTop := by
-  simp only [Store.vpushIn, Store.vpushInAt, Store.heapTop, heapTab_modifyHeap]
+  simp only [Store.vpushIn, Store.vpushInAt, heapTop_tab, heapTab_modifyHeapMem]
 
 theorem heapHead_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) (c : Nat) :
     (st.vpushIn p v x).heapHead c = st.heapHead c := by
-  simp only [Store.vpushIn, Store.vpushInAt, Store.heapHead, heapTab_modifyHeap]
+  simp only [Store.vpushIn, Store.vpushInAt, heapHead_eq, heapTab_modifyHeapMem]
 
 /-- What the heap reads after a push in place: `x`'s words after the last element, the new length
 at the block's first word, and every other word as it was. -/
@@ -3688,7 +4372,7 @@ theorem heapRead_vpushIn (st : Store K) {k : K} (p : Ptr k) (v : Vec k) (x : Vec
         elemWord (vcodec v) x (j - (st.vword p v + st.vsize p v))
       else if j = st.vword p v then st.vlen p v + 1
       else st.heapRead j := by
-  simp only [Store.vpushIn, Store.vpushInAt, Store.heapRead, Store.vsize, heapTab_modifyHeap,
+  simp only [Store.vpushIn, Store.vpushInAt, heapRead_tab, Store.vsize, heapTab_modifyHeapMem,
     read_writeFnAux, Nat.add_zero, Mem.read_write]
   rfl
 
@@ -3913,7 +4597,7 @@ theorem get_vmoveMid {k'' : K} (x : Ptr k'') (g : Field k'') :
   (get_setVword (st.vclear q w) p v 0 x g).trans (get_vclear st q w x g)
 
 theorem heapTop_vmoveMid : (vmoveMid st p v q w).heapTop = st.heapTop := by
-  simp only [Store.heapTop, heapTab_vmoveMid]
+  simp only [heapTop_tab, heapTab_vmoveMid]
   exact heapTop_vclear st q w
 
 theorem vword_vmoveMid_src : (vmoveMid st p v q w).vword p v = 0 :=
@@ -3966,7 +4650,7 @@ theorem heapRead_vmoveMid_block {st : Store K} (h : VecWf st) {k k' : K} (p : Pt
     (ha : st.vword p v ≠ 0) {j : Nat} (hj1 : st.vword p v ≤ j) (hj2 : j < st.vend p v) :
     (vmoveMid st p v q w).heapRead j = st.heapRead j := by
   have e1 : (vmoveMid st p v q w).heapRead j = (st.vclear q w).heapRead j := by
-    simp only [Store.heapRead, heapTab_vmoveMid]
+    simp only [heapRead_tab, heapTab_vmoveMid]
   rw [e1]
   refine heapRead_vclear st q w ?_
   by_cases hqw : st.vword q w = 0
@@ -4021,7 +4705,7 @@ theorem VecWf.vmove {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Ve
   have hlen : ((vmoveMid st p v q w).setVword q w (st.vword p v)).vlen q w = st.vlen p v := by
     have e2 : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead (st.vword p v) =
         (vmoveMid st p v q w).heapRead (st.vword p v) := by
-      simp only [Store.heapRead, tab_setVword_next]
+      simp only [heapRead_tab, tab_setVword_next]
     simp only [Store.vlen, vword_setVword_self (vmoveMid st p v q w) q w _ hqa, ite_eq_right ha]
     rw [e2, hrd]
   refine hm.fresh q w (hd.congr (tab_setVword_next (vmoveMid st p v q w) q w _))
@@ -4032,7 +4716,7 @@ theorem VecWf.vmove {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v : Ve
     simp only [Store.vend, Store.vsize, hlen, hwd,
       vword_setVword_self (vmoveMid st p v q w) q w _ hqa]
   · simp only [Store.vlen, vword_setVword_other (vmoveMid st p v q w) q w _ x y hne,
-      Store.heapRead, tab_setVword_next]
+      heapRead_tab, tab_setVword_next]
 
 /-! ### The slot map's operations keep the invariant -/
 
@@ -4040,7 +4724,7 @@ theorem VecWf.set {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (f : Field k
     VecWf (st.set p f x) :=
   h.congrHeap (heapTab_set st p f x)
     (fun q w _ => (vword_set st p f x q w).symm)
-    (fun q w _ => by simp only [Store.vlen, vword_set, Store.heapRead, heapTab_set])
+    (fun q w _ => by simp only [Store.vlen, vword_set, heapRead_tab, heapTab_set])
 
 theorem VecWf.setA {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) (f : Field k) (x : Ty f)
     (ha : st.alive p) : VecWf (st.setA p f x ha) := by
@@ -4054,7 +4738,7 @@ theorem VecWf.free {st : Store K} (h : VecWf st) {k : K} (p : Ptr k) : VecWf (st
   h.congrHeap (heapTab_free st p)
     (fun q w hv => vword_free st p q w hv)
     (fun q w hv => by
-      simp only [Store.vlen, ← vword_free st p q w hv, Store.heapRead, heapTab_free])
+      simp only [Store.vlen, ← vword_free st p q w hv, heapRead_tab, heapTab_free])
 
 theorem allocW_zeroW (st : Store K) (k : K) (wr : Mem → Nat → Mem)
     (init : (f : Field k) → Ty f)
@@ -4078,8 +4762,9 @@ theorem wf_setVword {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (
     Wf (st.setVword p v a) := by
   unfold Store.setVword Store.setVwordU
   split
-  · exact wf_modifyTab h _ _ (tabWf_of_hdr (h.tabs _) (by cases st.tab (cls k); rfl)
-      (by cases st.tab (cls k); rfl) (by cases st.tab (cls k); rfl))
+  · rename_i hp
+    exact wf_modifyFld h _ (safe_write (field_addr_ne_zero (k := k)
+      (Store.slot_ne_zero_of_alive hp) (vindex_lt v)) a)
   · exact h
 
 theorem wf_vmallocWrite {st : Store K} (h : Wf st) (ws : Array Nat) :
@@ -4101,8 +4786,7 @@ theorem wf_vnew {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k)
 
 theorem wf_vpushIn {st : Store K} (h : Wf st) {k : K} (p : Ptr k) (v : Vec k) (x : VecTy v) :
     Wf (st.vpushIn p v x) := by
-  unfold Store.vpushIn Store.vpushInAt
-  exact wf_modifyHeap h _
+  exact ⟨fun c => by rw [tab_vpushIn]; exact h.tabs c⟩
 
 theorem wf_vmove {st : Store K} (hw : Wf st) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr k')
     (w : Vec k') : Wf (st.vmove p v q w) := by
@@ -4183,8 +4867,10 @@ theorem get_allocZ {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) →
   unfold readF
   by_cases hc : cls k' = cls k
   case neg =>
-    rw [allocZ_eq, tab_allocW, ite_eq_right hc, tab_alloc, ite_eq_right hc]
-  rw [hc, allocZ_eq, fld_allocW hw k, ← allocZ_eq, allocZ_fst, fld_alloc hw k init]
+    rw [allocZ_eq, tab_allocW_other _ _ _ _ (Ne.symm hc), tab_alloc hw, ite_eq_right hc]
+  rw [hc, allocZ_eq, fld_allocW hw k _ (safe_zeroW (claimSlot_ne_zero (hw.tabs (cls k)))
+    (safe_initFields_slot (claimSlot_ne_zero (hw.tabs (cls k))) init _)), ← allocZ_eq, allocZ_fst,
+    fld_alloc hw k init]
   simp only [zeroW, zeroVecsI_eq]
   show (zeroVecs _ _ (vecs k)).read _ = _
   apply read_zeroVecs_out
@@ -4245,35 +4931,26 @@ theorem allocZ_set {st : Store K} (hw : Wf st) {k : K} (p : Ptr k) (f : Field k)
       contradiction
     · exact Or.inl hk
   have ha : (st.allocZ k' init).2.alive p := by rw [alive_allocZ]; exact ha'
-  let upd := fun t : Table =>
-    { t with fld := writeField t.fld (off (slotWidth k) p.raw (index f)) f v }
-  have eq (u : Store K) : u.allocZ k' init =
-      (⟨(claim (u.tab (cls k')) (kindIdx k')).1⟩,
-        u.modifyTab (cls k') (fun t => allocTabW t k'
-          (zeroW k' fun m base => initFields (K := K) m base init (fields k')))) := by
-    rw [allocZ_eq, allocW_eq', modifyTab_eq]; rfl
+  have hr := Store.slot_ne_zero_of_alive hp
   rw [Store.set_eq (st.allocZ k' init).2, ite_eq_left ha, Store.set_eq, ite_eq_left hp]
-  change (st.modifyTab (cls k) upd).allocZ k' init =
-    ((st.allocZ k' init).1, (st.allocZ k' init).2.modifyTab (cls k) upd)
-  rw [eq, eq st]
-  by_cases hc : cls k = cls k'
-  · rw [hc, tab_modifyTab_self, modifyTab_modifyTab_self, modifyTab_modifyTab_self]
-    have ht := hw.tabs (cls k')
-    have hs : slotOf p.raw ≠ claimSlot (st.tab (cls k')) := by
-      intro h
-      have hd := (claim_slot_dead ht).1
-      have hl := (alive_iff st p).mp hp
-      rw [hc, h] at hl
-      rw [hl, mkHdr_alive _ (genOf_le _)] at hd
-      contradiction
-    have hu : TabWf (upd (st.tab (cls k'))) := tabWf_fld ht _
-    have proj : st.tabs[(cls k').val] = st.tab (cls k') := rfl
-    have slot : claimSlot (upd (st.tab (cls k'))) = claimSlot (st.tab (cls k')) := rfl
-    simp only [modifyTab_eq, proj, allocTabW, claim_eq ht, claim_eq hu, slot]
-    simp only [upd, zeroW, zeroVecsI_eq, initFields_writeField p f v init _ hc hs,
-      zeroVecs_writeField p f v _ hc hs]
-    rfl
-  · rw [tab_modifyTab_other _ _ _ hc, modifyTab_modifyTab_comm _ _ _ hc]
+  refine allocW_modifyFld st _ k' _ (safe_writeField_slot hr f v) fun hc m => ?_
+  have hs := (claimM_slot_ne hw p hp hc).1
+  rw [hc]
+  have e1 : initFields (K := K) (writeField m (slotBase (slotWidth k) p.raw + index f) f v)
+      (baseOf (slotWidth k')
+        (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1) init (fields k')
+      = writeField (initFields (K := K) m (baseOf (slotWidth k')
+        (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1) init (fields k'))
+        (slotBase (slotWidth k) p.raw + index f) f v :=
+    initFields_writeField p f v init _ hc hs _ m
+  have e2 : ∀ m' : Mem, zeroVecs (writeField m' (slotBase (slotWidth k) p.raw + index f) f v)
+      (baseOf (slotWidth k')
+        (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1) (vecs k')
+      = writeField (zeroVecs m' (baseOf (slotWidth k')
+        (claimM (st.hmem (cls k')) (st.fmem (cls k')) (kindIdx k')).2.1) (vecs k'))
+        (slotBase (slotWidth k) p.raw + index f) f v := fun m' =>
+    zeroVecs_writeField p f v _ hc hs _ m'
+  simp only [zeroW, zeroVecsI_eq, e1, e2]
 
 /-! ### What a vector field reads after each operation -/
 
@@ -4363,11 +5040,11 @@ theorem vget_vset_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v 
 
 theorem vlen_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (x : Ty f) {k' : K}
     (q : Ptr k') (w : Vec k') : (st.set p f x).vlen q w = st.vlen q w := by
-  simp only [Store.vlen, vword_set, Store.heapRead, heapTab_set]
+  simp only [Store.vlen, vword_set, heapRead_tab, heapTab_set]
 
 theorem vget_set (st : Store K) {k : K} (p : Ptr k) (f : Field k) (x : Ty f) {k' : K}
     (q : Ptr k') (w : Vec k') (j : Nat) : (st.set p f x).vget q w j = st.vget q w j := by
-  simp only [Store.vget, vword_set, Store.heapRead, heapTab_set]
+  simp only [Store.vget, vword_set, heapRead_tab, heapTab_set]
 
 theorem vlen_allocZ_self {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
     (w : Vec k) : (st.allocZ k init).2.vlen (st.allocZ k init).1 w = 0 := by
@@ -4378,27 +5055,27 @@ theorem vlen_allocZ_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field
     (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ ((st.alloc k init).1).raw) :
     (st.allocZ k init).2.vlen q w = st.vlen q w := by
   have hh : (st.allocZ k init).2.heapTab = st.heapTab := heapTab_allocW _ _ _
-  simp only [Store.vlen, vword_allocZ_other hw k init q w hne, Store.heapRead, hh]
+  simp only [Store.vlen, vword_allocZ_other hw k init q w hne, heapRead_tab, hh]
 
 theorem vget_allocZ_other {st : Store K} (hw : Wf st) (k : K) (init : (f : Field k) → Ty f)
     {k' : K} (q : Ptr k') (w : Vec k') (j : Nat)
     (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ ((st.alloc k init).1).raw) :
     (st.allocZ k init).2.vget q w j = st.vget q w j := by
   have hh : (st.allocZ k init).2.heapTab = st.heapTab := heapTab_allocW _ _ _
-  simp only [Store.vget, vword_allocZ_other hw k init q w hne, Store.heapRead, hh]
+  simp only [Store.vget, vword_allocZ_other hw k init q w hne, heapRead_tab, hh]
 
 theorem vlen_free_self (st : Store K) {k : K} (p : Ptr k) (v : Vec k) :
     (st.free p).vlen p v = 0 := by
   have : (st.free p).vword p v = 0 := by
-    unfold Store.vword
+    simp only [vword_eq]
     by_cases hp : st.alive p = true
     · rw [(free_dead (st := st) p).1]; rfl
-    · unfold Store.free; rw [ite_eq_right hp]; rw [ite_eq_right hp]
+    · rw [free_of_not_alive st p hp, ite_eq_right hp]
   simp [Store.vlen, this]
 
 theorem vword_free_other (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k') (w : Vec k')
     (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) : (st.free p).vword q w = st.vword q w := by
-  unfold Store.vword
+  simp only [vword_eq]
   rw [((free_dead (st := st) p).2 q hne).1]
   by_cases hq : st.alive q = true
   · rw [ite_eq_left hq, ite_eq_left hq]
@@ -4408,12 +5085,12 @@ theorem vword_free_other (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k'
 
 theorem vlen_free_other (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k') (w : Vec k')
     (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) : (st.free p).vlen q w = st.vlen q w := by
-  simp only [Store.vlen, vword_free_other st p q w hne, Store.heapRead, heapTab_free]
+  simp only [Store.vlen, vword_free_other st p q w hne, heapRead_tab, heapTab_free]
 
 theorem vget_free_other (st : Store K) {k : K} (p : Ptr k) {k' : K} (q : Ptr k') (w : Vec k')
     (j : Nat) (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ p.raw) :
     (st.free p).vget q w j = st.vget q w j := by
-  simp only [Store.vget, vword_free_other st p q w hne, Store.heapRead, heapTab_free]
+  simp only [Store.vget, vword_free_other st p q w hne, heapRead_tab, heapTab_free]
 
 /-! #### Freeing an object frees its blocks
 
@@ -4453,7 +5130,7 @@ theorem heapTop_freeObj (st : Store K) {k : K} (p : Ptr k) :
   rw [freeObj_eq]
   have h1 : ((st.vclearList p (vecs k)).free p).heapTab = (st.vclearList p (vecs k)).heapTab :=
     heapTab_free _ p
-  simp only [Store.heapTop, h1]
+  simp only [heapTop_tab, h1]
   exact heapTop_vclearList p (vecs k) st
 
 /-- Every heap word but the first of each block the object held reads as it did. -/
@@ -4463,7 +5140,7 @@ theorem heapRead_freeObj {st : Store K} {k : K} (p : Ptr k) {j : Nat}
   rw [freeObj_eq]
   have h1 : ((st.vclearList p (vecs k)).free p).heapTab = (st.vclearList p (vecs k)).heapTab :=
     heapTab_free _ p
-  simp only [Store.heapRead, h1]
+  simp only [heapRead_tab, h1]
   exact heapRead_vclearList p (vecs k) st (fun v _ => hj v)
 
 /-- A freed object's vectors are empty: its slot is dead, so every vector word reads `0`. The
@@ -4797,7 +5474,7 @@ theorem heapTop_vmove (st : Store K) {k k' : K} (p : Ptr k) (v : Vec k) (q : Ptr
   by_cases hc : VMovable st p v q w
   · rw [vmove_eq st p v q w hc]
     have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapTop =
-        (vmoveMid st p v q w).heapTop := by simp only [Store.heapTop, tab_setVword_next]
+        (vmoveMid st p v q w).heapTop := by simp only [heapTop_tab, tab_setVword_next]
     rw [e]
     exact heapTop_vmoveMid st p v q w
   · rw [vmove_of_not st p v q w hc]
@@ -4833,7 +5510,7 @@ theorem heapRead_vmove_block {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k
   rw [vmove_eq st p v q w hc]
   have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead j =
       (vmoveMid st p v q w).heapRead j := by
-    simp only [Store.heapRead, tab_setVword_next]
+    simp only [heapRead_tab, tab_setVword_next]
   rw [e]
   exact heapRead_vmoveMid_block h p v q w hc.2.2.2 ha hj1 hj2
 
@@ -4867,7 +5544,7 @@ theorem vlen_vmove_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v
   rw [ite_eq_right h0, ite_eq_right h0, vmove_eq st p v q w hc]
   have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead (st.vword x y) =
       (vmoveMid st p v q w).heapRead (st.vword x y) := by
-    simp only [Store.heapRead, tab_setVword_next]
+    simp only [heapRead_tab, tab_setVword_next]
   rw [e]
   have hwd := vword_vmoveMid_other st p v q w x y h1 h2
   have hmo := (vmoveMid_other h p v q w x y (by rw [hwd]; exact h0)).2.1
@@ -4908,11 +5585,11 @@ theorem vget_vmove_other {st : Store K} (h : VecWf st) {k k' : K} (p : Ptr k) (v
   have e : ((vmoveMid st p v q w).setVword q w (st.vword p v)).heapRead
       (st.vword x y + 1 + j * (vcodec y).words + t.val) =
       (vmoveMid st p v q w).heapRead (st.vword x y + 1 + j * (vcodec y).words + t.val) := by
-    simp only [Store.heapRead, tab_setVword_next]
+    simp only [heapRead_tab, tab_setVword_next]
   rw [e]
   have e1 : (vmoveMid st p v q w).heapRead (st.vword x y + 1 + j * (vcodec y).words + t.val) =
       (st.vclear q w).heapRead (st.vword x y + 1 + j * (vcodec y).words + t.val) := by
-    simp only [Store.heapRead, heapTab_vmoveMid]
+    simp only [heapRead_tab, heapTab_vmoveMid]
   rw [e1]
   refine heapRead_vclear st q w ?_
   by_cases hqw0 : st.vword q w = 0
@@ -5060,7 +5737,7 @@ theorem allocW_eq (u : MemMap K) (k : K) (wr : Mem → Nat → Mem) (h : WritesF
   subst hwr; rfl
 
 /-- `m` new objects of kind `k`, the `i`-th written by `wr i`, with their handles in order
-appended to `out`. The size class's table is taken out of the store once for all of them;
+appended to `out`. The size class's memories are taken out of the store once for all of them;
 `allocBatchW_eq` and `allocSeqW` say it is `m` calls of `allocW`. -/
 @[inline] def allocBatchW (u : MemMap K) (k : K) (wr : Nat → Mem → Nat → Mem)
     (h : ∀ i, WritesFields k (wr i)) (m : Nat) (out : Array (Ptr k)) :
@@ -5830,14 +6507,14 @@ theorem vlen_alloc_self (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) (
 theorem vlen_alloc_other (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
     (q : Ptr k') (w : Vec k') (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (u.alloc k init).ptr.raw) :
     (u.alloc k init).store.vlen q w = u.vlen q w := by
-  cases u; exact MemPrim.vlen_allocZ_other ‹_› k init q w hne
+  cases u; exact MemPrim.vlen_allocZ_other ‹_› k init q w (by rw [← MemPrim.allocZ_fst]; exact hne)
 
 theorem vget_alloc_other (u : MemMap K) (k : K) (init : (f : Field k) → Ty f) {k' : K}
     (q : Ptr k') (w : Vec k') (j : Nat) (hj : j < u.vlen q w)
     (hne : kindIdx k' ≠ kindIdx k ∨ q.raw ≠ (u.alloc k init).ptr.raw) :
     (u.alloc k init).store.vget q w j (by rw [vlen_alloc_other u k init q w hne]; exact hj) =
       u.vget q w j hj := by
-  cases u; exact MemPrim.vget_allocZ_other ‹_› k init q w j hne
+  cases u; exact MemPrim.vget_allocZ_other ‹_› k init q w j (by rw [← MemPrim.allocZ_fst]; exact hne)
 
 /-- Freeing an object empties its vector fields — their blocks are back on the heap's free lists —
 and leaves every other object's alone. -/
