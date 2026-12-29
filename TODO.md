@@ -89,38 +89,21 @@
 
 ## Performance
 
-- **The table's cell is reused because of where the compiler puts a `reset`.** `clearTab` in
-  `FlatStore/MemPrim/Store.lean` names the table in the call that clears its slot so that
-  `ResetReuse` places the `reset` after the vector has let go of it; the parameter has to be read
-  for `ReduceArity` to keep it, which is what the guard that compares `t.next` with itself is for,
-  and `clearTab` is `irreducible` so that nothing tries to evaluate that guard. It is a workaround:
-  what a write means is `Vector.modify`, and `Store.modifyTab` and `Store.allocW` should be
-  written with it and are not, because compiled it allocates a table per operation.
-  Before the append optimizations, `gen` at n = 10⁶ used 3.049·10⁹ instructions,
-  3.377·10⁹ with `Vector.modify` in `modifyTab` (+10.8%, 328 instructions per object), 3.216·10⁹ with a plain `set` in `allocW`
-  (+5.5%), 3.543·10⁹ with both (+16.2%). `Vector.swapAt` is not a third way: 347 per object.
-  `scripts/check-reuse.sh` notices only the last of the three, and nothing else notices any.
-  Not clearing the slot at all is a different failure and far worse: the table stays shared, each
-  field write copies a memory, and a ring is quadratic (1.04·10¹² instructions at n = 10⁵).
-  Two ways out:
-  - **Report it upstream.** `classifyUse` in `Lean/Compiler/LCNF/ResetReuse.lean` returns `.none`
-    for an instruction that does not mention the value, so an `fset` that overwrites the array slot
-    holding it does not count as releasing it, and `FloatLetIn` sinks that `fset` below the
-    `reset` because a single-constructor structure's `cases` has one branch. A reproducer is a
-    structure in an array, taken out, one field changed, put back.
-  - **Keep the store one field wide.** Flattening it into four `Vector`s was measured and is
-    worse: `gen` goes from 3407.07e6 to 3670.51e6 instructions (+7.7%), `churn-slotmap` +8.4%, and
-    a ring's `lean_alloc_ctor` goes from 200,014 to 800,013. A single-field structure is erased, so
-    `Store = ⟨Vector Table 32⟩` compiles to a bare `Array Table` and a store is not an object at
-    all; four fields make it one, and its constructor lands in the join point after `Mem.write`'s
-    two paths, where `ResetReuse` cannot reach it, so every operation allocates and frees a store.
-    Making `Mem.write` `@[noinline]` removes that join point and the 800k allocations with it, and
-    `gen` is still +4.6%, so the ceiling for that layout is −2% to −3.5%, not the −20% this entry
-    used to estimate. The branch is `flattab`.
-    What this leaves is **a store that is still one field**: `Vector Mem (3 * numCls)`, with `next`
-    and `freeHead` in a two-word memory of their own, so no operation builds a constructor at all.
-    Counting the allocations and the reference-count traffic it would remove puts it around −11% of
-    a ring; it has not been measured, and it moves the free list's head into the memory layer.
+- **The store is one row of memories** (done). `Store` was `Vector Table 32`, and each write took a
+  table apart and built it again, which the compiler often did with a new cell. It is now
+  `Vector Mem 66`, two memories a class and two for the heap, with `next` and the free list's head
+  in the words of slot 0, so no operation builds a table; `clearTab` is gone, and a new object's
+  one-word fields are written after one bounds check (`Mem.block`). At n = 10⁶, millions of
+  instructions, before → after: `gen` 2192 → 1565, `gen-proof` 2444 → 1835, `own-gen` 3189 → 2485,
+  `churn-gen` 2761 → 2489, `slotmap` 4841 → 4139.
+  **What to keep in mind when writing an operation.** A memory is taken out of the array before it
+  is written. `FloatLetIn` moves that take-out into the one branch of a later `cases` on a
+  structure, past whatever computed the structure; where that wrote the memory, the write copies it
+  and the run is quadratic. So the claim of a slot (`claimK`) and the size-class allocator
+  (`runHeap`) pass their results on as arguments. `lincheck` catches the slot map's half of this
+  and not the heap's. Worth reporting upstream with the `reset` placement it is a cousin of
+  (`classifyUse` in `Lean/Compiler/LCNF/ResetReuse.lean`: an `fset` over the array slot holding a
+  value does not count as releasing it).
 
 - **Making room ahead of a memory did not pay with `Array Nat`.** A memory is now a `ByteArray`,
   which grows by a block of zeros and is reserved as zeros; this entry is the record of the earlier
@@ -150,9 +133,9 @@
   (`OwnStore.allocW`, with `allocW_eq`), and so is a push onto the head of a list (`pushOwnW`, with
   `pushOwnW_eq`), a generated allocation empties its own fields in a straight line (`allocCW`,
   with `ClearsOwns`), and a push onto an empty list allocates nothing. At n = 10⁶ `own-gen`'s
-  `build` still executes 511 instructions a node more than `gen-proof`'s. Two things are known to be in it. A
-  loop that pushes twice onto one list allocates an `OwnStore` record and a table once a node,
-  because there is one incoming cell and two constructions. And a pass over a back-pointer costs
+  `build` still executes 511 instructions a node more than `gen-proof`'s (counted when a store was
+  a vector of tables). Two things are known to be in it. A loop that pushes twice onto one list
+  allocates about two objects a node, for the `OwnStore` record of two fields. And a pass over a back-pointer costs
   37 instructions where it writes nothing. A back-pointer kept in the object's own slot would
   remove both: the owning store would be one field, as the plain store is, and the compiler would
   erase it. Priced at about 226 instructions a node, 6% of `own-gen`, of which the 37 a pass and

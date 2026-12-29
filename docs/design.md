@@ -133,9 +133,9 @@ The models the tests compare against live under `Test/`, because that is all the
 `Test/Model.lean` and `Test/OwnModel.lean` are the slot map and the ownership layer written again,
 independently, over `Nat`-indexed hash maps. Nothing in the library imports them.
 
-`scripts/check-reuse.sh` is not a test of correctness but of a compiler behaviour: it counts the
-instructions of the ring benchmark and fails if a write has stopped reusing the table's cell (see
-`clearTab` in `MemPrim/Store.lean` and the entry in `TODO.md`). Nothing else notices.
+`scripts/check-reuse.sh` is not a test of correctness but of a cost: it counts the instructions of
+the ring benchmark and fails if they rise past a ceiling, which is how a write or an allocation
+that has started to allocate an object shows. A copy of a memory is `lincheck`'s to find.
 
 | test | what it compares |
 |---|---|

@@ -214,8 +214,8 @@ def store_map():
                               (" is at ", {}), ("fld[s × 3 + field index]", {"mono": True})], 13)
     f.rich(tx + 14, fy + 94, [("Table.next = 5", {"mono": True}),
                               ("   first slot never used", {"fill": MUTED})], 13)
-    f.text(tx + 14, fy + 114, "slot 0 is retired when the table is made (grey)", 13, "start",
-           fill=MUTED)
+    f.text(tx + 14, fy + 114, "slot 0 is retired (grey): its words hold the two counters",
+           13, "start", fill=MUTED)
     return f.svg("A store: one table per size class",
                  "A store holds one table per size class; a table is a header memory with one "
                  "word per slot and a field memory with a slot's width of words per slot")
@@ -421,12 +421,12 @@ def read_and_new():
     panels = [
         (20, "1. read", "Shapes.square.side s e", PTR[0],
          "e: slot 1, gen 2.  The macro fixes the square's", "class 0, width 1, index 0, kind 1:",
-         [("tabs[0]", "the table of class 0"),
+         [("hdr, fld", "the two memories of class 0"),
           ("hdr[1] == mkHdr 1 2", "1572866 = 1572866: alive"),
           ("fld[1 * 1 + 0]", "reads 5")]),
         (366, "2. new", "Shapes.circle.new s 7", INK,
          "The macro fixes the circle's class 0, width 1,", "index 0, kind 0. freeHead is 2:",
-         [("tabs[0]", "the table of class 0, taken out"),
+         [("hdr, fld", "class 0's two memories, taken out"),
           ("hdr[2]", "link 0, gen 1: the claim; freeHead := 0"),
           ("hdr[2] := mkHdr 0 2", "kind 0, live 1, gen 1 + 1 = 2"),
           ("fld[2 * 1 + 0] := 7", "the circle's radius")])]
@@ -449,7 +449,7 @@ def read_and_new():
     return f.svg("A generated read and a generated new, on section 1's table",
                  "Section 1's table: one table of size class 0, slot width 1. Step 1 reads "
                  "Shapes.square.side s e, with e at slot 1, generation 2; the macro has fixed "
-                 "class 0, width 1, index 0, kind 1, so the read is tabs[0], then hdr[1] == "
+                 "class 0, width 1, index 0, kind 1, so the read takes class 0's memories, then hdr[1] == "
                  "mkHdr 1 2 (1572866 on both sides, alive), then fld[1 * 1 + 0], which holds 5. "
                  "Step 2 runs Shapes.circle.new s 7: the claim takes slot 2 off the free list at "
                  "generation 2 and sets freeHead to 0, reading hdr[2] (link 0, generation 1), then writes hdr[2] := mkHdr 0 2 and "

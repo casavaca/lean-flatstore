@@ -1,46 +1,24 @@
 #!/usr/bin/env bash
-# A write to a store reuses the table's cell instead of allocating a new one. That it does depends
-# on where the compiler puts the `reset` of the table (see `clearTab` in
-# FlatStore/MemPrim/Store.lean), which no test can observe and no proof constrains: if a later Lean
-# version places it differently, a store operation allocates a table and frees the old one again,
-# correctly and slower.
+# An operation of the store allocates no object of its own: a store is one row of memories, a write
+# takes a memory out of the row, writes it in place and puts it back, and an allocation hands what
+# it claims on to its writes without building a tuple. No test observes this and no proof constrains
+# it, so a change to the store or to the compiler can give it up, correct and slower. This counts
+# the instructions of the ring benchmark, `gen`, which shows it.
 #
-# `clearTab` is used in two places, a write (`Store.modifyTab`) and an allocation
-# (`Store.allocW`), and either can lose the reuse. Measured on `gen` at n = 1e6, by building each
-# failure:
+# Measured on `gen` at n = 1e6 when the ceiling was set: 1.565e9, of which the single bounds check
+# for a new object's fields (`Mem.block`) is worth 0.067e9. The ceiling is 5% above, so it notices
+# an object allocated once for each object of the ring, at 100 instructions or so, and it does not
+# notice the loss of `Mem.block` alone.
 #
-#   reuse works in both             3.049e9
-#   lost in an allocation only      3.216e9   (+5.5%)
-#   lost in a write only            3.377e9   (+10.8%)
-#   CEILING                         3.48e9
-#   lost in both                    3.543e9   (+16.2%)
+# A memory written while the array still holds it is copied, which is quadratic and much louder:
+# `lincheck` fails on it for the slot map's operations. The heap's operations are on no path
+# `gen` or `lincheck` takes.
 #
-# So this script notices the reuse being lost in both places, which is what a change to the
-# compiler's `ResetReuse` would do, with 1.8% to spare. It does NOT notice either place alone: both
-# of those numbers are under the ceiling. After a change to `modifyTab`, `allocW` or `clearTab`,
-# compare the number this prints with 3.049e9 by eye; the ceiling is for a new toolchain.
-#
-# The cost is per object and not a share of the run: 328 instructions per object for a write, at
-# any n, on top of 178e6 instructions that do not depend on n. A percentage therefore means nothing
-# without its n - the same failure in a write is 7.1% at n = 1e5 and 10.8% at n = 1e6. The "12%"
-# and "+13%" this file and the docs used to give (3.407e9 against 3.856e9) were this failure, in
-# both places at n = 1e6, on the code of that time.
-#
-# The ceiling is loose above the working number on purpose: that is what absorbs ordinary layout
-# work. The working number was 3.389e9 before the field offsets moved, 3.407e9 after, 3.272e9 once
-# taking a never-used slot stopped reading its header, and 3.049e9 once addresses became machine
-# words.
-#
-# A different and much louder failure: if the slot is not cleared at all before the new table is
-# built, the table stays shared, the memories inside it are copied on every field write and the
-# ring is quadratic - 10.6e9 instructions at n = 1e4 and 1.04e12 at n = 1e5. That one needs no
-# ceiling to notice; `lincheck` fails on it too.
-#
-# Run it after `lake build`. A failure means the reuse stopped firing, not that anything is wrong
-# with the proofs. Raise the ceiling only together with a measurement that explains the new number.
+# Run it after `lake build`. A failure means a cost appeared, not that anything is wrong with the
+# proofs. Raise the ceiling only together with a measurement that explains the new number.
 set -u
 
-CEILING=3480000000
+CEILING=1650000000
 BENCH=.lake/build/bin/bench
 N=1000000
 
@@ -61,9 +39,9 @@ fi
 
 echo "gen n=$N: $ir instructions (ceiling $CEILING)"
 [ "$ir" -le "$CEILING" ] || {
-  echo "FAIL: above the ceiling. The table's cell is most likely being allocated per operation"
-  echo "      again. Look for lean_is_exclusive around the Table constructor in"
-  echo "      .lake/build/ir/Bench/Workload.c, and at clearTab in FlatStore/MemPrim/Store.lean."
+  echo "FAIL: above the ceiling. An operation is most likely allocating an object again. Look for"
+  echo "      lean_alloc_ctor in the loops of .lake/build/ir/Bench/Workload.c, and compare"
+  echo "      FlatStore/MemPrim/Store.lean with what it says about taking memories out."
   exit 1
 }
 echo "OK"

@@ -82,19 +82,31 @@ an `edge`, or `.nil`. `Ptr k` and `Ptr? k` are the same structure, one `Nat` fie
 
 <details><summary>What a <code>Store</code> is in Lean</summary>
 
-A `Store K` (`FlatStore/MemPrim/Store.lean`) has one field, `tabs : Vector Table 32`: one table
-per size class, at index `cls k`. A `Table` has four fields: the memories `hdr` and `fld`,
-`Table.next` and `freeHead` ([the free list](#the-free-list-and-retired-slots)).
+A `Store K` (`FlatStore/MemPrim/Store.lean`) has one field, `mems`, a row of memories: two per size
+class, `hdr` at index `2 * cls k` and `fld` at `2 * cls k + 1`, and two more for the heap. A
+structure with one field is erased by the compiler, so a store is that array and nothing else, and
+no operation builds an object to write one.
 
-The length is in the type and a schema's `cls k` is a `Fin 32`, so a class's table is reached
-through `cls k` as it stands and the access is `lean_array_fget`: no bounds compare and no panic
-branch, and no law has a hypothesis about how many tables there are. A class number carrying its
-own bound is also what lets one statement of "`k` and `k'` are in one class" serve both the table
-index and the address arithmetic, with no conversion between a bounded and an unbounded form.
+A class also has two counters, [the free list's](#the-free-list-and-retired-slots) `freeHead` and
+`Table.next`. They are kept in the words of slot 0, which holds no object: word 0 of `hdr` is a
+dead header whose link is `freeHead`, and word 0 of `fld` is `Table.next`.
 
-A write takes the table out of `tabs` first: it reads the table, puts `Table.empty` in its place
-(`clearTab`) and writes the changed table back. So the memories inside it are not shared, and the
-write is in place.
+The laws are stated about a view. `Store.tab` reads a class's `Table` off its two memories, with the
+four parts `hdr`, `fld`, `next` and `freeHead`, and with slot 0's two words as those of a retired
+slot: that is the table the figures on this page draw. A theorem per operation says what it does to
+the view.
+
+The length is in the type and a schema's `cls k` is a `Fin 32`, so a class's memories are reached
+with no bounds compare and no panic branch, and no law has a hypothesis about how many classes there
+are. A class number carrying its own bound is also what lets one statement of "`k` and `k'` are in
+one class" serve both the memory index and the address arithmetic, with no conversion between a
+bounded and an unbounded form.
+
+A write takes the memory out of `mems` first: it reads the memory, puts `Mem.empty` in its place,
+and writes the changed memory back. So the memory is not shared and the write is in place. An
+allocation and the heap's allocator hand what they claim on to the writes as arguments, never as a
+tuple to be taken apart: the compiler moves the emptying of the slots past the claim otherwise, and
+every write then copies its memory.
 
 </details>
 
@@ -146,8 +158,8 @@ Here the header and the data are in two memories, and each `Header` is one word:
 |---|---|---|
 | `slots[i].hdr` | one word of `hdr` | `i` |
 | `slots[i].data` | `slotWidth` words of `fld` | `i * slotWidth + index f` |
-| `next_slot`, `free_head` | `Table.next`, `Table.freeHead` | |
-| one `std::vector` per class | one `Table` per class, in a `Vector Table 32` | class `cls k` |
+| `next_slot`, `free_head` | `Table.next`, `Table.freeHead` | word 0 of `fld` and of `hdr` |
+| one `std::vector` per class | two memories per class, in one array | `2 * cls k`, `2 * cls k + 1` |
 
 The `uint32_t`s are where the two differ most. This store's words are `Nat`s, with no bound;
 *Why every word is a `Nat`*, under [the free list](#the-free-list-and-retired-slots), says why.
@@ -231,13 +243,14 @@ live bit.
 
 ### The free list, and retired slots
 
-A table keeps two numbers besides its memories (`Table` in `FlatStore/MemPrim/Store.lean`).
+A table has two numbers besides its slots (`Table` in `FlatStore/MemPrim/Store.lean`), kept in
+the words of slot 0.
 `Table.next` is the first slot never used. It is not the `next` field of the examples' lists, and
 this page always writes it `Table.next`. `freeHead` is the first free slot, or 0. The dead headers'
 links are the rest of the list. Freeing and reusing a slot allocates nothing.
 
 - **`alloc`** takes `freeHead` and moves it to the link (step 2), or with an empty list takes
-  `Table.next` (`claim` in `Store.lean`). The generation goes up by 1; a header never used is 0.
+  `Table.next` (`claimM` in `Store.lean`). The generation goes up by 1; a header never used is 0.
 - **`free`** writes a dead header with the same generation, linked to the old head (step 3).
 - **A slot freed at `maxGen` is retired**: link 0, not on the list (step 4). Its handles stay dead
   for good, and its words are never reused.
@@ -252,9 +265,10 @@ then a `Nat`, and so is everything built from one: an address, a link, a handle.
 link, such as a C++ slot map's `uint32_t freeNext`, says "at most `2^32` slots". Here that bound
 would be a hypothesis on every law that allocates, and no law carries one.
 
-At run time the memory holds 64-bit words, and headers and addresses are computed and compared as
-machine words, with the `Nat` formula as the fallback for a handle that is not one. A theorem per
-operation says the two agree (`aliveRaw_eq`, `writeHdr_eq`, `mkRawFast_eq`). A handle itself is a
+At run time the memory holds 64-bit words, and headers, links and addresses are computed and
+compared as machine words, with the `Nat` formula as the fallback for a handle or a counter that
+does not fit one. A theorem per operation says the two agree (`aliveRaw_eq`, `claimK_eq`,
+`freeM_eq_fast`). A handle itself is a
 `Nat`: below `2^63` that is a tagged scalar, so an `Array` of handles allocates nothing per element,
 where an `Array UInt64` allocates one object each.
 
@@ -327,7 +341,8 @@ A generated `new` does not call `alloc`. It writes the fields itself, in a strai
 answers the first, and `new.eq_alloc` the second.
 
 `alloc` claims a slot ([the free list](#the-free-list-and-retired-slots)), writes its header, and
-writes each field `f` at `fld[slot * slotWidth + index f]`. A write past the end of a memory grows
+writes each field `f` at `fld[slot * slotWidth + index f]`. Where every data field is one word, a
+generated `new` checks the bounds once for all of them (`Mem.block`) and then stores them. A write past the end of a memory grows
 it ([a write](../design.md#a-write-set-push-or-grow)), so `alloc` has no capacity condition, and
 no law has one.
 
@@ -605,7 +620,7 @@ in a third memory per class, `par`, with one word per slot like `hdr`:
 
 ```lean
 structure OwnStore (K : Type) [OwnSchema K] where
-  s : Store K                -- the tables: hdr and fld per class, as before
+  s : Store K                -- hdr and fld per class, as before
   pars : Vector Mem numCls   -- par per class (numCls = 32), one word per slot
 ```
 
