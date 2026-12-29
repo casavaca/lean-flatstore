@@ -618,6 +618,57 @@ single write, with no loop and no closure. -/
     else writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
   else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
 
+/-! ### A new object's one-word fields, written with one bounds check
+
+`slot_schema` gives a kind whose data fields are all one word a writer that is `Mem.block`: one test
+that the slot's words are inside the memory, and then a store a field. `blockOk_field` adds a field
+to such a run, and its `slow` is the plain write of the field, out of line. -/
+
+/-- The word of a one-word field. -/
+@[inline] def fieldW {k : K} (f : Field k) (v : Ty f) : UInt64 :=
+  if h : (codec f).words = 1 then (codec f).encW v ⟨0, by omega⟩ else 0
+
+/-- Whether the word of `fieldW` is what the field holds: always, but for a pointer too large for
+a word, and for a field that is not one word. -/
+@[inline] def fieldOk {k : K} (f : Field k) (v : Ty f) : Bool :=
+  if h : (codec f).words = 1 then
+    !(codec f).wide || (fieldW f v).toNat == (codec f).encN v ⟨0, by omega⟩
+  else false
+
+/-- `writeField`, out of line. -/
+@[noinline] def writeFieldOut (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f) : Mem :=
+  writeField m o f v
+
+theorem writeField_of_fieldOk (m : Mem) (o : Nat) {k : K} (f : Field k) (v : Ty f)
+    (h : fieldOk f v = true) : writeField m o f v = m.write o (fieldW f v).toNat := by
+  unfold fieldOk at h
+  split at h
+  case isFalse => exact Bool.noConfusion h
+  case isTrue hw =>
+    have he : (fieldW f v) = (codec f).encW v ⟨0, by omega⟩ := dite_eq_left hw
+    unfold writeField
+    rw [dite_eq_left hw]
+    split
+    · rename_i hd
+      rw [Mem.writeU64_eq, he, Nat.add_zero]
+    · rename_i hd
+      have hd' : (codec f).wide = true := by simpa using hd
+      rw [hd'] at h
+      simp only [Bool.not_true, Bool.false_or, beq_iff_eq] at h
+      unfold writeOne
+      rw [ite_eq_left hd', Nat.add_zero, h]
+
+/-- A run of writes and one more one-word field. -/
+theorem blockOk_field {n : Nat} {ok : Bool} {fast : (a : USize) → Bytes.Win a n → Bytes.Win a n}
+    {slow : Mem → Nat → Mem} (h : Mem.BlockOk n ok fast slow) (i : Nat) (hi : i < n) {k : K}
+    (f : Field k) (v : Ty f) :
+    Mem.BlockOk n (ok && fieldOk f v) (fun a w => (fast a w).put i hi (fieldW f v))
+      (fun m base => writeFieldOut (slow m base) (base + i) f v) := by
+  refine ⟨h.1, fun hok a w => ?_⟩
+  rw [Bool.and_eq_true] at hok
+  refine ((Mem.blockOk_snoc h i hi (fieldW f v)).2 hok.1 a w).trans ?_
+  exact (writeField_of_fieldOk _ _ f v hok.2).symm
+
 /-! ### The same writes to a machine-word address
 
 `writeOneAt`, `writeRangeAt` and `writeFieldAt` are `writeOne`, `writeRange` and `writeField` with

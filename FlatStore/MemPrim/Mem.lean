@@ -315,6 +315,61 @@ theorem cell_setWordN (b : ByteArray) (i : Nat) (w : UInt64) (j : Nat) :
     rw [cell_putWordAt, h]
   · exact cell_put b i _ j
 
+/-! ## A run of words with one bounds check
+
+`Win a n` is a byte array known to hold the words `a … a + n - 1`, so that each of them is stored
+with no test of its own. The proofs are erased: at run time it is the byte array. -/
+
+/-- A memory of words with room for the `n` words at `a`. -/
+structure Win (a : USize) (n : Nat) where
+  b : ByteArray
+  words : b.usize &&& 7 = 0
+  room : a.toNat + n ≤ (b.usize >>> 3).toNat
+  small : n < 2 ^ 16
+
+theorem Win.fits {a : USize} {n : Nat} (w : Win a n) {i : Nat} (hi : i < n) :
+    (a + i.toUSize < w.b.usize >>> 3 ∧ w.b.usize &&& 7 = 0) ∧
+      (a + i.toUSize).toNat = a.toNat + i := by
+  have h32 : 32 ≤ System.Platform.numBits := by
+    rcases System.Platform.numBits_eq with e | e <;> omega
+  have hp : 2 ^ 32 ≤ 2 ^ System.Platform.numBits := Nat.pow_le_pow_right (by omega) h32
+  have hsm := w.small
+  have hc := (w.b.usize >>> 3).toNat_lt_two_pow_numBits
+  have hroom := w.room
+  have h3 : (w.b.usize >>> 3).toNat ≤ 2 ^ System.Platform.numBits / 8 := by
+    have h3' : (3 : USize).toNat % System.Platform.numBits = 3 := by
+      rcases System.Platform.numBits_eq with e | e <;> simp [e]
+    rw [USize.toNat_shiftRight, h3', Nat.shiftRight_eq_div_pow]
+    exact Nat.div_le_div_right (Nat.le_of_lt w.b.usize.toNat_lt_two_pow_numBits)
+  have hi' : i.toUSize.toNat = i := by
+    rw [Nat.toUSize_eq, USize.toNat_ofNat']
+    exact Nat.mod_eq_of_lt (by omega)
+  have e : (a + i.toUSize).toNat = a.toNat + i := by
+    rw [USize.toNat_add, hi']
+    exact Nat.mod_eq_of_lt (by omega)
+  refine ⟨⟨USize.lt_iff_toNat_lt.mpr (by omega), w.words⟩, e⟩
+
+/-- Store `v` in the `i`-th word of the window. -/
+@[inline] def Win.put {a : USize} {n : Nat} (w : Win a n) (i : Nat) (hi : i < n) (v : UInt64) :
+    Win a n :=
+  have h := (w.fits hi).1
+  have e : (w.b.usetUInt64LE ((a + i.toUSize) <<< 3) v (of_fits h).2.2).usize = w.b.usize := by
+    have hs : (w.b.usetUInt64LE ((a + i.toUSize) <<< 3) v (of_fits h).2.2).size = w.b.size := by
+      rw [uset_eq_setWord w.b (of_fits h).2.1, size_setWord]
+    unfold ByteArray.usize
+    rw [hs]
+  ⟨w.b.usetUInt64LE ((a + i.toUSize) <<< 3) v (of_fits h).2.2, by rw [e]; exact w.words,
+    by rw [e]; exact w.room, w.small⟩
+
+theorem cell_win_put {a : USize} {n : Nat} (w : Win a n) (i : Nat) (hi : i < n) (v : UInt64)
+    (j : Nat) : cell (w.put i hi v).b j = if j = a.toNat + i then v.toNat else cell w.b j := by
+  have h := (w.fits hi).1
+  have e : (w.put i hi v).b = putWordAt w.b (a + i.toUSize) v := by
+    unfold putWordAt
+    rw [dite_eq_left h]
+    rfl
+  rw [e, cell_putWordAt, (w.fits hi).2]
+
 /-! ## When two byte arrays are the same memory -/
 
 /-- Two byte arrays are the same memory when every address reads the same. -/
@@ -434,6 +489,97 @@ registers too: `writeAt_eq` is the bridge, and no law is stated about `writeAt` 
   Quotient.lift (fun b => Quotient.mk _ (Bytes.putWordAt b a w))
     (fun _ _ h => Quotient.sound fun j => by
       rw [Bytes.cell_putWordAt, Bytes.cell_putWordAt, Bytes.cell_of_equiv h j]) m
+
+/-! ### A run of writes with one bounds check -/
+
+/-- `fast`, a run of stores into a window of `n` words, writes what `slow` writes at the window's
+address, whenever `ok` holds. -/
+def BlockOk (n : Nat) (ok : Bool) (fast : (a : USize) → Bytes.Win a n → Bytes.Win a n)
+    (slow : Mem → Nat → Mem) : Prop :=
+  n < 2 ^ 16 ∧
+    (ok = true → ∀ (a : USize) (w : Bytes.Win a n),
+      (Quotient.mk _ (fast a w).b : Mem) = slow (Quotient.mk _ w.b) a.toNat)
+
+/-- `slow m base`, run as `fast` with one bounds check for the `n` words at `base` when they are
+inside a memory of words, and as `slow` when not. `block_eq` is that it is `slow m base`. -/
+@[inline] def block (m : Mem) (base : Nat) {n : Nat} {ok : Bool}
+    {fast : (a : USize) → Bytes.Win a n → Bytes.Win a n} {slow : Mem → Nat → Mem}
+    (h : BlockOk n ok fast slow) : Mem :=
+  Quotient.lift (fun b =>
+    let u := base.toUSize
+    let c := b.usize >>> (3 : USize)
+    if hf : u.toNat = base ∧ ok = true ∧ b.usize &&& 7 = 0 ∧ u < c ∧ n.toUSize ≤ c - u then
+      (Quotient.mk _ (fast u ⟨b, hf.2.2.1, by
+        have h1 := USize.lt_iff_toNat_lt.mp hf.2.2.2.1
+        have h2 := USize.le_iff_toNat_le.mp hf.2.2.2.2
+        rw [USize.toNat_sub_of_le _ _ (USize.le_of_lt hf.2.2.2.1)] at h2
+        have hn : n.toUSize.toNat = n := by
+          have h32 : 32 ≤ System.Platform.numBits := by
+            rcases System.Platform.numBits_eq with e | e <;> omega
+          have hp : 2 ^ 32 ≤ 2 ^ System.Platform.numBits := Nat.pow_le_pow_right (by omega) h32
+          have := h.1
+          rw [Nat.toUSize_eq, USize.toNat_ofNat']
+          exact Nat.mod_eq_of_lt (by omega)
+        show u.toNat + n ≤ c.toNat
+        omega, h.1⟩).b : Mem)
+    else slow (Quotient.mk _ b) base)
+    (fun b b' e => by
+      have key : ∀ b : ByteArray,
+          (let u := base.toUSize
+           let c := b.usize >>> (3 : USize)
+           if hf : u.toNat = base ∧ ok = true ∧ b.usize &&& 7 = 0 ∧ u < c ∧ n.toUSize ≤ c - u then
+             (Quotient.mk _ (fast u ⟨b, hf.2.2.1, by
+                have h1 := USize.lt_iff_toNat_lt.mp hf.2.2.2.1
+                have h2 := USize.le_iff_toNat_le.mp hf.2.2.2.2
+                rw [USize.toNat_sub_of_le _ _ (USize.le_of_lt hf.2.2.2.1)] at h2
+                have hn : n.toUSize.toNat = n := by
+                  have h32 : 32 ≤ System.Platform.numBits := by
+                    rcases System.Platform.numBits_eq with e | e <;> omega
+                  have hp : 2 ^ 32 ≤ 2 ^ System.Platform.numBits :=
+                    Nat.pow_le_pow_right (by omega) h32
+                  have := h.1
+                  rw [Nat.toUSize_eq, USize.toNat_ofNat']
+                  exact Nat.mod_eq_of_lt (by omega)
+                show u.toNat + n ≤ c.toNat
+                omega, h.1⟩).b : Mem)
+           else slow (Quotient.mk _ b) base) = slow (Quotient.mk _ b) base := by
+        intro b
+        dsimp only
+        by_cases hf : base.toUSize.toNat = base ∧ ok = true ∧ b.usize &&& 7 = 0 ∧
+          base.toUSize < b.usize >>> 3 ∧ n.toUSize ≤ b.usize >>> 3 - base.toUSize
+        · exact (dite_eq_left hf).trans ((h.2 hf.2.1 _ _).trans (congrArg _ hf.1))
+        · exact dite_eq_right hf
+      exact (key b).trans ((congrArg (fun m => slow m base) (Quotient.sound e)).trans
+        (key b').symm)) m
+
+theorem block_eq (m : Mem) (base : Nat) {n : Nat} {ok : Bool}
+    {fast : (a : USize) → Bytes.Win a n → Bytes.Win a n} {slow : Mem → Nat → Mem}
+    (h : BlockOk n ok fast slow) : m.block base h = slow m base := by
+  induction m using Mem.ind with
+  | _ b =>
+    unfold block
+    show (dite _ _ _) = _
+    by_cases hf : base.toUSize.toNat = base ∧ ok = true ∧ b.usize &&& 7 = 0 ∧
+          base.toUSize < b.usize >>> 3 ∧ n.toUSize ≤ b.usize >>> 3 - base.toUSize
+    · exact (dite_eq_left hf).trans ((h.2 hf.2.1 _ _).trans (congrArg _ hf.1))
+    · exact dite_eq_right hf
+
+/-- No write is a run of writes. -/
+theorem blockOk_nil (n : Nat) (hn : n < 2 ^ 16) :
+    BlockOk n true (fun _ w => w) (fun m _ => m) :=
+  ⟨hn, fun _ _ _ => rfl⟩
+
+/-- A run of writes and one more word, at offset `i`. -/
+theorem blockOk_snoc {n : Nat} {ok : Bool} {fast : (a : USize) → Bytes.Win a n → Bytes.Win a n}
+    {slow : Mem → Nat → Mem} (h : BlockOk n ok fast slow) (i : Nat) (hi : i < n) (v : UInt64) :
+    BlockOk n ok (fun a w => (fast a w).put i hi v)
+      (fun m base => (slow m base).write (base + i) v.toNat) := by
+  refine ⟨h.1, fun hok a w => ?_⟩
+  dsimp only
+  rw [← h.2 hok a w]
+  exact Quotient.sound fun j => by
+    rw [Bytes.cell_win_put]
+    exact (Bytes.cell_set _ _ _ _).symm
 
 /-! ## The laws of a memory -/
 

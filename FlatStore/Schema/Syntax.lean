@@ -255,7 +255,9 @@ private def classifyField (schema : Name) (kinds : Array Name) (fieldName : Iden
   return .data ⟨← qualifyKinds schema kinds ty⟩
 
 /-- What a kind's `new` passes to `allocW`: a straight line of writes, one `writeField` per field
-at a literal offset, and the proof that it writes what `alloc`'s run over `fields k` writes.
+at a literal offset, and the proof that it writes what `alloc`'s run over `fields k` writes. Where
+every data field is one word the line is run by `Mem.block`, which checks the bounds once for all
+of them and falls back on the same `writeField`s.
 
 The field each write names is a constructor, so its codec and its offset reduce where the write
 is compiled; `alloc`'s run holds a list element instead, and has to read the codec out of the
@@ -282,9 +284,24 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec) (vals : Array Term
       body ← `(_root_.FlatStore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
         $fieldPat ($v : Schema.Ty (k := $kindId) $fieldPat))
       newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr| | $fieldPat:ident => $v))
-    let wr ← `(fun $mId $baseId => $body)
+    let blocked := spec.fields.size ≥ 1 && spec.fields.all (·.words == 1)
+    let wr ←
+      if blocked then
+        let width := spec.fields.foldl (fun n f => max n (f.index + 1)) 0
+        let widthLit := Syntax.mkNumLit (toString width)
+        let mut run : Term ← `(_root_.FlatStore.Mem.blockOk_nil $widthLit (by decide))
+        for (f, v) in spec.fields.zip vals do
+          let fieldPat := mkIdent (ft.getId ++ f.name)
+          let idxLit := Syntax.mkNumLit (toString f.index)
+          run ← `(_root_.FlatStore.MemPrim.blockOk_field $run $idxLit (by decide)
+            (k := $kindId) $fieldPat ($v : Schema.Ty (k := $kindId) $fieldPat))
+        `(fun $mId $baseId => _root_.FlatStore.Mem.block $mId $baseId $run)
+      else `(fun $mId $baseId => $body)
+    let same ←
+      if blocked then `(by intro _ _; rw [_root_.FlatStore.Mem.block_eq]; rfl)
+      else `(by intro _ _; rfl)
     let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
-      (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
+      (fun f => match f with $newArms:matchAlt*) $same)
     return (wr, pf)
 
 /-- One explicit binder per data field of `spec`, named by `labels` (one per field, in order), and
@@ -459,6 +476,7 @@ private def elabNewLaw (owning : Bool) (kind : Name) (storeId kindId ft : Ident)
         unfold $newId:ident
         apply $bridgeId:ident
         intro $mId:ident $baseId:ident
+        try rw [_root_.FlatStore.Mem.block_eq]
         rfl)
     else do
       -- The constructor of a kind with vector fields is `alloc` and then one `vnew` per vector.
@@ -471,6 +489,7 @@ private def elabNewLaw (owning : Bool) (kind : Name) (storeId kindId ft : Ident)
         try dsimp only
         rw [$bridgeId:ident $sId $kindId _ _ $init ?hi]
         intro $mId:ident $baseId:ident
+        try rw [_root_.FlatStore.Mem.block_eq]
         rfl)
     -- Elaborated in place rather than in the background, so a proof that fails is seen here.
     let saved := (← get).messages
@@ -581,6 +600,7 @@ private def elabNewBatchLaw (kind : Name) (storeId kindId ft : Ident) (spec : Ki
         unfold $batchId:ident
         apply _root_.FlatStore.MemPrim.MemMap.allocBatchW_eq_allocSeq
         intro $iId:ident $memId:ident $baseId:ident
+        try rw [_root_.FlatStore.Mem.block_eq]
         rfl)
     -- Elaborated in place rather than in the background, so a proof that fails is seen here.
     let saved := (← get).messages
