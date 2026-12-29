@@ -1,5 +1,8 @@
 import Test.Shapes
 
+-- `native_decide` below evaluates compiled code and trusts the compiler for the result.
+set_option trustEvalAsAxioms true
+
 /-! A four-word slot initialized by either writer. Both kinds share the same table. -/
 
 namespace Batch

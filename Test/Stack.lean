@@ -1,5 +1,8 @@
 import FlatStore
 
+-- `native_decide` below evaluates compiled code and trusts the compiler for the result.
+set_option trustEvalAsAxioms true
+
 /-!
 # A stack of cells, written from `docs/slotmap/README.md`
 
@@ -241,6 +244,6 @@ the generic store they stand for. -/
 #guard_msgs in #check Stack.cell.next
 
 /-- info: Stack.cell.newOwningNext (s✝ : Stack.Store) (child✝ : Stack.CellPtr) (value : UInt32) :
-  autoParam (Stack.cell.alive s✝ child✝ = true) Stack.cell.newOwningNext._auto_1 →
-    autoParam (Stack.cell.owned s✝ child✝ = false) Stack.cell.newOwningNext._auto_3 → Alloced Stack.CellPtr Stack.Store -/
+  (hc : Stack.cell.alive s✝ child✝ = true := by own_tactic) →
+    (hc0 : Stack.cell.owned s✝ child✝ = false := by own_tactic) → Alloced Stack.CellPtr Stack.Store -/
 #guard_msgs in #check Stack.cell.newOwningNext

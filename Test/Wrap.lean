@@ -1,5 +1,8 @@
 import FlatStore
 
+-- `native_decide` below evaluates compiled code and trusts the compiler for the result.
+set_option trustEvalAsAxioms true
+
 /-!
 # An address that does not fit a machine word
 

@@ -1,5 +1,8 @@
 import FlatStore
 
+-- `native_decide` below evaluates compiled code and trusts the compiler for the result.
+set_option trustEvalAsAxioms true
+
 /-!
 # A write through a dead handle changes nothing
 

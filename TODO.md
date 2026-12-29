@@ -225,4 +225,4 @@
 - **Rounds on one binary.** Six measurements of the ring, relinked in between, spread the `Array`
   `for` row's share over five points. Repeating a run on one unchanged binary would say how much
   of that is the binary.
-- **Lean 4.37.0.** Move `lean-toolchain` from `v4.37.0-rc1` to the release when it is out.
+- **Lean 4.38.0.** Move `lean-toolchain` from `v4.38.0-rc2` to the release when it is out.
