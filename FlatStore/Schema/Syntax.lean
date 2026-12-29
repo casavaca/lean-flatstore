@@ -261,10 +261,6 @@ The field each write names is a constructor, so its codec and its offset reduce 
 is compiled; `alloc`'s run holds a list element instead, and has to read the codec out of the
 schema and reach its encoder through a closure. Unfolding `initFields` gives this line by `rfl`.
 
-When all data fields are one word, their offsets are 0, 1, … . For two or more such fields
-generate a second line of pushes with one shared check in `Mem.writeBatch`. The size after
-each push gives the next field's address. Own fields follow the data and are handled separately.
-
 `vals` holds the value each data field is written with, one term per field of `spec.fields`, in
 the same order. The writer, the fast path and the `WritesFields` witness all take the values from
 there, so a field's value is found by its position and not by the field's name: a caller whose
@@ -278,9 +274,6 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec) (vals : Array Term
   withFreshMacroScope do
     let mId := mkIdent (← MonadQuotation.addMacroScope `m)
     let baseId := mkIdent (← MonadQuotation.addMacroScope `base)
-    let aId := mkIdent (← MonadQuotation.addMacroScope `a)
-    let batch := spec.fields.size >= 2 && spec.fields.all (·.words == 1)
-    let mut pushes : Term := aId
     let mut body : Term := mId
     let mut newArms : Array (TSyntax ``Lean.Parser.Term.matchAlt) := #[]
     for (f, v) in spec.fields.zip vals do
@@ -288,23 +281,8 @@ private def allocWriter (kindId ft : Ident) (spec : KindSpec) (vals : Array Term
       let idxLit := Syntax.mkNumLit (toString f.index)
       body ← `(_root_.FlatStore.MemPrim.writeField (k := $kindId) $body ($baseId + $idxLit)
         $fieldPat ($v : Schema.Ty (k := $kindId) $fieldPat))
-      if batch then
-        pushes ← `(_root_.FlatStore.MemPrim.pushField (k := $kindId) $pushes $fieldPat
-          ($v : Schema.Ty (k := $kindId) $fieldPat) rfl)
       newArms := newArms.push (← `(Lean.Parser.Term.matchAltExpr| | $fieldPat:ident => $v))
     let wr ← `(fun $mId $baseId => $body)
-    if batch then
-      let fast ← `(fun $mId $baseId => _root_.FlatStore.Mem.writeBatch $mId $baseId
-        (fun $aId => $pushes) $wr (by
-          intro a
-          simp only [_root_.FlatStore.MemPrim.pushField_eq, _root_.FlatStore.MemPrim.size_pushField]
-          <;> rfl))
-      let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
-        (fun f => match f with $newArms:matchAlt*) (by
-          intro m base
-          rw [_root_.FlatStore.Mem.writeBatch_eq]
-          <;> rfl))
-      return (fast, pf)
     let pf ← `(_root_.FlatStore.MemPrim.writesFields_of $kindId _
       (fun f => match f with $newArms:matchAlt*) (by intro _ _; rfl))
     return (wr, pf)
@@ -441,8 +419,7 @@ one without own fields too, since its store is `OwnMap` all the same.
 The statement comes from `newLawInit`, so it is about the kind's declared fields and not about the
 writer `new` was generated with. The proof unfolds `new`, applies `MemMap.allocW_eq` (in an owning
 store `OwnMap.allocCW_eq_alloc`, whose clearing line is already tied to the generic one by its
-`ClearsOwns` witness) and compares the writer with `initFields` of that initializer: by `rfl` for a
-straight line of writes, and after `Mem.writeBatch_eq` for the batch line. A writer that stores a
+`ClearsOwns` witness) and compares the writer with `initFields` of that initializer: by `rfl`. A writer that stores a
 value in the wrong field fails there, even though its own `WritesFields` witness holds.
 
 Each failure is an error on the schema that names the law and the kind, and the rest of the
@@ -482,9 +459,7 @@ private def elabNewLaw (owning : Bool) (kind : Name) (storeId kindId ft : Ident)
         unfold $newId:ident
         apply $bridgeId:ident
         intro $mId:ident $baseId:ident
-        first
-          | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
-          | rfl)
+        rfl)
     else do
       -- The constructor of a kind with vector fields is `alloc` and then one `vnew` per vector.
       let rId := mkIdent (← MonadQuotation.addMacroScope `r)
@@ -496,9 +471,7 @@ private def elabNewLaw (owning : Bool) (kind : Name) (storeId kindId ft : Ident)
         try dsimp only
         rw [$bridgeId:ident $sId $kindId _ _ $init ?hi]
         intro $mId:ident $baseId:ident
-        first
-          | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
-          | rfl)
+        rfl)
     -- Elaborated in place rather than in the background, so a proof that fails is seen here.
     let saved := (← get).messages
     modify fun st => { st with messages := {} }
@@ -576,8 +549,7 @@ field's value from a `let` of its own, so a batch that stored `xAt i` in `y` wou
 `WritesFields` witness, and would fail here.
 
 The proof unfolds `newBatch`, applies `MemMap.allocBatchW_eq_allocSeq` and compares the writer of
-the `i`-th object with `initFields` of that initializer: by `rfl` for a straight line of writes,
-and after `Mem.writeBatch_eq` for the batch line, with the `let`s zeta-reduced either way.
+the `i`-th object with `initFields` of that initializer: by `rfl`, with the `let`s zeta-reduced.
 
 The failures are reported like `elabNewLaw`'s, as errors on the schema that name the law and the
 kind, and the rest of the schema is declared all the same:
@@ -609,9 +581,7 @@ private def elabNewBatchLaw (kind : Name) (storeId kindId ft : Ident) (spec : Ki
         unfold $batchId:ident
         apply _root_.FlatStore.MemPrim.MemMap.allocBatchW_eq_allocSeq
         intro $iId:ident $memId:ident $baseId:ident
-        first
-          | (rw [_root_.FlatStore.Mem.writeBatch_eq] <;> rfl)
-          | rfl)
+        rfl)
     -- Elaborated in place rather than in the background, so a proof that fails is seen here.
     let saved := (← get).messages
     modify fun st => { st with messages := {} }

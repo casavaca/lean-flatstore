@@ -224,8 +224,8 @@ dead `deadHdr l g = g + l * 2^20`, where the link `l` is the next free slot and 
 
 *Thick outline: a header the step wrote. Blue arrow: a link.*
 
-**The alive test is one comparison** (`aliveRaw` in `FlatStore/MemPrim/Store.lean`): the slot's
-header against `mkHdr kd (genOf r)`, the last line of the figure. The generation reads out of a
+**The alive test is one comparison of two machine words** (`aliveRaw` in
+`FlatStore/MemPrim/Store.lean`): the slot's header against `mkHdr kd (genOf r)`, the last line of the figure. The generation reads out of a
 header and a handle alike as `h % 2^19`, so it must stay at most `maxGen = 2^19 - 1`, below the
 live bit.
 
@@ -244,25 +244,19 @@ links are the rest of the list. Freeing and reusing a slot allocates nothing.
 - **Slot 0 is retired from the start** (`Table.empty`), so `0` means *no slot* in a link, in
   `freeHead` and in a [`par` word](#a-third-memory-par).
 
-<details><summary>Why every word is a <code>Nat</code>, and what that costs</summary>
+<details><summary>Why every word is a <code>Nat</code> in the laws</summary>
 
 The field above bit 19 has no bound in the logic, and that is what keeps every law unconditional.
 `alloc` never fails, so nothing bounds how many slots a store has handed out. A slot number is
 then a `Nat`, and so is everything built from one: an address, a link, a handle. A fixed-width
 link, such as a C++ slot map's `uint32_t freeNext`, says "at most `2^32` slots". Here that bound
-would be a hypothesis on every law, and no law carries one.
+would be a hypothesis on every law that allocates, and no law carries one.
 
-At run time a `Nat` below `2^63` is a tagged scalar, with no allocation
-([values](../design.md#values-a-word-or-a-big-number)). [Limits](#limits) says at what slot
-numbers a header and a handle reach `2^63` and take the bignum path. Below it, a header and a
-handle are built in a machine word under a guard, with the `Nat` formula as the fallback, and a
-theorem says the two agree (`writeHdr_eq`, `mkRawFast_eq`).
-
-`UInt64` words would not do. A `UInt64` fills all 64 bits, so it has no tag, and an element of an
-`Array UInt64` is a heap object: every read unboxes and every write boxes. `ByteArray` does not
-box, but it is addressed per byte. The remaining route is `unsafeCast`, which this library does
-without. What `Nat` words cost is a field value at or above `2^63`: it takes the bignum path
-([the measurement](../design.md#values-a-word-or-a-big-number)).
+At run time the memory holds 64-bit words, and headers and addresses are computed and compared as
+machine words, with the `Nat` formula as the fallback for a handle that is not one. A theorem per
+operation says the two agree (`aliveRaw_eq`, `writeHdr_eq`, `mkRawFast_eq`). A handle itself is a
+`Nat`: below `2^63` that is a tagged scalar, so an `Array` of handles allocates nothing per element,
+where an `Array UInt64` allocates one object each.
 
 </details>
 
@@ -536,7 +530,7 @@ Each law's proof unfolds the operation and applies one library theorem:
 
 - `new.eq_alloc`: `MemMap.allocW_eq`, or in an owning store `OwnMap.allocCW_eq_alloc`. What is
   left is the theorem's `hi`, that the macro's writer is `initFields` of the law's initializer,
-  and it closes by `rfl` (after `Mem.writeBatch_eq` where the writer is the batched line).
+  and it closes by `rfl`.
 - `newBatch.eq_allocSeq`: `MemMap.allocBatchW_eq_allocSeq`, with its `hi` closed the same way.
 
 Each of the two was checked against a macro with its mapping reversed on purpose: the law then
@@ -964,22 +958,14 @@ def bumpStack (s : Stack.Store) (fuel : Nat) (p : Stack.CellPtr) (v : UInt32)
 
 </details>
 
-<details><summary>Why <code>childA</code> and a push's first read compute addresses on
-<code>Nat</code></summary>
+<details><summary>Own words are addressed by machine word</summary>
 
 The addresses of an own word and of a `par` word are computed in a machine word, under the guard
 the plain store's field addresses have, with the `Nat` formula as the fallback. A theorem per
-address says the two agree (`writeOwnG_eq`, `readOwnG_eq`, `ownerCodeG_eq`, `writeParG_eq`). Two
-reads stay on the `Nat` path, through `ownWN`, for one reason. The guard is a branch, and a branch
-before a table is taken out moves where the compiler can reuse that table's cell.
+address says the two agree (`writeOwnG_eq`, `readOwnG_eq`, `parW_eq`, `ownerCodeG_eq`,
+`writeParG_eq`).
 
-- `childA`, the read a walk makes. With the guard there, the `bump` and `sum` phases of the
-  [ring benchmark](benchmarks.md#the-ring) together executed 92.5·10⁶ instructions more at
-  n = 10⁶.
-- The read of the old head at the start of a push. With the guard there, every push allocated a
-  table. Without it, a push onto an empty list allocates nothing.
-
-For the same reason, a push writes the old head's `par` word as one `modifyPar`, with the test
+A branch before a table is taken out can move where the compiler reuses that table's cell. So a push writes the old head's `par` word as one `modifyPar`, with the test
 for an empty list inside the function it is handed (`modifyPar_ite_setPar`). It does not write it
 as a test with a store built in each arm.
 
@@ -1059,14 +1045,12 @@ one no user reaches. The last three are forms the macro does not accept.
 | what | the limit | past it |
 |---|---|---|
 | uses of one slot | `maxGen = 2^19 - 1` | the slot is [retired](#the-free-list-and-retired-slots) |
-| slots of one class | none in the logic | past about `2^43` slots, headers take the bignum path |
-| field values | none in the logic | a word at or above `2^63` takes the bignum path |
-| memory | the machine's | as for any Lean `Array` |
+| slots of one class | none in the logic | past about `2^44` slots, the class's memories take the [encoded form](../design.md#a-value-that-does-not-fit-a-word) |
+| field values | the field's type | |
+| memory | the machine's | as for any Lean `ByteArray` |
 
-**The bignum path** is a word at or above `2^63`, a Lean big number: correct, slower
-([values](../design.md#values-a-word-or-a-big-number)). A header gets there at a link of about
-`2^43` (`64 TiB` of headers), a handle at a slot of about `2^44`. Memory runs out first, so in
-practice only a field value gets there.
+A header reaches `2^64` at a link of about `2^44` (`128 TiB` of headers), a handle at a slot of about
+`2^45`. Memory runs out first.
 
 **What is lost besides.**
 
@@ -1078,25 +1062,8 @@ practice only a field value gets there.
   `newInto<Field>` and `newOwning<Field>` put in which field, and the walks along a list
   ([the laws of the generated constructors](#the-laws-of-the-generated-constructors)).
 - **Ownership has costs of its own**: [what the rules cost](#what-the-rules-cost).
-- **An address is a `Nat` in an allocation, in `getA`, in `childA` and in a push's read of the old
-  head**: a tagged multiply and add with a small-integer check. The other accesses compute theirs
-  in a machine word.
-
-<details><summary>What the bignum path and a <code>Nat</code> address cost</summary>
-
-`encbench` allocates a kind whose `UInt64` fields are at or above `2^63`. That takes 5.3 times the
-instructions of the same allocations below `2^63`: the write allocates a big number, and reading
-it back as a word unpacks it.
-
-`get`, `get2`, `set`, `setA` and `modify` compute their addresses in a machine word under one
-guard, with no law changed. An allocation stays on `Nat` because each write a new slot makes is
-past the end of its array, where the word path falls back and boxes. `getA` stays because moving
-it measured +5.9% on the whole process (metric not recorded). Commit `e7673d1` traces the cost to
-the allocator and `lean_dec_ref_cold`, which took 3.4 and 12 million more instructions in a ring
-at n = 2·10⁵. Why `childA` and a push's read of the old head stay is in the last details of
-[reading without a check](#reading-without-a-check-and-own_tactic).
-
-</details>
+- **An address is a `Nat` in an allocation**: a tagged multiply and add with a small-integer check.
+  The other accesses compute theirs in a machine word.
 
 ## How `slot_schema` works
 
@@ -1205,16 +1172,11 @@ index and the codec reduce at compile time. In the figure, `tabs[0]` is the stor
 
 ![a read is tabs[0], hdr[1], fld[1]; new writes hdr[2] and fld[2]](img/read-and-new.svg)
 
-<details><summary>What the compiled code is, and which kinds push their fields</summary>
+<details><summary>What the compiled code is</summary>
 
 An access compiles to one borrowed array get, a bounds compare, two projections and a load, with
 no match, no dictionary call and no reference counting on the table. The macro emits no
 `@[implemented_by]` and no `unsafeCast`, and a schema written by hand gets the same store.
-
-A kind with two or more one-word data fields hands `allocW` `Mem.writeBatch` instead of the
-straight line alone. It pushes the fields when the slot starts at the end of the array, and runs
-the straight line otherwise ([a batch of pushes](../design.md#a-batch-of-pushes-memwritebatch)).
-Own fields are in neither line: an owning store empties them with a line of its own.
 
 </details>
 

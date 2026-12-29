@@ -17,8 +17,8 @@ link of 0 names no slot.
 
 The top field is **unbounded** in the logic, which is what keeps every law below unconditional:
 nothing here says a store holds fewer than so many slots. At run time a link of a store that held
-`2^43` slots would push the word to `2^63`, where it stops being a scalar in the array and is
-stored as a big number — `64 TiB` of headers away.
+`2^44` slots would push the word to `2^64`, where the memory turns to its slow encoded form
+(`MemPrim/Words.lean`) — `128 TiB` of headers away.
 
 A pointer packs the generation in **the same bits**: `slot * 2^19 + gen`, so `genOfH` and `genOf`
 are the one formula, `h % 2^19`, and a dead header is its generation plus its link shifted, with

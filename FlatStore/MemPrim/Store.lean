@@ -211,26 +211,50 @@ theorem hdrAt_eq (kd r : Nat) : hdrAt kd r = mkHdr kd (genOf r) := by
     simp only [genOf_eq]; unfold mkHdr
     u64_omega
 
+/-- `aliveRaw` for a pointer that is not a machine word, out of line: no memory hands one out. -/
+@[noinline] def aliveRawSlow (t : @& Table) (kd r : Nat) : Bool :=
+  t.hdr.read (slotOf r) == mkHdr kd (genOf r)
+
+/-- `aliveRaw` below, with the slot number already a machine word.
+
+The header the pointer asks for is built as a word and compared with the word in the memory, so
+neither is ever a `Nat`. A header is unbounded in the logic, because it holds a kind number or a
+free list link; `Mem.eqAtU64_eq` is what makes the word compare exact all the same. The guard is
+`hdrAt`'s, and is a constant for every schema. -/
+@[inline] def aliveRawU (t : Table) (kd : Nat) (u : USize) (r : Nat) : Bool :=
+  if kd >>> 20 < 2 ^ 11 then
+    t.hdr.eqAtU64 (slotOfU u) (u.toUInt64 % (2 ^ 19 : Nat).toUInt64 + (2 ^ 19 : Nat).toUInt64
+      + kd.toUInt64 * (2 ^ 20 : Nat).toUInt64)
+  else aliveRawSlow t kd r
+
 /-- Whether slot `slotOf r` of this table holds an object of kind number `kd` at `r`'s
 generation. A pointer whose slot was never used reads a zero header, which is not alive. -/
 @[inline] def aliveRaw (t : Table) (kd r : Nat) : Bool :=
-  t.hdr.read (slotOf r) == hdrAt kd r
+  let u := r.toUSize
+  if u.toNat = r then aliveRawU t kd u r else aliveRawSlow t kd r
+
+private theorem aliveRawU_eq' (t : Table) (kd : Nat) {u : USize} {r : Nat} (h : u.toNat = r) :
+    aliveRawU t kd u r = (t.hdr.read (slotOf r) == mkHdr kd (genOf r)) := by
+  unfold aliveRawU
+  split
+  · rename_i hk
+    have hu : u.toUInt64 = r.toUInt64 := by
+      rw [← h]; apply UInt64.toNat_inj.mp
+      rw [USize.toNat_toUInt64, Nat.toUInt64_eq, UInt64.toNat_ofNat']
+      exact (Nat.mod_eq_of_lt (by have := u.toUInt64.toNat_lt; simpa using this)).symm
+    rw [hu, Mem.eqAtU64_eq, slotOfU_toNat h, ← hdrAt_eq, hdrAt, ite_eq_left hk]
+  · rfl
 
 theorem aliveRaw_eq (t : Table) (kd r : Nat) :
     aliveRaw t kd r = (t.hdr.read (slotOf r) == mkHdr kd (genOf r)) := by
-  unfold aliveRaw
-  rw [hdrAt_eq]
-
-/-- `aliveRaw` with the slot number already a machine word: the header read is at an address that
-was never a `Nat`. The header itself is compared as a `Nat`, because a header holds a kind number
-or a free list link and neither is bounded. -/
-@[inline] def aliveRawU (t : Table) (kd : Nat) (u : USize) (r : Nat) : Bool :=
-  t.hdr.readAt (slotOfU u) == hdrAt kd r
+  simp only [aliveRaw]
+  split
+  · rename_i h; exact aliveRawU_eq' t kd h
+  · rfl
 
 theorem aliveRawU_eq (t : Table) (kd : Nat) {u : USize} {r : Nat} (h : u.toNat = r) :
     aliveRawU t kd u r = aliveRaw t kd r := by
-  unfold aliveRawU aliveRaw
-  rw [Mem.readAt_eq, slotOfU_toNat h]
+  rw [aliveRawU_eq' t kd h, aliveRaw_eq]
 
 /-- Whether `p` points at a live object. -/
 @[inline] def Store.alive (st : Store K) {k : K} (p : Ptr k) : Bool :=
@@ -353,7 +377,8 @@ theorem readFAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : 
 theorem readFUAt_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
     readFUAt t (baseOfU (slotWidth k) u) f = readFU t (slotBase (slotWidth k) r) f := by
   funext i
-  exact congrArg Nat.toUInt64 (congrFun (readFAt_eq t f h) i)
+  unfold readFUAt readFU
+  rw [Mem.readAtU64_eq, baseOfU_add_toNat (slotWidth_lt k) (index_add_lt f i) h]
 
 theorem valAtU_eq (t : Table) {k : K} (f : Field k) {u : USize} {r : Nat} (h : u.toNat = r) :
     valAtU t (baseOfU (slotWidth k) u) f = valAt t (slotBase (slotWidth k) r) f := by
@@ -387,19 +412,20 @@ theorem Store.get_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) :
     rfl
   · rw [valAt_eq]
 
-/-- `get` for a pointer known to be alive: it does not test liveness.
-
-The address stays a `Nat` here: guarding it as `get` does measures slower, because this one is
-inlined at every unchecked read and the branch changes where the compiler puts the table's
-`reset`. -/
+/-- `get` for a pointer known to be alive: it does not test liveness. The address is guarded once,
+as `get` guards it. -/
 @[inline] def Store.getA (st : Store K) {k : K} (p : Ptr k) (f : Field k)
     (_h : st.alive p) : Ty f :=
-  valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
+  let u := p.raw.toUSize
+  if u.toNat = p.raw then valAtU (st.tab (cls k)) (baseOfU (slotWidth k) u) f
+  else valAt (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f
 
 theorem Store.getA_eq (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
     st.getA p f h = (codec f).decN (readF (st.tab (cls k)) (slotBase (slotWidth k) p.raw) f) := by
-  unfold Store.getA
-  rw [valAt_eq]
+  simp only [Store.getA]
+  split
+  · rename_i hu; rw [valAtU_eq _ _ hu, valAt_eq]
+  · rw [valAt_eq]
 
 theorem Store.getA_eq_get' (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h : st.alive p) :
     st.getA p f h = st.get p f := by
@@ -488,23 +514,6 @@ single write, with no loop and no closure. -/
       m.writeU64 (o + 0) ((codec f).encW v ⟨0, by omega⟩)
     else writeOne m (o + 0) ((codec f).encN v ⟨0, by omega⟩) (codec f).wide
   else writeRange m o (wordsOf f v) (codec f).wide (codec f).words
-
-/-- The one-word case of `writeField` at the end of the array. -/
-@[inline] def pushField (a : Array Nat) {k : K} (f : Field k) (v : Ty f)
-    (hw : (codec f).words = 1) : Array Nat :=
-  if (codec f).wide = false then a.push ((codec f).encW v ⟨0, by omega⟩).toNat
-  else a.push ((codec f).encN v ⟨0, by omega⟩)
-
-theorem size_pushField (a : Array Nat) {k : K} (f : Field k) (v : Ty f) (hw) :
-    (pushField a f v hw).size = a.size + 1 := by
-  unfold pushField
-  split <;> simp
-
-theorem pushField_eq (a : Array Nat) {k : K} (f : Field k) (v : Ty f) (hw) :
-    (Quotient.mk Mem.setoid (pushField a f v hw) : Mem) =
-      writeField (Quotient.mk _ a) a.size f v := by
-  cases hd : (codec f).wide <;>
-    simp [pushField, writeField, hw, hd, writeOne, Mem.writeU64, Mem.write_at_size]
 
 /-! ### The same writes to a machine-word address
 
@@ -715,7 +724,7 @@ theorem writeHdr_eq (m : Mem) (i kd g : Nat) : writeHdr m i kd g = m.write i (mk
   case isFalse => rfl
   case isTrue h =>
     simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-    unfold Mem.writeU64 mkHdr
+    rw [Mem.writeU64_eq]; unfold mkHdr
     congr 1
     u64_omega
 
@@ -997,12 +1006,19 @@ def szCls (n : Nat) : Nat := if n ≤ 1 then 0 else Nat.log2 (n - 1) + 1
 /-- `vmalloc` on the heap's table: the address of a block of class `szCls n`, and the table without
 it. The first block of the class's list if there is one — the list's head becomes that block's
 link — and otherwise the top, which moves `2 ^ szCls n` words on. Nothing is written but the
-head, so a block holds what it held before. -/
+head, so a block holds what it held before.
+
+⚠️ The table is taken apart by the `match` and not by projections, here and in `vfreeT`: with
+projections the table is still held when the heads are written, so every call copies them. -/
 @[inline] def Table.vmallocT (t : Table) (n : Nat) : Nat × Table :=
-  let c := szCls n
-  let h := t.hdr.read c
-  if h = 0 then (t.next, ⟨t.hdr, t.fld, t.next + 2 ^ c, t.freeHead⟩)
-  else (h, ⟨t.hdr.write c (linkOf (t.fld.read h)), t.fld, t.next, t.freeHead⟩)
+  match t with
+  | ⟨hdr, fld, next, head⟩ =>
+    let c := szCls n
+    let h := hdr.read c
+    if h = 0 then (next, ⟨hdr, fld, next + 2 ^ c, head⟩)
+    else
+      let l := linkOf (fld.read h)
+      (h, ⟨hdr.write c l, fld, next, head⟩)
 
 /-- `vmallocT`, and then the words `w 0, …, w (n - 1)` written at the block. -/
 @[inline] def Table.vmallocFnT (t : Table) (n : Nat) (w : Nat → Nat) : Nat × Table :=
@@ -1015,8 +1031,11 @@ nothing. -/
 @[inline] def Table.vfreeT (t : Table) (a n : Nat) : Table :=
   if a = 0 then t
   else
-    let c := szCls n
-    ⟨t.hdr.write c a, t.fld.write a (deadHdr (t.hdr.read c) 0), t.next, t.freeHead⟩
+    match t with
+    | ⟨hdr, fld, next, head⟩ =>
+      let c := szCls n
+      let h := hdr.read c
+      ⟨hdr.write c a, fld.write a (deadHdr h 0), next, head⟩
 
 /-- A block of `n` words from the size-class allocator, holding `w 0, …, w (n - 1)`: its address, and the store, in one pass
 over the heap's table. -/

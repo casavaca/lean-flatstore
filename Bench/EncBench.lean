@@ -3,9 +3,10 @@ import FlatStore
 /-!
 # What a `UInt64` field costs above `2^63`
 
-A field memory is an `Array Nat`. A word below `2^63` is a tagged scalar in it; a word at or above
-`2^63` is a heap-allocated big number, so every write boxes and every read unboxes. This times the
-same run of allocations of a kind with two `UInt64` fields, with the fields below `2^63` and at it:
+A Lean `Nat` at or above `2^63` is a heap object. A field memory holds 64-bit words, and a `UInt64`
+field is read and written as a word, so such a value costs what a small one does. This checks it:
+the same run of allocations of a kind with two `UInt64` fields, with the fields below `2^63` and at
+it:
 
 ```
 .lake/build/bin/encbench          -- the fields are `i`

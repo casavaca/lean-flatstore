@@ -4,11 +4,10 @@ FlatStore is an attempt to work on memory directly from Lean code, the way C doe
 as words in flat memory, found by computing an address, read and written in place — but in plain
 Lean, so that every operation comes with a theorem about the code that actually runs.
 
-The memory is a growable array of machine words, written and read by address, with the laws of
-reading and writing proved. A word holds a value below `2^63` directly; a larger value still works,
-as a Lean big number that is allocated, which is slower — the **bignum path**, which a program
-does not reach unless a field's own value has its top bit set. Code that holds the only reference to a
-memory changes it in place rather than copying it.
+The memory is a growable `ByteArray` of 64-bit words, written and read by address, with the laws of
+reading and writing proved. The laws put no bound on a value: one that does not fit a word still
+works, much more slowly, and no field of a program needs it. Code that holds the only reference to
+a memory changes it in place rather than copying it.
 
 ## Structures
 
@@ -56,7 +55,7 @@ Then `import FlatStore`. Use the Lean version in this repository's `lean-toolcha
 Only Lean. The library is ordinary Lean code, with no `unsafe`, `implemented_by`, `extern` or C:
 the definitions the theorems are about are the definitions that run. The theorems use no axioms
 beyond Lean's standard three (`propext`, `Classical.choice`, `Quot.sound`). How the memory
-underneath is built from a plain `Array Nat` is in [`docs/design.md`](docs/design.md).
+underneath is built from a plain `ByteArray` is in [`docs/design.md`](docs/design.md).
 
 ## Running it
 

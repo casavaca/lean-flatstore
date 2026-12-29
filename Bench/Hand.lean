@@ -3,8 +3,8 @@ import FlatStore
 /-!
 # The workloads written by hand
 
-The ring and hot workloads of `Bench.Workload`, written directly on two `Array Nat`s, the carrier
-of `Mem`: the same slot layout and header words as the slot map, but no schema and no codec, so a
+The ring and hot workloads of `Bench.Workload`, written directly on two `Array Nat`s, which
+is what a `Mem` was before it was a `ByteArray`: the same slot layout and header words as the slot map, but no schema and no codec, so a
 field access is an `Array.getD`/`Mem.put` and nothing else. Its `build` is a floor for the slot
 map's: one `for` over a range, the shape the store's `build` has. Its `bump` and `sum` are not,
 because they are nested `for`s whose state goes through `forIn` and boxes once per step, and the

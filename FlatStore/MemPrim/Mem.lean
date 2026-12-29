@@ -1,3 +1,5 @@
+import FlatStore.MemPrim.Words
+
 /-!
 # A memory
 
@@ -5,17 +7,28 @@
 written reads `0`. There is no capacity and no limit, and the laws of everything built on it hold
 unconditionally.
 
-A memory is an `Array Nat`, taken up to what it reads: two arrays are the same memory when every
-address reads the same in both, so `#[]`, `#[0]` and `#[0, 0]` are one memory. In the logic that is
-a `Quotient`, and `read` and `write` are defined with `Quotient.lift`. At run time a `Quotient` is
-its representative, so a memory is the array itself, `read` is `Array.getD`, and `write` grows the
-array with zeros to reach the address and sets it, in place when the array is not shared.
+A memory is a `ByteArray` of little-endian 64-bit words, taken up to what it reads: two byte arrays
+are the same memory when every address reads the same in both, so a memory and the same memory
+with more zero words after it are one. In the logic that is a `Quotient`, and `read` and `write` are
+defined with `Quotient.lift`. At run time a `Quotient` is its representative, so a memory is the
+byte array itself: a read inside it is one load of eight bytes, a write inside it one store, in
+place when the array is not shared, and a write past the end first extends the array with zeros to
+at least twice its size.
 
-**Nothing in this file is trusted.** There is no `unsafeCast`, no `@[implemented_by]`, no
-`@[extern]` and no axiom beyond Lean's own: the compiled program runs the same definitions the
-laws below are proved about. A small value is stored in the array as a tagged scalar, and one at or
-above `2^63` as a Lean big number (the **bignum path**), so no value is out of range; an address is limited by the memory
-of the machine and nothing else.
+A word holds 64 bits and a value has no bound. The first write of a value of `2 ^ 64` or more
+turns the memory into the other form of `Words.lean`, an `Array Nat` encoded in bytes whose number
+is not a multiple of 8, which every later access decodes. The quotient hides which form is in
+use. A store does not reach the second form: a codec's words are `UInt64`, and a pointer reaches
+`2 ^ 64` only past `2 ^ 44` slots. A read or a write tells the two forms apart with one test of the
+size.
+
+**What is trusted.** There is no `unsafeCast` here, no `@[implemented_by]`, no `@[extern]` of this
+library's and no axiom beyond Lean's own. Core's `ByteArray` accessors are `@[extern]`, as
+`Array.uget` is: the laws below are proved about their Lean definitions, and the compiled program
+runs their C ones.
+
+The `Array Nat` functions at the top, `put` and what it is made of, are what the encoded form is
+written with.
 -/
 
 namespace FlatStore
@@ -80,145 +93,308 @@ theorem getD_put (a : Array Nat) (i v j : Nat) :
     split <;> rfl
   · simpa only [put, dite_eq_right h, putGrow] using getD_putGrow a i v j
 
-/-- Two arrays are the same memory when every address reads the same. -/
-instance setoid : Setoid (Array Nat) where
-  r a b := ∀ i, a.getD i 0 = b.getD i 0
-  iseqv := ⟨fun _ _ => rfl, fun h i => (h i).symm, fun h₁ h₂ i => (h₁ i).trans (h₂ i)⟩
+end Mem
 
-/-- What `≈` says at one address. -/
-theorem getD_of_equiv {a b : Array Nat} (h : a ≈ b) (i : Nat) : a.getD i 0 = b.getD i 0 :=
-  (h : ∀ j, a.getD j 0 = b.getD j 0) i
+namespace Bytes
 
-/-- An address below the array's size as a machine word is an address inside the array.
+/-! ## Writing any value -/
 
-The converse does not hold, and is not provable: whether an array's size fits a word is something
-only the runtime knows — core reaches for `lcProof` where it needs that direction. This direction
-is enough, because `Array.usize` is the size reduced modulo the word, and reducing only lowers it.
-What it buys is the compare: `a < arr.usize` is two machine words, where `a.toNat < arr.size` is
-a `Nat` built from the address and a `Nat` read off the array. -/
-theorem lt_size_of_lt_usize {arr : Array Nat} {a : USize} (h : a < arr.usize) :
-    a.toNat < arr.size := by
-  have h1 : a.toNat < arr.usize.toNat := USize.lt_iff_toNat_lt.mp h
-  rw [Array.usize, Nat.toUSize_eq, USize.toNat_ofNat'] at h1
-  exact Nat.lt_of_lt_of_le h1 (Nat.mod_le _ _)
+/-- Write `v` at address `i`. A value that fits a word goes into a memory of words as it is; any
+other write goes through the array of numbers and leaves the memory encoded. -/
+@[noinline] def put (b : ByteArray) (i v : Nat) : ByteArray :=
+  if b.size % 8 = 0 then
+    if v.toUInt64.toNat = v then putWord b i v.toUInt64
+    else encode (Mem.put (toArray b) i v)
+  else encode (Mem.put (decode b) i v)
 
-/-- The cell at the machine-word address `a`, zero past the end.
+theorem cell_put (b : ByteArray) (i v j : Nat) :
+    cell (put b i v) j = if j = i then v else cell b j := by
+  unfold put
+  by_cases h : b.size % 8 = 0
+  · rw [ite_eq_left h]
+    by_cases hv : v.toUInt64.toNat = v
+    · rw [ite_eq_left hv, cell_putWord h, hv]
+    · rw [ite_eq_right hv, cell_encode, Mem.getD_put, getD_toArray h, cell_words h]
+  · rw [ite_eq_right h, cell_encode, Mem.getD_put, cell, ite_eq_right h]
 
-The address inside the array — which is nearly every read — is a machine compare against the
-array's size and a load, with no `Nat` anywhere: that is what `Array.usize` and `Array.uget` are.
-An address the compare rejects falls back on `getD`, which is what makes `getAt_eq_getD` hold for
-every array, the ones too long for a word included. -/
-@[inline] def getAt (arr : Array Nat) (a : USize) : Nat :=
-  if h : a < arr.usize then arr.uget a (lt_size_of_lt_usize h) else arr.getD a.toNat 0
+/-! ## Access by machine word
 
-theorem getAt_eq_getD (arr : Array Nat) (a : USize) : getAt arr a = arr.getD a.toNat 0 := by
+The address inside a memory of words — which is nearly every access — is a machine compare against
+the number of words, a test of the size, and a load or a store, with no `Nat` anywhere. The compare
+comes first, so the address is multiplied by 8 only when the product is inside the array and
+cannot wrap. Everything else falls back on `cell` and `put`, which are right for every byte array,
+so no law below has a bound. -/
+
+/-- What `a < b.usize >>> 3` and `b.usize &&& 7 = 0` say: `b` is a memory of words, and the eight
+bytes of word `a` are inside it.
+
+The size as a machine word is the size reduced modulo the word, and reducing only lowers it, so
+this needs nothing about how large an array can be. -/
+theorem of_fits {b : ByteArray} {a : USize} (h : a < b.usize >>> 3 ∧ b.usize &&& 7 = 0) :
+    b.size % 8 = 0 ∧ (a <<< 3).toNat = 8 * a.toNat ∧ (a <<< 3).toNat + 8 ≤ b.size := by
+  obtain ⟨h1, h2⟩ := h
+  have h3 : (3 : USize).toNat % System.Platform.numBits = 3 := by
+    rcases System.Platform.numBits_eq with e | e <;> simp [e]
+  have h7 : (7 : USize).toNat = 2 ^ 3 - 1 := by
+    rcases System.Platform.numBits_eq with e | e <;> simp [USize.toNat_ofNat, e]
+  have hsz : b.usize.toNat = b.size % 2 ^ System.Platform.numBits := by
+    simp [ByteArray.usize, Nat.toUSize_eq, USize.toNat_ofNat']
+  have h8 : b.usize.toNat % 8 = 0 := by
+    have := congrArg USize.toNat h2
+    rwa [USize.toNat_and, h7, Nat.and_two_pow_sub_one_eq_mod, USize.toNat_zero] at this
+  have hlt : a.toNat < b.usize.toNat / 8 := by
+    have := USize.lt_iff_toNat_lt.mp h1
+    rwa [USize.toNat_shiftRight, h3, Nat.shiftRight_eq_div_pow] at this
+  have hb := b.usize.toNat_lt_two_pow_numBits
+  have hshift : (a <<< 3).toNat = 8 * a.toNat := by
+    rw [USize.toNat_shiftLeft, h3, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
+    omega
+  refine ⟨?_, hshift, ?_⟩
+  · have hdvd : 8 ∣ 2 ^ System.Platform.numBits := by
+      rcases System.Platform.numBits_eq with e | e <;> rw [e] <;> decide
+    rw [hsz, Nat.mod_mod_of_dvd _ hdvd] at h8
+    exact h8
+  · have : b.usize.toNat ≤ b.size := hsz ▸ Nat.mod_le _ _
+    omega
+
+theorem uget_eq_word (b : ByteArray) {o : USize} {k : Nat} (ho : o.toNat = 8 * k)
+    (h : o.toNat + 8 ≤ b.size) : b.ugetUInt64LE o h = word b k := by
+  have hb : ∀ t (ht : t < 8), byte b (8 * k + t) = b[o.toNat + t]'(by omega) := by
+    intro t ht
+    unfold byte
+    rw [dite_eq_left (show 8 * k + t < b.size by omega)]
+    simp only [ho]
+  unfold ByteArray.ugetUInt64LE word pack
+  simp only [hb _ (by omega : 0 < 8), hb _ (by omega : 1 < 8), hb _ (by omega : 2 < 8),
+    hb _ (by omega : 3 < 8), hb _ (by omega : 4 < 8), hb _ (by omega : 5 < 8),
+    hb _ (by omega : 6 < 8), hb _ (by omega : 7 < 8)]
+
+theorem uset_eq_setWord (b : ByteArray) {o : USize} {k : Nat} (ho : o.toNat = 8 * k)
+    (w : UInt64) (h : o.toNat + 8 ≤ b.size) : b.usetUInt64LE o w h = setWord b k w := by
+  have h0 : nth w 0 = w.toUInt8 := by simp [nth]
+  unfold ByteArray.usetUInt64LE setWord
+  rw [h0, ho]
+  rfl
+
+/-- What `b` holds at the machine-word address `a`. -/
+@[inline] def getAt (b : @& ByteArray) (a : USize) : Nat :=
+  if h : a < b.usize >>> 3 ∧ b.usize &&& 7 = 0 then
+    (b.ugetUInt64LE (a <<< 3) (of_fits h).2.2).toNat
+  else cell b a.toNat
+
+theorem getAt_eq (b : ByteArray) (a : USize) : getAt b a = cell b a.toNat := by
   unfold getAt
   split
   · rename_i h
-    simp [Array.getD_eq_getD_getElem?, lt_size_of_lt_usize h]
+    rw [uget_eq_word b (of_fits h).2.1, cell_words (of_fits h).1]
   · rfl
 
-/-- `arr` with `v` at the machine-word address `a`, grown with zeros to reach it if it does not.
+/-- The word at the machine-word address `a`, never a `Nat` when it is inside a memory of
+words. -/
+@[inline] def getWordAt (b : @& ByteArray) (a : USize) : UInt64 :=
+  if h : a < b.usize >>> 3 ∧ b.usize &&& 7 = 0 then b.ugetUInt64LE (a <<< 3) (of_fits h).2.2
+  else (cell b a.toNat).toUInt64
 
-The same shape as `getAt`: the address inside the array — which is nearly every write — is a
-machine compare against the array's size and a store in place, with no `Nat` anywhere, and an
-address the compare rejects falls back on `put`. The fallback is what makes `putAt_eq_put` an
-equality of arrays for every array, so nothing below this is reproved and no law gains a bound. -/
-@[inline] def putAt (arr : Array Nat) (a : USize) (v : Nat) : Array Nat :=
-  if h : a < arr.usize then arr.uset a v (lt_size_of_lt_usize h) else put arr a.toNat v
-
-theorem putAt_eq_put (arr : Array Nat) (a : USize) (v : Nat) :
-    putAt arr a v = put arr a.toNat v := by
-  unfold putAt put
+theorem getWordAt_eq (b : ByteArray) (a : USize) :
+    getWordAt b a = (cell b a.toNat).toUInt64 := by
+  unfold getWordAt
   split
   · rename_i h
-    rw [Array.uset_eq_set]
-    simp [lt_size_of_lt_usize h, Nat.ne_of_lt (lt_size_of_lt_usize h)]
+    rw [uget_eq_word b (of_fits h).2.1, cell_words (of_fits h).1]
+    simp
   · rfl
 
-end Mem
+/-- Whether address `a` holds the word `w`. Inside a memory of words this is one compare of two
+machine words, with no `Nat` made of either. -/
+@[inline] def eqWordAt (b : @& ByteArray) (a : USize) (w : UInt64) : Bool :=
+  if h : a < b.usize >>> 3 ∧ b.usize &&& 7 = 0 then b.ugetUInt64LE (a <<< 3) (of_fits h).2.2 == w
+  else cell b a.toNat == w.toNat
+
+theorem eqWordAt_eq (b : ByteArray) (a : USize) (w : UInt64) :
+    eqWordAt b a w = (cell b a.toNat == w.toNat) := by
+  unfold eqWordAt
+  split
+  · rename_i h
+    rw [uget_eq_word b (of_fits h).2.1, cell_words (of_fits h).1, Bool.eq_iff_iff]
+    simp [← UInt64.toNat_inj]
+  · rfl
+
+/-- `b` with `v` at the machine-word address `a`. `v` goes in as a word when converting it to one
+and back gives `v`, which is when it is below `2 ^ 64`. -/
+@[inline] def putAt (b : ByteArray) (a : USize) (v : Nat) : ByteArray :=
+  if h : (a < b.usize >>> 3 ∧ b.usize &&& 7 = 0) ∧ v.toUInt64.toNat = v then
+    b.usetUInt64LE (a <<< 3) v.toUInt64 (of_fits h.1).2.2
+  else put b a.toNat v
+
+theorem cell_putAt (b : ByteArray) (a : USize) (v j : Nat) :
+    cell (putAt b a v) j = if j = a.toNat then v else cell b j := by
+  unfold putAt
+  split
+  · rename_i h
+    have hf := of_fits h.1
+    have hsz : 8 * a.toNat + 8 ≤ b.size := hf.2.1 ▸ hf.2.2
+    rw [uset_eq_setWord b hf.2.1, cell_words (by rw [size_setWord]; exact hf.1), cell_words hf.1]
+    by_cases hj : j = a.toNat
+    · subst j
+      rw [ite_eq_left rfl, word_setWord_self _ hsz, h.2]
+    · rw [ite_eq_right hj, word_setWord_of_ne _ _ hj]
+  · exact cell_put b a.toNat v j
+
+/-- `b` with the word `w` at the machine-word address `a`. -/
+@[inline] def putWordAt (b : ByteArray) (a : USize) (w : UInt64) : ByteArray :=
+  if h : a < b.usize >>> 3 ∧ b.usize &&& 7 = 0 then
+    b.usetUInt64LE (a <<< 3) w (of_fits h).2.2
+  else put b a.toNat w.toNat
+
+theorem cell_putWordAt (b : ByteArray) (a : USize) (w : UInt64) (j : Nat) :
+    cell (putWordAt b a w) j = if j = a.toNat then w.toNat else cell b j := by
+  unfold putWordAt
+  split
+  · rename_i h
+    have hf := of_fits h
+    have hsz : 8 * a.toNat + 8 ≤ b.size := hf.2.1 ▸ hf.2.2
+    rw [uset_eq_setWord b hf.2.1, cell_words (by rw [size_setWord]; exact hf.1), cell_words hf.1]
+    by_cases hj : j = a.toNat
+    · subst j
+      rw [ite_eq_left rfl, word_setWord_self _ hsz]
+    · rw [ite_eq_right hj, word_setWord_of_ne _ _ hj]
+  · exact cell_put b a.toNat _ j
+
+/-! ### A `Nat` address
+
+An address that is a machine word goes the way above; `i.toUSize.toNat = i` is the test that it is
+one. -/
+
+@[inline] def get (b : @& ByteArray) (i : Nat) : Nat :=
+  if i.toUSize.toNat = i then getAt b i.toUSize else cell b i
+
+theorem get_eq (b : ByteArray) (i : Nat) : get b i = cell b i := by
+  unfold get
+  split
+  · rename_i h
+    rw [getAt_eq, h]
+  · rfl
+
+@[inline] def set (b : ByteArray) (i v : Nat) : ByteArray :=
+  if i.toUSize.toNat = i then putAt b i.toUSize v else put b i v
+
+theorem cell_set (b : ByteArray) (i v j : Nat) :
+    cell (set b i v) j = if j = i then v else cell b j := by
+  unfold set
+  split
+  · rename_i h
+    rw [cell_putAt, h]
+  · exact cell_put b i v j
+
+@[inline] def setWordN (b : ByteArray) (i : Nat) (w : UInt64) : ByteArray :=
+  if i.toUSize.toNat = i then putWordAt b i.toUSize w else put b i w.toNat
+
+theorem cell_setWordN (b : ByteArray) (i : Nat) (w : UInt64) (j : Nat) :
+    cell (setWordN b i w) j = if j = i then w.toNat else cell b j := by
+  unfold setWordN
+  split
+  · rename_i h
+    rw [cell_putWordAt, h]
+  · exact cell_put b i _ j
+
+/-! ## When two byte arrays are the same memory -/
+
+/-- Two byte arrays are the same memory when every address reads the same. -/
+instance setoid : Setoid ByteArray where
+  r a b := ∀ i, cell a i = cell b i
+  iseqv := ⟨fun _ _ => rfl, fun h i => (h i).symm, fun h₁ h₂ i => (h₁ i).trans (h₂ i)⟩
+
+/-- What `≈` says at one address. -/
+theorem cell_of_equiv {a b : ByteArray} (h : a ≈ b) (i : Nat) : cell a i = cell b i :=
+  (h : ∀ j, cell a j = cell b j) i
+
+/-- A memory of `n` zero words reads `0` everywhere. -/
+theorem cell_zeros (n i : Nat) : cell (ByteArray.replicate (8 * n) 0) i = 0 := by
+  have h : ∀ j, byte (ByteArray.replicate (8 * n) 0) j = 0 := by
+    intro j
+    rw [byte_eq]
+    show (Array.replicate (8 * n) (0 : UInt8)).getD j 0 = 0
+    rw [Array.getD_eq_getD_getElem?, Array.getElem?_replicate]
+    split <;> rfl
+  rw [cell_words (by rw [size_zeros]; omega)]
+  simp only [word, h, pack_zero]
+  rfl
+
+/-! ## Closed to the elaborator
+
+Everything above that reads or writes is used through its `cell` law and not by unfolding. A `rfl`
+or a `decide` about a store would otherwise evaluate the byte array operations of every write the
+store was built with, which is what `own_tactic` runs into when one of its steps does not apply. -/
+
+attribute [irreducible] get getAt getWordAt eqWordAt set putAt putWordAt setWordN
+
+end Bytes
 
 /-- An unbounded memory: `Nat` addresses, `Nat` values, zero everywhere it has not been written. -/
-def Mem : Type := Quotient Mem.setoid
+def Mem : Type := Quotient Bytes.setoid
 
 namespace Mem
 
-/-- Induction on a memory: every memory is an array. -/
+/-- Induction on a memory: every memory is a byte array. -/
 @[elab_as_elim] theorem ind {motive : Mem → Prop} (h : ∀ a, motive (Quotient.mk _ a)) (m : Mem) :
     motive m := Quotient.ind h m
 
 /-- The memory that is zero everywhere. -/
-def empty : Mem := Quotient.mk _ #[]
+def empty : Mem := Quotient.mk _ ByteArray.empty
 
-/-- The memory that is zero everywhere, with room for `c` words allocated already.
+/-- The memory that is zero everywhere, with `c` words allocated already.
 
-It **is** `empty` — `emptyWithCapacity_eq_empty` below holds by `rfl` — and a capacity is not
-something a memory can be asked about: `Array.emptyWithCapacity c` is `#[]`, with the storage of
-`c` elements allocated, so the quotient takes the two to the same memory and every law of `empty`
-is a law of this one with no proof at all.
+It **is** `empty` (`emptyWithCapacity_eq_empty`), and a capacity is not something a memory can be
+asked about: the `c` words are zeros, which is what the addresses past the end read, so the
+quotient takes the two to the same memory.
 
-What it buys is at run time. A write to an address the array does not reach takes one or more
-`Array.push` calls, and a `push` past the capacity allocates a new block and
-copies: filling a table of `n` slots from `empty` therefore copies the whole memory about `log₂ n`
-times. Given the capacity up front, those pushes write into the block that is already there.
--/
-def emptyWithCapacity (c : Nat) : Mem := Quotient.mk _ (Array.emptyWithCapacity c)
+What it buys is at run time. A write past the end extends the array and copies it: filling a table
+of `n` slots from `empty` therefore copies the whole memory about `log₂ n` times. Given the words
+up front, those writes are stores into the block that is already there. -/
+def emptyWithCapacity (c : Nat) : Mem := Quotient.mk _ (ByteArray.replicate (8 * c) 0)
 
 instance : Inhabited Mem := ⟨empty⟩
 
 /-- The value at address `i`. -/
 def read (m : @& Mem) (i : Nat) : Nat :=
-  Quotient.lift (fun a => a.getD i 0) (fun _ _ h => getD_of_equiv h i) m
+  Quotient.lift (fun b => Bytes.get b i)
+    (fun _ _ h => by
+      rw [Bytes.get_eq, Bytes.get_eq]; exact Bytes.cell_of_equiv h i) m
 
-/-- The memory with `v` at address `i`. Inline the append and overwrite cases of `put`,
-leaving only gap padding out of line. -/
+/-- The memory with `v` at address `i`. -/
 @[inline] def write (m : Mem) (i v : Nat) : Mem :=
-  Quotient.lift (fun a => Quotient.mk _ (put a i v))
+  Quotient.lift (fun b => Quotient.mk _ (Bytes.set b i v))
     (fun _ _ h => Quotient.sound fun j => by
-      rw [getD_put, getD_put, getD_of_equiv h j]) m
-
-theorem write_at_size (a : Array Nat) (v : Nat) :
-    write (Quotient.mk _ a) a.size v = Quotient.mk setoid (a.push v) := by
-  change Quotient.mk setoid (put a a.size v) = _
-  simp [put]
-
-/-- Use `push` when the first write is exactly at the end of the array. Equivalent arrays
-can have different lengths, so `push` must agree with `wr` at the end of *every* array. -/
-@[inline] def writeBatch (m : Mem) (base : Nat) (push : Array Nat → Array Nat)
-    (wr : Mem → Nat → Mem)
-    (h : ∀ a, (Quotient.mk setoid (push a) : Mem) = wr (Quotient.mk _ a) a.size) : Mem :=
-  Quotient.lift (fun a => if base = a.size then Quotient.mk setoid (push a)
-    else wr (Quotient.mk _ a) base) (by
-      intro a b hab
-      simp only [h]
-      split <;> split <;> simp_all only [Quotient.sound hab]) m
-
-theorem writeBatch_eq (m : Mem) (base push wr h) :
-    writeBatch m base push wr h = wr m base := by
-  induction m using Mem.ind with
-  | _ a =>
-    change (if base = a.size then (Quotient.mk setoid (push a) : Mem)
-      else wr (Quotient.mk _ a) base) = _
-    by_cases he : base = a.size <;> simp [he, h] <;> rfl
+      rw [Bytes.cell_set, Bytes.cell_set, Bytes.cell_of_equiv h j]) m
 
 /-- The value at address `i` as a word. -/
 def readU64 (m : @& Mem) (i : Nat) : UInt64 := (m.read i).toUInt64
 
-/-- The memory with the word `w` at address `i`. -/
-@[inline] def writeU64 (m : Mem) (i : Nat) (w : UInt64) : Mem := m.write i w.toNat
+/-- The memory with the word `w` at address `i`. It is `write` of `w.toNat` (`writeU64_eq`), and
+the word does not become a `Nat` on the way in. -/
+@[inline] def writeU64 (m : Mem) (i : Nat) (w : UInt64) : Mem :=
+  Quotient.lift (fun b => Quotient.mk _ (Bytes.setWordN b i w))
+    (fun _ _ h => Quotient.sound fun j => by
+      rw [Bytes.cell_setWordN, Bytes.cell_setWordN, Bytes.cell_of_equiv h j]) m
 
 /-- The value at the address `a`, which is a machine word.
 
 The same read as `read`, with the address a machine word rather than a `Nat`, so that an address
 computed above this one stays in a register: `readAt_eq` is the bridge, and no law is stated about
-`readAt` itself. What it buys is the arithmetic, not the load -- the bounds compare still crosses
-the tagged boundary once. -/
+`readAt` itself. -/
 @[inline] def readAt (m : @& Mem) (a : USize) : Nat :=
-  Quotient.lift (fun arr => getAt arr a) (fun _ _ h => by
-    rw [getAt_eq_getD, getAt_eq_getD]; exact getD_of_equiv h a.toNat) m
+  Quotient.lift (fun b => Bytes.getAt b a) (fun _ _ h => by
+    rw [Bytes.getAt_eq, Bytes.getAt_eq]; exact Bytes.cell_of_equiv h a.toNat) m
 
 /-- The value at the machine-word address `a`, as a word. -/
-@[inline] def readAtU64 (m : @& Mem) (a : USize) : UInt64 := (m.readAt a).toUInt64
+@[inline] def readAtU64 (m : @& Mem) (a : USize) : UInt64 :=
+  Quotient.lift (fun b => Bytes.getWordAt b a) (fun _ _ h => by
+    rw [Bytes.getWordAt_eq, Bytes.getWordAt_eq, Bytes.cell_of_equiv h a.toNat]) m
+
+/-- Whether the machine-word address `a` holds the word `w`, compared as words. -/
+@[inline] def eqAtU64 (m : @& Mem) (a : USize) (w : UInt64) : Bool :=
+  Quotient.lift (fun b => Bytes.eqWordAt b a w) (fun _ _ h => by
+    rw [Bytes.eqWordAt_eq, Bytes.eqWordAt_eq, Bytes.cell_of_equiv h a.toNat]) m
 
 /-- The memory with `v` at the address `a`, which is a machine word.
 
@@ -226,27 +402,33 @@ The same write as `write`, with the address a machine word rather than a `Nat`, 
 computed above this one stays in a register and the bounds compare inside the write stays in
 registers too: `writeAt_eq` is the bridge, and no law is stated about `writeAt` itself. -/
 @[inline] def writeAt (m : Mem) (a : USize) (v : Nat) : Mem :=
-  Quotient.lift (fun arr => Quotient.mk _ (putAt arr a v))
+  Quotient.lift (fun b => Quotient.mk _ (Bytes.putAt b a v))
     (fun _ _ h => Quotient.sound fun j => by
-      rw [putAt_eq_put, putAt_eq_put, getD_put, getD_put, getD_of_equiv h j]) m
+      rw [Bytes.cell_putAt, Bytes.cell_putAt, Bytes.cell_of_equiv h j]) m
 
 /-- The memory with the word `w` at the machine-word address `a`. -/
-@[inline] def writeAtU64 (m : Mem) (a : USize) (w : UInt64) : Mem := m.writeAt a w.toNat
+@[inline] def writeAtU64 (m : Mem) (a : USize) (w : UInt64) : Mem :=
+  Quotient.lift (fun b => Quotient.mk _ (Bytes.putWordAt b a w))
+    (fun _ _ h => Quotient.sound fun j => by
+      rw [Bytes.cell_putWordAt, Bytes.cell_putWordAt, Bytes.cell_of_equiv h j]) m
 
 /-! ## The laws of a memory -/
 
 @[simp] theorem read_empty (i : Nat) : empty.read i = 0 := by
-  show (#[] : Array Nat).getD i 0 = 0
-  simp
+  show Bytes.get ByteArray.empty i = 0
+  rw [Bytes.get_eq]
+  exact Bytes.cell_zeros 0 i
 
-/-- A memory asked for a capacity is the empty memory. The two arrays are the same array, so this
-is `rfl` and not even a step in the quotient. -/
-@[simp] theorem emptyWithCapacity_eq_empty (c : Nat) : emptyWithCapacity c = empty := rfl
+/-- A memory asked for a capacity is the empty memory: its words are all zero. -/
+@[simp] theorem emptyWithCapacity_eq_empty (c : Nat) : emptyWithCapacity c = empty :=
+  Quotient.sound fun i => (Bytes.cell_zeros c i).trans (Bytes.cell_zeros 0 i).symm
 
 @[simp] theorem read_write (m : Mem) (i v j : Nat) :
     (m.write i v).read j = if j = i then v else m.read j := by
   induction m using Mem.ind with
-  | _ a => exact getD_put a i v j
+  | _ b =>
+    show Bytes.get (Bytes.set b i v) j = if j = i then v else Bytes.get b j
+    rw [Bytes.get_eq, Bytes.get_eq, Bytes.cell_set]
 
 @[simp] theorem read_write_self (m : Mem) (i v : Nat) : (m.write i v).read i = v := by
   simp [read_write]
@@ -256,34 +438,55 @@ theorem read_write_of_ne (m : Mem) {i j : Nat} (v : Nat) (h : j ≠ i) :
 
 @[simp] theorem readU64_eq (m : Mem) (i : Nat) : m.readU64 i = (m.read i).toUInt64 := rfl
 
+/-- A write of a word is the write of its `Nat`. -/
+theorem writeU64_eq (m : Mem) (i : Nat) (w : UInt64) : m.writeU64 i w = m.write i w.toNat := by
+  induction m using Mem.ind with
+  | _ b => exact Quotient.sound fun j => by rw [Bytes.cell_setWordN, Bytes.cell_set]
+
 /-- A read at a machine-word address is the read at the `Nat` it is. -/
 @[simp] theorem readAt_eq (m : Mem) (a : USize) : m.readAt a = m.read a.toNat := by
   induction m using Mem.ind with
-  | _ arr => exact getAt_eq_getD arr a
+  | _ b =>
+    show Bytes.getAt b a = Bytes.get b a.toNat
+    rw [Bytes.getAt_eq, Bytes.get_eq]
+
+/-- Comparing words is comparing the `Nat`s, whatever the memory holds: a value too large for a
+word is not equal to one. -/
+theorem eqAtU64_eq (m : Mem) (a : USize) (w : UInt64) :
+    m.eqAtU64 a w = (m.read a.toNat == w.toNat) := by
+  induction m using Mem.ind with
+  | _ b =>
+    show Bytes.eqWordAt b a w = (Bytes.get b a.toNat == w.toNat)
+    rw [Bytes.eqWordAt_eq, Bytes.get_eq]
 
 @[simp] theorem readAtU64_eq (m : Mem) (a : USize) : m.readAtU64 a = m.readU64 a.toNat := by
-  simp [readAtU64, readU64]
+  induction m using Mem.ind with
+  | _ b =>
+    show Bytes.getWordAt b a = (Bytes.get b a.toNat).toUInt64
+    rw [Bytes.getWordAt_eq, Bytes.get_eq]
 
 /-- A write at a machine-word address is the write at the `Nat` it is. -/
 @[simp] theorem writeAt_eq (m : Mem) (a : USize) (v : Nat) : m.writeAt a v = m.write a.toNat v := by
   induction m using Mem.ind with
-  | _ arr => exact congrArg _ (putAt_eq_put arr a v)
+  | _ b => exact Quotient.sound fun j => by rw [Bytes.cell_putAt, Bytes.cell_set]
 
 @[simp] theorem writeAtU64_eq (m : Mem) (a : USize) (w : UInt64) :
     m.writeAtU64 a w = m.writeU64 a.toNat w := by
-  simp [writeAtU64, writeU64]
+  rw [writeU64_eq]
+  induction m using Mem.ind with
+  | _ b => exact Quotient.sound fun j => by rw [Bytes.cell_putWordAt, Bytes.cell_set]
 
 @[simp] theorem read_writeU64 (m : Mem) (i : Nat) (w : UInt64) (j : Nat) :
-    (m.writeU64 i w).read j = if j = i then w.toNat else m.read j :=
-  read_write m i w.toNat j
+    (m.writeU64 i w).read j = if j = i then w.toNat else m.read j := by
+  rw [writeU64_eq, read_write]
 
 @[simp] theorem readU64_writeU64_self (m : Mem) (i : Nat) (w : UInt64) :
     (m.writeU64 i w).readU64 i = w := by
-  simp [readU64, writeU64]
+  simp [readU64, writeU64_eq]
 
 theorem readU64_writeU64_of_ne (m : Mem) {i j : Nat} (w : UInt64) (h : j ≠ i) :
     (m.writeU64 i w).readU64 j = m.readU64 j := by
-  simp [readU64, writeU64, read_write, h]
+  simp [readU64, writeU64_eq, read_write, h]
 
 /-- Writing a word leaves no other address changed, whatever is read there. -/
 theorem read_writeU64_of_ne (m : Mem) {i j : Nat} (w : UInt64) (h : j ≠ i) :
@@ -293,7 +496,10 @@ theorem read_writeU64_of_ne (m : Mem) {i j : Nat} (w : UInt64) (h : j ≠ i) :
 /-- Two memories that read alike everywhere are equal. -/
 theorem ext {m n : Mem} (h : ∀ i, m.read i = n.read i) : m = n := by
   revert h
-  exact Quotient.inductionOn₂ m n fun _ _ h => Quotient.sound h
+  exact Quotient.inductionOn₂ m n fun a b h => Quotient.sound fun i => by
+    have := h i
+    change Bytes.get a i = Bytes.get b i at this
+    rwa [Bytes.get_eq, Bytes.get_eq] at this
 
 /-! ## Writes against writes
 

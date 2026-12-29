@@ -8,7 +8,7 @@ import Test.OwnGraph
 
 A write that would copy a store's arrays turns a pass over `n` objects into `O(n²)` work without
 failing anywhere, so this checks the shape of the curve: the ring workload at `n` and at `2n`,
-where the total must grow by less than `3×`. A memory is an ordinary `Array Nat`, which the
+where the total must grow by less than `3×`. A memory is an ordinary `ByteArray`, which the
 runtime does not mark linear, so this is the only check there is.
 -/
 

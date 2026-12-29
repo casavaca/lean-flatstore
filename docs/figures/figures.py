@@ -2,7 +2,7 @@
 figures (all of them when none is named) under docs/ and prints each path it wrote. The SVG files
 are not edited by hand. Each has a light and a dark theme (`prefers-color-scheme`, see svglib.py)
 and no background of its own. To look at one as an image:
-`magick -density 150 -background white docs/img/mem-write.svg -flatten mem-write.png`."""
+`magick -density 150 -background white docs/img/mem-same.svg -flatten mem-same.png`."""
 import os
 import sys
 
@@ -1201,7 +1201,7 @@ def design_map():
          "docs/slotmap/design.md", "MemPrim/Store.lean, Schema/"),
         ("Mem", "address ↦ value, 0 if never written", None,
          "this file", "MemPrim/Mem.lean"),
-        ("Array Nat", "what a Mem is at run time", None,
+        ("ByteArray", "what a Mem is at run time", None,
          "this file", "Lean's runtime"),
     ]
     y, h, gap, x0, w = 56, 50, 16, 20, 370
@@ -1224,7 +1224,7 @@ def design_map():
     f.text(20, y + 14, "This file is about the two bottom boxes; codecs, testing and the layout "
            "of the source follow them.", 12, "start", fill=MUTED)
     return f.svg("Mem and its neighbours",
-                 "Three layers: the slot map uses Mem; Mem, this file's subject, is an Array Nat "
+                 "Three layers: the slot map uses Mem; Mem, this file's subject, is a ByteArray "
                  "at run time; beside each, the document and the source that explain it")
 
 
@@ -1287,140 +1287,6 @@ def mem_same():
     return f.svg("Three arrays, one memory",
                  "#[5, 7], #[5, 7, 0] and #[5, 7, 0, 0] read 5, 7 and then 0 at every address, so "
                  "they are one memory; #[5, 7, 1] reads 1 at address 2 and is another")
-
-
-def mem_values():
-    f = Fig(700, 306)
-    f.text(20, 30, "A value below 2^63 sits in the array; a larger one is a big number", 16,
-           "start", "bold")
-    X0, cw, y, ch = 150, 160, 74, 46
-    f.text(20, y + 20, "the array", 14, "start", "bold")
-    f.text(20, y + 38, "one word per cell", 12, "start", fill=MUTED)
-    for i in range(3):
-        f.text(X0 + i * cw + cw / 2, y - 10, f"word {i}", 12, fill=MUTED, mono=True)
-        f.rect(X0 + i * cw, y, cw, ch, sw=1.3, rx=0)
-    f.text(X0 + cw / 2, y + 29, "7", 15, mono=True, weight="bold")
-    f.text(X0 + cw + cw / 2, y + 29, "2^63 − 1", 15, mono=True, weight="bold")
-    f.dot(X0 + 2 * cw + cw / 2, y + ch / 2, 5, PTR[0])
-    for i in range(2):
-        f.text(X0 + i * cw + cw / 2, y + ch + 20, "tagged scalar", 12, fill=OK, weight="bold")
-        f.text(X0 + i * cw + cw / 2, y + ch + 36, "no allocation", 12, fill=OK)
-    f.text(X0 + 2 * cw + cw / 2 + 10, y + ch + 20, "a pointer", 12, "start", fill=PTR[0],
-           weight="bold")
-    hy = 200
-    f.text(20, hy + 20, "the heap", 14, "start", "bold")
-    hx = X0 + 2 * cw + 10
-    f.line(X0 + 2 * cw + cw / 2, y + ch / 2 + 5, X0 + 2 * cw + cw / 2, hy - 2, PTR[0], 2,
-           arrow=True)
-    f.rect(hx, hy, cw - 20, 46, col=PTR, sw=1.5, rx=4)
-    f.text(hx + (cw - 20) / 2, hy + 20, "2^63", 15, mono=True, weight="bold")
-    f.text(hx + (cw - 20) / 2, hy + 38, "a big number", 12)
-    f.text(hx - 12, hy + 20, "writing it allocates;", 13, "end", fill=PTR[0])
-    f.text(hx - 12, hy + 38, "reading it as a word unpacks it", 13, "end", fill=PTR[0])
-    f.text(20, 290, "Both are correct. The big number is slower: the bignum path.", 13, "start")
-    return f.svg("Small values and big numbers",
-                 "Words 0 and 1 hold 7 and 2^63 - 1 as tagged scalars, in the array itself, with "
-                 "no allocation; word 2 holds a pointer to a big number 2^63 on the heap, which "
-                 "writing allocates: the bignum path")
-
-
-def write_batch():
-    f = Fig(700, 450)
-    f.text(20, 30, "Mem.writeBatch: three words, at base 6", 16, "start", "bold")
-    X0, cw = 160, 40
-    for i in range(10):
-        f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
-    old = [("old", "·")] * 6
-    new = [("new", "a"), ("new", "b"), ("new", "c")]
-    y = 74
-    f.text(20, y + 15, "6 = size", 13, "start", "bold", mono=True)
-    f.text(20, y + 31, "one test, 3 pushes", 12, "start", fill=MUTED)
-    _cells(f, X0, y, old + new, cw)
-    for j, s in enumerate(["size 7", "size 8", "size 9"]):
-        f.text(X0 + (6 + j) * cw + cw / 2, y + 50, s, 11, fill=MUTED)
-    y = 146
-    f.text(20, y + 15, "6 ≠ size", 13, "start", "bold", mono=True)
-    f.text(20, y + 31, "wr: 3 writes,", 12, "start", fill=MUTED)
-    f.text(20, y + 45, "a test each", 12, "start", fill=MUTED)
-    _cells(f, X0, y, old + new + [("old", "·")], cw)
-    f.text(X0 + 10 * cw + 10, y + 15, "e.g. size 10:", 12, "start", fill=MUTED)
-    f.text(X0 + 10 * cw + 10, y + 31, "an overwrite", 12, "start", fill=MUTED)
-
-    # the proof: two arrays of one memory take different branches
-    f.line(20, 214, 680, 214, GREY[0], 1, dash="4,4")
-    f.text(20, 240, "Two arrays of one memory take different branches:", 14, "start", "bold")
-    X1, cw1 = 160, 34
-    ya, yb = 258, 312
-    f.text(20, ya + 20, "size 6", 13, "start", "bold")
-    _cells(f, X1, ya, old, cw1, 30)
-    f.text(20, yb + 20, "size 7", 13, "start", "bold")
-    _cells(f, X1, yb, old + [("old", "0")], cw1, 30)
-    bx = X1 + 7 * cw1 + 14
-    f.line(X1 + 6 * cw1 + 4, ya + 15, bx + 2, ya + 15, INK, 1.3, arrow=True)
-    f.line(X1 + 7 * cw1 + 4, yb + 15, bx + 2, yb + 15, INK, 1.3, arrow=True)
-    f.text(bx + 6, ya + 20, "push branch", 13, "start")
-    f.text(bx + 6, yb + 20, "wr branch", 13, "start")
-    rx_ = 560
-    f.line(bx + 96, ya + 15, rx_ - 2, ya + 34, OK, 1.8, arrow=True)
-    f.line(bx + 96, yb + 15, rx_ - 2, yb - 4, OK, 1.8, arrow=True)
-    f.rect(rx_, ya + 6, 120, 58, col=(OK, PAPER), sw=2, rx=5)
-    f.text(rx_ + 60, ya + 28, "one memory", 13, weight="bold", fill=OK)
-    f.text(rx_ + 60, ya + 48, "wr m 6", 13, mono=True, weight="bold")
-    f.text(20, 384, "writeBatch takes a proof h: pushing agrees with wr at the end of every", 13,
-           "start")
-    f.text(20, 404, "array. With h, both branches give the same memory, and writeBatch_eq says", 13,
-           "start")
-    f.rich(20, 424, [("writeBatch m base push wr h = wr m base", {"mono": True, "weight": "bold"}),
-                     (" for every memory.", {})], 13)
-    return f.svg("Mem.writeBatch",
-                 "When the base 6 equals the array's size, the three words a, b and c are pushed "
-                 "after one test; otherwise the ordinary writer wr writes them, testing each "
-                 "address. Arrays of size 6 and 7 can be one memory and take different branches; "
-                 "the proof h makes both give wr m 6")
-
-
-def mem_write():
-    f = Fig(700, 370)
-    f.text(20, 30, "Three kinds of write on an array of size 6", 16, "start", "bold")
-    X0, cw, ch = 190, 44, 34
-    for i in range(10):
-        f.text(X0 + i * cw + cw / 2, 62, str(i), 12, fill=MUTED, mono=True)
-
-    def row(y, label, sub, cells):
-        f.text(20, y + 15, label, 13, "start", "bold")
-        if sub:
-            f.text(20, y + 31, sub, 12, "start", fill=MUTED)
-        for i, kind in enumerate(cells):
-            x = X0 + i * cw
-            if kind == "old":
-                f.rect(x, y, cw, ch, col=(INK, "#ffffff"), sw=1.2, rx=0)
-                f.text(x + cw / 2, y + 22, "·", 15)
-            elif kind == "new":
-                f.rect(x, y, cw, ch, col=(INK, "#ffffff"), sw=3, rx=0)
-                f.text(x + cw / 2, y + 22, "v", 15, weight="bold", mono=True)
-            elif kind == "zero":
-                f.rect(x, y, cw, ch, col=GREY, sw=1.2, rx=0)
-                f.text(x + cw / 2, y + 22, "0", 14, mono=True, fill=MUTED)
-            elif kind == "past":
-                f.rect(x, y, cw, ch, col=GREY, sw=1.2, rx=0, dash="3,3", fill="#ffffff")
-                f.text(x + cw / 2, y + 22, "0", 14, mono=True, fill=GREY[0])
-
-    row(76, "size 6", "", ["old"] * 6 + ["past"] * 4)
-    f.text(X0 + 8 * cw, 128, "not stored: read answers 0", 12, fill=MUTED)
-    f.line(20, 144, 680, 144, GREY[0], 1, dash="4,4")
-    row(160, "write word 5", "set: in place", ["old"] * 5 + ["new"])
-    row(220, "write word 6", "push: size 7", ["old"] * 6 + ["new"])
-    row(280, "write word 8", "putGap: size 9", ["old"] * 6 + ["zero", "zero", "new"])
-    f.text(X0 + 6 * cw + 8, 214, "growth path", 12, "start", fill=MUTED)
-    f.line(X0 + 6 * cw - 6, 206, X0 + 6 * cw - 6, 318, GREY[0], 1, dash="2,3")
-    f.text(20, 340, "Mem.put tests in this order: word = size (push), word < size (set), "
-           "else grow with zeros.", 12, "start", fill=MUTED)
-    f.text(20, 358, "Each one is in place only while the array has one reference; "
-           "otherwise it copies first.", 12, "start", fill=MUTED)
-    return f.svg("Three kinds of write",
-                 "A memory of size 6: a write to word 5 overwrites in place, a write to word 6 "
-                 "pushes, a write to word 8 grows the array with zeros first; a read past the "
-                 "end answers 0")
 
 
 def codec_trip():
@@ -1579,12 +1445,9 @@ FIGS = {
     "ctor-bug": (ctor_bug, "slotmap/img/constructor-bug.svg"),
     "ctor-law": (ctor_law, "slotmap/img/constructor-law.svg"),
     "free-owned": (free_owned, "slotmap/img/free-owned.svg"),
-    "mem-write": (mem_write, "img/mem-write.svg"),
     "mem-flow": (mem_flow, "img/mem-flow.svg"),
     "design-map": (design_map, "img/design-map.svg"),
     "mem-same": (mem_same, "img/mem-same.svg"),
-    "mem-values": (mem_values, "img/mem-values.svg"),
-    "write-batch": (write_batch, "img/write-batch.svg"),
 }
 
 if __name__ == "__main__":
