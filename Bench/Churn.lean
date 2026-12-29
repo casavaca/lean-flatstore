@@ -94,7 +94,7 @@ The tuned tier:
 | `fill` | 10⁵ insertions | 0 | 100,002 | 5 | 5 | 5 | 1 |
 | `read` | 10⁵ reads | 1 | 2 | 1 | 0 | 0 | 3 |
 | `delete` | 5·10⁴ deletions | 1 | −1 | 3 | 3 | 3 | 1 |
-| `stale` | 10⁵ probes, half live | −1 | 1 | −1 | 0 | −1 | −1 |
+| `stale` | 10⁵ probes, half live | 100,006 | 1 | −1 | 0 | −1 | −1 |
 | `refill` | 5·10⁴ reuse insertions | 1 | 50,001 | 6 | 3 | 4 | 2 |
 | `mixed` | 5·10⁴ each way, 10⁵ probes | 52 | 50,053 | 104 | 87 | 87 | 54 |
 | `scan` | 10⁵ reads | 2 | 2 | 1 | 2 | 3 | 4 |
@@ -129,13 +129,13 @@ says why):
   the arena is under ten a phase. The section on that writing below is why `Array.modify` does not
   avoid it, and it is why `churn-arena` was changed.
 * **nothing per operation** anywhere else, to within a handful a phase: `gen`, `arena`, `arena2l`,
-  `arena1l` and `tomb-flat` allocate single digits in every phase but `mixed`.
+  `arena1l` and `tomb-flat` allocate single digits in every phase but `mixed`, and `gen`'s `stale`.
 
-Two cells need a word. `gen-naive`'s `stale` is 100,000, one object per probe that neither
-`churn-gen`'s loop nor the driver's pays; callgrind attributes all three of its allocations a probe
-to the loop body itself, and nothing on a FlatStore read path can allocate — `alive` is a `Bool`
-and the getters return `UInt32` — so this is the loop's own accumulator boxing changing with the
-shape of the branch, a cost of that writing rather than of the API. And **`mixed`'s residuals** are what each writing's own
+Some cells need a word. The `stale` of `gen` and of `gen-naive` is 100,000, and the driver's loop
+pays none of it. Nothing on a FlatStore read path can allocate: `alive` is a `Bool` and the getters
+return `UInt32`. In `gen`'s compiled loop it is the branch of a dead handle, which builds two new
+pairs to carry `acc`, `miss` and `pos` where the live branch reuses the ones it was given, so two
+objects for each of 50,000 dead handles: a cost of a `for` with that branch and not of the API. And **`mixed`'s residuals** are what each writing's own
 store operations allocate: every `for` loop of the phase was written as a tail recursion, so the
 `UInt64`s that a `for` boxes on every iteration (the accumulators, the generator state, the
 position) are parameters in every contestant and in `churn-null`, and the six flat contestants are

@@ -267,12 +267,15 @@ for r in rows:
     (boot if r['variant']==startup_variant else cells)[
         (r['bin'],r['variant'],r['n'])].append(r)
 
-# An instruction count that is off by more than 0.01% is a different program, not a slower one.
+# An instruction count far from the others is a different program, not a slower one. The limit is 5%
+# because a variant that allocates on every operation is not repeatable to better than that: from
+# process to process `churn-arena-rec` spreads over 8% in all and `churn-hashmap` over 4%, with
+# their cycles steady, while the variants that allocate nothing per operation stay within 0.1%.
 dropped=0
 for d in (cells, boot):
     for k,v in d.items():
         med=st.median(x['instructions'] for x in v)
-        keep=[x for x in v if abs(x['instructions']-med) <= 1e-4*med]
+        keep=[x for x in v if abs(x['instructions']-med) <= 5e-2*med]
         dropped += len(v)-len(keep); d[k]=keep
 
 def cluster(v):
