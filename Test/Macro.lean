@@ -119,6 +119,16 @@ example : Graph.node.label (bumpDsts chain3HeadFreed chain3.1)
     (Graph.edge.dst chain3.2 ((Graph.node.firstEdge chain3.2 chain3.1).toOption.getD ⟨0⟩)) = 30 := by
   native_decide
 
+/-- What a walk does at one object, with nothing about how it is run: the general law at this
+store, whose `visit_eq` is what it asks for. -/
+example (s : Graph.Store) (e : Graph.EdgePtr) (h : Graph.edge.alive s e) (h0 : e.raw ≠ 0)
+    (fuel : Nat) (f : (s : Graph.Store) → (p : Graph.EdgePtr) → Graph.edge.alive s p → Graph.Store) :
+    Graph.edge.foldNext s (.of e) (fuel + 1) f =
+      Graph.edge.foldNext (f s e h) (Graph.edge.next s e) fuel f := by
+  unfold Graph.edge.foldNext
+  rw [foldWalk_succ (next := Graph.edge.next) fun s p live dead => MemPrim.MemMap.visit_eq ..]
+  exact (ite_eq_right_iff.mpr fun e => absurd e h0).trans (dite_eq_left h)
+
 /-- The laws come with the store: these two are generated, and they are the model's lemmas. -/
 example (s : Graph.Store) (p : Graph.NodePtr) (v : UInt32) (h : Graph.node.alive s p) :
     Graph.node.label (Graph.node.setLabel s p v) p = v :=

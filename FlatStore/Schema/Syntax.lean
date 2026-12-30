@@ -1710,7 +1710,7 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
     -- read it, a walk to write along it, and a fold, named after the field. They are the generic
     -- loops of `Walk.lean` handed this kind's `alive` and this field's accessors, which are
     -- inlined into them where a loop is specialized. `walk` and `fold` test liveness once per
-    -- object and pass the proof on, to the unchecked getter here and to the body.
+    -- object, in the `visit` that also reads the field, and pass the proof on to the body.
     let ptrQId := mkIdent (ptrQTypeName schema spec.name)
     for f in spec.fields do
       -- The kind in the field's type is elaborated, so it carries the namespace the schema was
@@ -1719,12 +1719,12 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         f.type.appArg!.isConstOf ((← getCurrNamespace) ++ kindCtorName schema spec.name)
       unless self do continue
       let getId := mkIdent (ns ++ f.name)
-      let uId := mkIdent (ns ++ Name.mkSimple (f.name.getString! ++ "U"))
+      let fieldPat := mkIdent (ft.getId ++ f.name)
       let cap := f.name.getString!.capitalize
       elabCommand (← `(command|
         @[inline] def $(mkIdent (ns ++ Name.mkSimple ("walk" ++ cap))) (s : $storeId)
             (head : $ptrQId) (fuel : Nat) : _root_.FlatStore.Walk $aliveId s :=
-          ⟨fun s p h => $uId s p h, head, fuel⟩))
+          ⟨fun s p live dead => s.visit p $fieldPat live dead, head, fuel⟩))
       elabCommand (← `(command|
         @[inline] def $(mkIdent (ns ++ Name.mkSimple ("walk" ++ cap ++ "M")))
             (head : $ptrQId) (fuel : Nat) : _root_.FlatStore.WalkM $storeId $kindId :=
@@ -1733,7 +1733,8 @@ private def elabStore (owning : Bool) (schemaId kindTypeId : Ident) (fieldTypeId
         @[inline] def $(mkIdent (ns ++ Name.mkSimple ("fold" ++ cap))) (s : $storeId)
             (head : $ptrQId) (fuel : Nat)
             (f : (s : $storeId) → (p : $ptrId) → $aliveId s p → $storeId) : $storeId :=
-          _root_.FlatStore.foldWalk $aliveId (fun s p h => $uId s p h) f s fuel head.raw))
+          _root_.FlatStore.foldWalk $aliveId
+            (fun s p live dead => s.visit p $fieldPat live dead) f s fuel head))
     -- The vector fields: length, element read, element write, whole-vector replace and read.
     -- Each of the first two and the write takes the index's bound as a proof in `autoParam`
     -- position, which `own_tactic` finds from the store's history or from a test; the `?` forms

@@ -5676,6 +5676,13 @@ private theorem eq_of_store_eq {a b : MemMap K} (h : a.store = b.store) : a = b 
 @[inline] def getA (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) : Ty f :=
   u.store.getA p f h
 
+/-- Test whether `p` is alive and, if it is, read its data field `f`: `live` is given the proof and
+the value, `dead` runs otherwise. It is `alive` and then `getA`, which `visit_eq` says, with the
+address worked out once. -/
+@[inline] def visit {β : Type} (u : MemMap K) {k : K} (p : Ptr k) (f : Field k)
+    (live : u.alive p → Ty f → β) (dead : Unit → β) : β :=
+  u.store.visit p f live dead
+
 /-- Two fields of one object, read with one liveness check rather than one per field. It is the
 pair of `get`s, which `get2_eq` says, so a dead pointer reads the two defaults. -/
 @[inline] def get2 (u : MemMap K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
@@ -5855,6 +5862,12 @@ theorem set_dead (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
 theorem getA_eq_get (u : MemMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
     u.getA p f h = u.get p f :=
   MemPrim.getA_eq_get u.store p f h
+
+/-- `visit` is the test and then the read. -/
+theorem visit_eq {β : Type} (u : MemMap K) {k : K} (p : Ptr k) (f : Field k)
+    (live : u.alive p → Ty f → β) (dead : Unit → β) :
+    u.visit p f live dead = if h : u.alive p then live h (u.get p f) else dead () :=
+  Store.visit_eq u.store p f live dead
 
 /-- One liveness check for two fields reads what two `get`s read. -/
 theorem get2_eq (u : MemMap K) {k : K} (p : Ptr k) (f g : Field k) :

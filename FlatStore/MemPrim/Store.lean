@@ -529,6 +529,39 @@ theorem Store.getA_eq_get' (st : Store K) {k : K} (p : Ptr k) (f : Field k) (h :
   rw [Store.getA_eq, Store.get_eq]
   simp [h]
 
+/-- Test whether `p` is alive and, if it is, read its field `f`: `live` is given the proof and the
+value, `dead` runs otherwise. The address is guarded once for both reads, where `alive` followed by
+`getA` guards it twice. `visit_eq` says it is that pair. -/
+@[inline] def Store.visit {β : Type} (st : Store K) {k : K} (p : Ptr k) (f : Field k)
+    (live : st.alive p → Ty f → β) (dead : Unit → β) : β :=
+  let u := p.raw.toUSize
+  if hu : u.toNat = p.raw then
+    if h : aliveRawU (st.raw (cls k)) (kindIdx k) u p.raw then
+      live ((aliveRawU_eq _ _ hu).symm.trans h) (valAtU (st.raw (cls k)) (baseOfU (slotWidth k) u) f)
+    else dead ()
+  else if h : st.alive p then
+    live h (valAt (st.raw (cls k)) (slotBase (slotWidth k) p.raw) f)
+  else dead ()
+
+theorem Store.visit_eq {β : Type} (st : Store K) {k : K} (p : Ptr k) (f : Field k)
+    (live : st.alive p → Ty f → β) (dead : Unit → β) :
+    st.visit p f live dead = if h : st.alive p then live h (st.get p f) else dead () := by
+  have hv : ∀ h : st.alive p, valAt (st.raw (cls k)) (slotBase (slotWidth k) p.raw) f = st.get p f :=
+    fun h => by rw [valAt_raw st _ (Store.slot_ne_zero_of_alive h), Store.get_eq, ite_eq_left h]
+  simp only [Store.visit]
+  split
+  · rename_i hu
+    have ha : aliveRawU (st.raw (cls k)) (kindIdx k) p.raw.toUSize p.raw = st.alive p :=
+      aliveRawU_eq _ _ hu
+    by_cases h : st.alive p = true
+    · rw [dite_cond_eq_true (eq_true (ha.trans h)), dite_cond_eq_true (eq_true h),
+        valAtU_eq _ _ hu, hv h]
+    · rw [dite_cond_eq_false (eq_false (fun e => h (ha.symm.trans e))),
+        dite_cond_eq_false (eq_false h)]
+  · by_cases h : st.alive p = true
+    · rw [dite_cond_eq_true (eq_true h), dite_cond_eq_true (eq_true h), hv h]
+    · rw [dite_cond_eq_false (eq_false h), dite_cond_eq_false (eq_false h)]
+
 /-- Two fields of one object off a pointer already known to be a machine word: the slot number,
 the header address and both field addresses are computed in registers. -/
 @[inline] def Store.get2Fast (st : Store K) {k : K} (p : Ptr k) (f g : Field k)

@@ -450,6 +450,13 @@ alone, which is what makes a double free do nothing; that `p` has no owner is no
 @[inline] def getA (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) : Ty f :=
   u.s.getA p f h
 
+/-- Test whether `p` is alive and, if it is, read its data field `f`: `live` is given the proof and
+the value, `dead` runs otherwise. It is `alive` and then `getA`, which `visit_eq` says, with the
+address worked out once. -/
+@[inline] def visit {β : Type} (u : OwnStore K) {k : K} (p : Ptr k) (f : Field k)
+    (live : u.alive p → Ty f → β) (dead : Unit → β) : β :=
+  u.s.visit p f live dead
+
 /-- Two data fields of one object, read with one liveness check. -/
 @[inline] def get2 (u : OwnStore K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
   u.s.get2 p f g
@@ -2146,6 +2153,13 @@ fields goes through this one, with `alive_childA` giving the next step's proof. 
 /-- Whether some own field holds `p`. `free` asks for a proof that none does. -/
 @[inline] def owned (u : OwnMap K) {k : K} (p : Ptr k) : Bool := u.store.owned p
 
+/-- Test whether `p` is alive and, if it is, read its data field `f`: `live` is given the proof and
+the value, `dead` runs otherwise. It is `alive` and then `getA`, which `visit_eq` says, with the
+address worked out once. -/
+@[inline] def visit {β : Type} (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k)
+    (live : u.alive p → Ty f → β) (dead : Unit → β) : β :=
+  u.store.visit p f live dead
+
 /-- Two data fields of one object, read with one liveness check rather than one per field. It is
 the pair of `get`s, which `get2_eq` says, so a dead pointer reads the two defaults. -/
 @[inline] def get2 (u : OwnMap K) {k : K} (p : Ptr k) (f g : Field k) : Ty f × Ty g :=
@@ -3651,6 +3665,12 @@ theorem set_dead (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (v : Ty f)
 theorem getA_eq_get (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k) (h : u.alive p) :
     u.getA p f h = u.get p f :=
   MemPrim.getA_eq_get u.store.s p f h
+
+/-- `visit` is the test and then the read. -/
+theorem visit_eq {β : Type} (u : OwnMap K) {k : K} (p : Ptr k) (f : Field k)
+    (live : u.alive p → Ty f → β) (dead : Unit → β) :
+    u.visit p f live dead = if h : u.alive p then live h (u.get p f) else dead () :=
+  Store.visit_eq u.store.s p f live dead
 
 /-- One liveness check for two fields reads what two `get`s read. -/
 theorem get2_eq (u : OwnMap K) {k : K} (p : Ptr k) (f g : Field k) :
