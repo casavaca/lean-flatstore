@@ -201,7 +201,7 @@ Each generated function here is a `MemMap` operation at a fixed kind and field
 `U` form writes what the checked form writes.
 
 The checked getters and setters are never wrong to use. In the churn benchmark, written with
-them alone, the store took 7% more time over the whole workload, and 14% more in the
+them alone, the store took 7% more time over the whole workload, and 13% more in the
 steady state that deletes, inserts and probes
 ([Performance](#the-churn-adding-deleting-reusing-a-slot-reading-a-stale-handle)).
 
@@ -748,16 +748,16 @@ and how to reproduce them: [`benchmarks.md`](benchmarks.md).
 
 | n = 10⁶, FlatStore = 100% | `build` | `bump` | `sum` | `free` | **whole** |
 |---|---|---|---|---|---|
-| `Array` + index, loops by hand | 87% | 79% | 52% | 4280% | **97%** |
-| `Array` + index, `for` loops | 87% | 132% | 244% | 6600% | **154%** |
+| `Array` + index, loops by hand | 93% | 119% | 55% | 3650% | **112%** |
+| `Array` + index, `for` loops | 93% | 194% | 279% | 5433% | **179%** |
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| FlatStore, own field | 215% | 84% | 83% | 100% | **155%** |
-| `Std.HashMap` | 149% | 153% | 278% | 14790% | **234%** |
+| FlatStore, own field | 229% | 124% | 94% | 100% | **181%** |
+| `Std.HashMap` | 154% | 244% | 299% | 12583% | **271%** |
 
-- The hand-written `Array` loops take 97% of FlatStore's cycles, and the `for` version 154%.
+- The hand-written `Array` loops take 112% of FlatStore's cycles, and the `for` version 179%.
   Neither supports freeing an individual object.
-- The hand-written loops are ahead while the graph is built and walked. FlatStore makes that up when
-  it drops the graph, in 0.5 ms against the arrays' 21.4 and 33.0 ms.
+- The hand-written loops are ahead in `build` and `sum`. FlatStore is ahead in `bump`, and drops the
+  graph in 0.6 ms against the arrays' 21.9 and 32.6 ms.
 - `Std.HashMap` is behind in every phase.
 
 ### The churn: adding, deleting, reusing a slot, reading a stale handle
@@ -767,20 +767,20 @@ and how to reproduce them: [`benchmarks.md`](benchmarks.md).
 | n = 10⁶, FlatStore = 100% | `fill` | `read` | `delete` | `stale` | `refill` | `mixed` | `scan` | `drop` | **eight phases** |
 |---|---|---|---|---|---|---|---|---|---|
 | **FlatStore** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** | **100%** |
-| Build your own | 90% | 69% | 363% | 108% | 125% | 101% | 91% | — | **105%** |
-| `Std.HashMap` | 104% | 245% | 879% | 177% | 114% | 278% | 361% | — | **285%** |
-| *tombstones, flat: does not reclaim, not compared* | *49%* | *69%* | *166%* | *86%* | *25%* | *72%* | *65%* | *—* | *73%* |
+| Build your own | 147% | 69% | 358% | 110% | 125% | 101% | 91% | — | **107%** |
+| `Std.HashMap` | 152% | 244% | 855% | 177% | 98% | 278% | 359% | — | **288%** |
+| *tombstones, flat: does not reclaim, not compared* | *73%* | *69%* | *162%* | *87%* | *25%* | *71%* | *65%* | *—* | *74%* |
 
 | eight phases, FlatStore = 100% | n = 125000 | n = 10⁶ | n = 2·10⁶ |
 |---|---|---|---|
-| Build your own | 108% | 105% | 97% |
-| `Std.HashMap` | 234% | 285% | 262% |
+| Build your own | 119% | 107% | 98% |
+| `Std.HashMap` | 244% | 288% | 264% |
 
-- **Build your own** takes 105% of FlatStore's time at 10⁶ objects, and 108% and 97% at the other
+- **Build your own** takes 107% of FlatStore's time at 10⁶ objects, and 119% and 98% at the other
   sizes. This is the same structure written by hand in the best layout we know, with no
   theorems. The aim is to be level with this row. It is well ahead in `read` (69%), and FlatStore
   is well ahead in `delete`.
-- **`Std.HashMap`** takes 285% at 10⁶ objects. It is close on `fill` and behind elsewhere.
+- **`Std.HashMap`** takes 288% at 10⁶ objects. It is close on `refill` and behind elsewhere.
 - `drop` has no percentage: dropping the store takes no longer than the benchmark's own driver does.
 
 <details>
@@ -810,7 +810,7 @@ benchmark's own driver taken off: its random numbers and handle table, run with 
   slots and recognise a stale handle: a slot array, a free list and a generation in every slot
   and handle. Rust's crates for it are called generational arenas; it is not an allocator that
   only grows. Its first writing that comes to mind, a record per slot updated with
-  `Array.modify`, allocates on every delete and reuse and takes 283% of FlatStore's time.
+  `Array.modify`, allocates on every delete and reuse and takes 289% of FlatStore's time.
 - **`Std.HashMap`** is `Std.HashMap Nat Rec` under an id counter, with room reserved.
 - **Tombstones, flat** marks a slot dead and never reuses it, so its memory only grows.
 

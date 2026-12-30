@@ -20,11 +20,11 @@ On this memory FlatStore implements:
 
   | n = 10⁶ | takes, of FlatStore's |
   |---|---|
-  | ring (frees nothing): `Array` + index, `for` loops | 154% |
-  | ring: `Array` + index, loops by hand | 97% |
-  | ring: `Std.HashMap` | 234% |
-  | churn (deletes, reuses, reads stale handles): Build your own | 105% |
-  | churn: `Std.HashMap` | 285% |
+  | ring (frees nothing): `Array` + index, `for` loops | 179% |
+  | ring: `Array` + index, loops by hand | 112% |
+  | ring: `Std.HashMap` | 271% |
+  | churn (deletes, reuses, reads stale handles): Build your own | 107% |
+  | churn: `Std.HashMap` | 288% |
 
   Build your own is the same structure written by hand in the best layout we know, with no
   theorems. The aim is to be level with it. Neither `Array` row can free an object. See the
